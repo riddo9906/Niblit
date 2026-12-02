@@ -23,10 +23,25 @@ def operator_origin_allowed(request: Any) -> bool:
 
     origin = request.headers.get("origin", "")
     host_header = request.headers.get("host", "")
-    host = urlsplit("//" + host_header).hostname
-    origin_host = urlsplit(origin).hostname if origin else None
+    try:
+        parsed_origin = urlsplit(origin)
+        host = urlsplit("//" + host_header).hostname
+        origin_host = parsed_origin.hostname
+        # A trusted peer and two independently trusted hostnames are not
+        # sufficient: require same-origin host binding to reject a trusted
+        # Tailscale Origin paired with a different local Host (or vice versa).
+        valid_origin_scheme = parsed_origin.scheme in {"http", "https", "tauri"}
+        loopback_aliases = {"localhost", "127.0.0.1", "::1", "tauri.localhost"}
+        host_key = "loopback" if host and host.casefold() in loopback_aliases else (host or "").casefold()
+        origin_key = "loopback" if origin_host and origin_host.casefold() in loopback_aliases else (origin_host or "").casefold()
+        same_origin_host = bool(host_key and origin_key and host_key == origin_key)
+    except (TypeError, ValueError):
+        return False
     peer = request.client.host if request.client else None
-    return bool(origin and trusted_host(host) and trusted_host(origin_host) and trusted_host(peer))
+    return bool(
+        origin and valid_origin_scheme and same_origin_host
+        and trusted_host(host) and trusted_host(origin_host) and trusted_host(peer)
+    )
 
 
 def consume_pending_approval(

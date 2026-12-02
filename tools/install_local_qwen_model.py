@@ -31,7 +31,7 @@ DEFAULT_MODELS = {
 }
 
 TERMUX_HOME = "/data/data/com.termux/files/home"
-WINDOWS_MODEL_ROOT = r"C:\Users\Riyaad\llama_migration\models"
+WINDOWS_MODEL_ROOT = r"D:\models"
 DEFAULT_GGUF_DIRS = [
     Path(os.environ.get("NIBLIT_MODEL_DIR", "")).expanduser() if os.environ.get("NIBLIT_MODEL_DIR") else None,
     Path(WINDOWS_MODEL_ROOT),

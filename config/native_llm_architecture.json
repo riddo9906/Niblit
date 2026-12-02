@@ -1,0 +1,86 @@
+{
+  "schema_version": "1.4.0",
+  "native_model": {
+    "model_id": "niblit-native-llm-v1",
+    "hidden_dim": 256,
+    "num_layers": 4,
+    "num_heads": 4,
+    "ffn_dim": 512,
+    "vocab_size": 8192,
+    "max_seq_len": 64,
+    "dtype": "float32",
+    "seed": 42,
+    "strict_finite_check": true,
+    "routing_domains": ["general", "trading", "memory", "forensics"],
+    "weight_layout": {
+      "format": "niblit-native-params-v1",
+      "separate_biases": true,
+      "verify_sha256": true
+    },
+    "bias_architecture": {
+      "projection_biases": true,
+      "norm_biases": true,
+      "routing_bias_cap": 0.25
+    }
+  },
+  "health_probe": {
+    "enabled": true,
+    "timeout_seconds": 1.5,
+    "cache_ttl_seconds": 15.0,
+    "fail_closed_on_error": true,
+    "block_degraded_remote": false,
+    "verify_gguf_magic": true,
+    "gguf_header_bytes": 8,
+    "gguf_supported_versions": [1, 2, 3],
+    "verify_gguf_structure": false,
+    "reject_truncated_body": false,
+    "gguf_structure_header_bytes": 24,
+    "ollama_base_url": "http://127.0.0.1:11434"
+  },
+  "training": {
+    "contract": "niblit.native-training/1",
+    "learning_rate": 0.01,
+    "max_gradient_norm": 5.0,
+    "steps_per_call": 1,
+    "max_steps_per_call": 16,
+    "temperature": 0.07,
+    "frozen_roles": ["embedding"]
+  },
+  "pipeline_adaptation": {
+    "enabled": false,
+    "default_steps": 4,
+    "max_steps_per_call": 16,
+    "record_history": true,
+    "max_history_entries": 32
+  },
+  "gguf_catalogue": {
+    "model_dir": "D:/models",
+    "known_families": ["qwen3", "qwen2.5", "qwen2.5-coder", "llama3.2", "gemma3"],
+    "excluded_artifacts": ["mmproj", "-lora", ".lora."]
+  },
+  "gguf_inspection": {
+    "verify_magic": true,
+    "header_probe_bytes": 64,
+    "supported_versions": [1, 2, 3],
+    "reject_truncated_body": false,
+    "max_tensor_count": 500000,
+    "max_metadata_fields": 50000
+  },
+  "memory_contract": {
+    "authority": "niblit-core",
+    "derived": true,
+    "embedding_dim": 384,
+    "embedding_model": "intfloat/multilingual-e5-small",
+    "preprocessing_version": "niblit.e5-prefix/1",
+    "query_prefix": "query: ",
+    "passage_prefix": "passage: "
+  },
+  "native_memory_bridge": {
+    "contract": "niblit.native-memory-bridge/1",
+    "authority": "niblit-core",
+    "derived": true,
+    "embedding_dim": 384,
+    "preprocessing_version": "niblit.e5-prefix/1",
+    "require_unit_norm": true
+  }
+}

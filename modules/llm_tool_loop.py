@@ -16,6 +16,7 @@ from modules.task_admission import task_owned, delegation_headers, check_cancell
 import json
 import logging
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -26,8 +27,22 @@ from modules.agent_capability_index import retrieve_capabilities
 
 log = logging.getLogger("Niblit.LlmToolLoop")
 
-_NIBLIT_CLOUD_PORT = int(os.environ.get("NIBLIT_CLOUD_SERVER_PRIMARY_PORT", "8000"))
-_CLOUD_ROOT = f"http://127.0.0.1:{_NIBLIT_CLOUD_PORT}"
+def _resolve_cloud_root() -> str:
+    """Resolve the managed Cloud origin once, honouring the configured URL.
+
+    Core is launched with NIBLIT_CLOUD_SERVER_URL (the authoritative Cloud
+    origin, e.g. http://127.0.0.1:8791). Falling back to a hard-coded port made
+    the governed loop call a dead listener whenever Cloud ran on a
+    non-default port, so the explicit URL wins and the port is only a
+    compatibility fallback.
+    """
+    explicit = (os.environ.get("NIBLIT_CLOUD_SERVER_URL") or "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    return f"http://127.0.0.1:{int(os.environ.get('NIBLIT_CLOUD_SERVER_PRIMARY_PORT', '8000'))}"
+
+
+_CLOUD_ROOT = _resolve_cloud_root()
 _CHAT_PATH = "/v1/chat/completions"
 
 
@@ -80,6 +95,24 @@ def _ensure_agent_system_message(messages):
             return items
     items.insert(0, {"role": "system", "content": NIBLIT_AGENT_SYSTEM_PROMPT})
     return items
+
+
+def _receipt_excerpt(result: Any) -> str:
+    """Compact, readable execution evidence for the receipt block.
+
+    MCP results wrap the real payload in a JSON string; unwrap it so the user
+    sees the tool's own fields rather than layers of escaping.
+    """
+    payload = result
+    if isinstance(payload, dict) and isinstance(payload.get("content"), str):
+        try:
+            inner = json.loads(payload["content"])
+        except (TypeError, ValueError):
+            inner = None
+        if isinstance(inner, (dict, list)):
+            payload = inner
+    text = json.dumps(payload, ensure_ascii=False, default=str)
+    return text[:900]
 
 
 def _publish_agent_tool_event(event_type, request_id, tool, tool_call_id,
@@ -139,7 +172,7 @@ class LlmToolLoop:
 
     def __init__(self, executor=None, cloud_root=None, max_loop_calls=15, timeout=300.0,
                  memory_gateway=None, memory_scope=None):
-        self.cloud_root = cloud_root or _CLOUD_ROOT
+        self.cloud_root = (cloud_root or _resolve_cloud_root()).rstrip("/")
         self.executor = executor or NiblitToolExecutor()
         self.max_loop_calls = max_loop_calls
         self.timeout = timeout
@@ -395,26 +428,40 @@ class LlmToolLoop:
         planner_messages = [dict(message) for message in messages]
         insert_at = 1 if planner_messages and planner_messages[0].get("role") == "system" else 0
         planner_messages.insert(insert_at, {"role": "system", "content": instruction})
-        body = self._cloud_chat(
-            planner_messages,
-            model=model,
-            response_format={
-                "type": "json_schema",
-                "json_schema": {"name": "niblit_tool_selection", "schema": planner_schema},
-            },
-            max_tokens=max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else 512,
-        )
-        choices = body.get("choices")
-        if not isinstance(choices, list) or not choices:
-            raise ToolCallError("tool planner returned no completion choice")
-        message = choices[0].get("message", {})
-        content = message.get("content")
-        if not isinstance(content, str):
-            raise ToolCallError("tool planner did not return JSON content")
-        try:
-            selection = json.loads(content)
-        except (TypeError, ValueError) as exc:
-            raise ToolCallError("tool planner returned invalid constrained JSON") from exc
+        # Planning is model generation, and a small model occasionally returns
+        # content that is not the constrained JSON it was asked for, especially
+        # once the catalogue is large. That is a transient generation failure,
+        # not a policy decision, so it gets ONE bounded retry. Only the request
+        # and the JSON parse are retried; every validation below still runs on
+        # the accepted response, so no governance rule is relaxed.
+        selection = None
+        body: Dict[str, Any] = {}
+        for _attempt in range(2):
+            body = self._cloud_chat(
+                planner_messages,
+                model=model,
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {"name": "niblit_tool_selection", "schema": planner_schema},
+                },
+                max_tokens=max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else 512,
+            )
+            choices = body.get("choices")
+            if not isinstance(choices, list) or not choices:
+                continue
+            content = (choices[0].get("message", {}) or {}).get("content")
+            if not isinstance(content, str):
+                continue
+            try:
+                parsed = json.loads(content)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(parsed, dict):
+                selection = parsed
+                break
+        if selection is None:
+            raise ToolCallError(
+                "tool planner returned no parseable constrained JSON (2 attempts)")
         if not isinstance(selection, dict):
             raise ToolCallError("tool planner response must be a JSON object")
         if set(selection) != {"action", "tool_name", "reason", "final_answer"}:
@@ -433,13 +480,65 @@ class LlmToolLoop:
                 raise ToolCallError("a tool was required but the planner selected a final answer")
             if selection["tool_name"] is not None:
                 raise ToolCallError("final planner action must not include a tool name")
-            answer = selection["final_answer"]
-            if not isinstance(answer, str) or not answer.strip():
-                raise ToolCallError("final planner action did not include an answer")
             if not isinstance(selection["reason"], str):
                 raise ToolCallError("tool planner reason must be a string")
-            return {"action": "final", "final_answer": answer, "reason": selection["reason"]}, body
+            answer = selection["final_answer"]
+            if not isinstance(answer, str) or not answer.strip():
+                # The planner is a selector, not the answerer. A 'final'
+                # action with no usable prose means "no tool is needed", not a
+                # failed request: Core completes the answer in the dedicated
+                # no-tool turn below. Treating it as fatal turned ordinary
+                # conversation into HTTP 502 tool_loop_error.
+                answer = None
+            return {"action": "final", "final_answer": answer,
+                    "reason": selection["reason"]}, body
         raise ToolCallError("tool planner returned an unsupported action")
+
+    @staticmethod
+    def _structured_content_call(message: dict, selected_name: str) -> Optional[dict]:
+        """Parse a model tool call emitted as strict JSON content.
+
+        llama.cpp's server only produces a native ``tool_calls`` array when the
+        loaded GGUF chat template declares tool support. Other templates (and
+        the same template with a plain JSON grammar) return the call as JSON
+        text — here, a fenced ``{"name", "arguments"}`` object. That is still a
+        model-initiated structured call, so it is accepted only under strict
+        conditions: the name must equal the function the model itself selected,
+        the arguments must be a JSON object, and the normal schema validation
+        then runs unchanged. Anything else is rejected; prose is never a call.
+        """
+        content = message.get("content")
+        if not isinstance(content, str) or not content.strip():
+            return None
+        text = content.strip()
+        fence = re.match(r"^```(?:json|JSON)?\s*(.*?)\s*```$", text, re.S)
+        if fence:
+            text = fence.group(1).strip()
+        try:
+            payload = json.loads(text)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        name = payload.get("name") or payload.get("tool_name") or payload.get("tool")
+        if not isinstance(name, str) or name != selected_name:
+            return None
+        arguments = payload.get("arguments")
+        if arguments is None:
+            arguments = payload.get("parameters", payload.get("args"))
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except (TypeError, ValueError):
+                return None
+        if not isinstance(arguments, dict):
+            return None
+        return {
+            "id": "call_structured_0",
+            "type": "function",
+            "function": {"name": name,
+                         "arguments": json.dumps(arguments, ensure_ascii=False)},
+        }
 
     @task_owned('core_tool_loop')
     def chat(self, messages, tools=None, model="qwen2.5-coder-3b",
@@ -487,9 +586,11 @@ class LlmToolLoop:
             timings_ms[f"memory_{stage}"] = round(float(duration), 1)
         memory_stats = memory_retrieval.get("stats") or {}
         trace: List[Dict[str, Any]] = []
+        receipts: List[Dict[str, Any]] = []
         final = ""
         last_niblit_model = None
         stopped = "loop_budget_exhausted"
+        final_turn_reason = None
         repeat_counts: Dict[str, int] = {}
         tools_disabled = tool_choice == "none" or not allowed
         guard_triggered = False
@@ -545,7 +646,12 @@ class LlmToolLoop:
                 selection, planner_body = self._select_tool_action(
                     working, model, candidate_allowed,
                     require_tool=(initial_tool_choice == "required"),
-                    max_tokens=max_tokens,
+                    # The planner must emit a JSON object that includes a reason
+                    # over a catalog of up to 12 described capabilities. With the
+                    # answer-sized budget the object can be truncated mid-string,
+                    # which reads as "invalid constrained JSON". A floor keeps the
+                    # selection response whole; the answer turn is unaffected.
+                    max_tokens=max(max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else 512, 768),
                 )
                 decision_elapsed_ms = (time.perf_counter() - planner_started) * 1000
                 timings_ms["decision_inference_ms"] += decision_elapsed_ms
@@ -556,9 +662,23 @@ class LlmToolLoop:
                 timings_ms[decision_stage] += decision_elapsed_ms
                 last_niblit_model = planner_body.get("niblit_model") or last_niblit_model
                 if selection["action"] == "final":
-                    final = selection["final_answer"]
-                    stopped = "repetition_guard" if guard_triggered else "final_answer"
                     initial_tool_choice = None
+                    if trace:
+                        # The planner selects; it does not answer. Now that a
+                        # real tool observation exists, the answer is generated
+                        # in a dedicated turn that sees that observation, so a
+                        # small model cannot answer from memory and contradict
+                        # the actual execution result.
+                        final_turn_reason = "grounded_final"
+                        break
+                    if selection.get("final_answer"):
+                        final = selection["final_answer"]
+                        stopped = ("repetition_guard" if guard_triggered
+                                   else "final_answer")
+                        break
+                    # No tool is needed and the planner supplied no answer
+                    # text of its own: answer in a dedicated text turn below.
+                    final_turn_reason = "planner_final_without_text"
                     break
                 selected_name = selection["tool_name"]
 
@@ -576,27 +696,44 @@ class LlmToolLoop:
                     "answer in prose and do not invent another function."
                 ),
             })
+            # Argument generation is a model output and small models occasionally
+            # answer in prose instead of emitting the call. That is a transient
+            # generation failure, not a policy decision, so it gets ONE bounded
+            # retry. Nothing downstream is relaxed: the retried turn uses the
+            # same schema, the same forced tool_choice, and every call still
+            # passes the identical validation, permission and dispatch steps.
             argument_started = time.perf_counter()
-            body = self._cloud_chat(
-                call_messages,
-                model=model,
-                tools=[selected_schema],
-                tool_choice={"type": "function", "function": {"name": selected_name}},
-                max_tokens=max_tokens,
-            )
+            tool_calls: List[Dict[str, Any]] = []
+            call_form = "native"
+            body: Dict[str, Any] = {}
+            for _attempt in range(2):
+                body = self._cloud_chat(
+                    call_messages,
+                    model=model,
+                    tools=[selected_schema],
+                    tool_choice={"type": "function", "function": {"name": selected_name}},
+                    max_tokens=max_tokens,
+                )
+                check_cancelled()
+                choices = body.get("choices")
+                if not isinstance(choices, list) or not choices:
+                    continue
+                message = choices[0].get("message", {})
+                candidate = message.get("tool_calls") or []
+                if isinstance(candidate, list) and len(candidate) == 1:
+                    tool_calls, call_form = candidate, "native"
+                    break
+                structured = self._structured_content_call(message, selected_name)
+                if structured is not None:
+                    tool_calls, call_form = [structured], "structured_json"
+                    break
             timings_ms["structured_argument_inference_ms"] += (time.perf_counter() - argument_started) * 1000
-            check_cancelled()
             initial_tool_choice = None
             last_niblit_model = body.get("niblit_model") or last_niblit_model
-            choices = body.get("choices")
-            if not isinstance(choices, list) or not choices:
-                raise ToolCallError("selected tool request returned no completion choice")
-            choice = choices[0]
-            message = choice.get("message", {})
-            tool_calls = message.get("tool_calls") or []
-            if len(tool_calls) != 1:
+            if not tool_calls:
                 raise ToolCallError(
-                    "selected function did not produce exactly one native structured tool_call"
+                    "selected function did not produce exactly one structured tool call "
+                    "(no native tool_calls array and no schema-matching JSON content)"
                 )
             emitted_name = tool_calls[0].get("function", {}).get("name")
             if emitted_name != selected_name:
@@ -669,9 +806,16 @@ class LlmToolLoop:
                     "tool": name,
                     "arguments": args,
                     "status": status,
+                    "call_form": call_form,
                     "duration_ms": round(duration_ms, 1),
                     **({"error": call_error} if call_error else {}),
                 })
+                if status == "success":
+                    receipts.append({
+                        "tool": name,
+                        "arguments": dict(args),
+                        "result_excerpt": _receipt_excerpt(result),
+                    })
                 working.append({
                     "role": "tool",
                     "tool_call_id": tc_id,
@@ -700,14 +844,33 @@ class LlmToolLoop:
                     "note": note,
                 })
 
-        if not final and not tools_disabled and trace:
-            # Budget exhausted while still tool-calling: one forced no-tools
-            # turn so the interaction ends in an answer, not silence.
-            working.append({
-                "role": "system",
-                "content": ("Tool-call budget exhausted. Answer now from the "
-                            "observations already collected; no tools available."),
-            })
+        if not final and (trace or final_turn_reason):
+            # One final no-tools turn so the interaction ends in a grounded
+            # answer. The instruction differs: a deliberate final turn must
+            # quote the observation, a budget-exhausted turn must answer from
+            # whatever was already collected.
+            if final_turn_reason == "grounded_final":
+                working.append({
+                    "role": "system",
+                    "content": (
+                        "The tool call has already executed. Answer the user's request "
+                        "now using ONLY the tool observations above. Quote values exactly "
+                        "as returned (branch, HEAD, dirty state, file names). If a requested "
+                        "value is absent from the observations, say UNKNOWN. Never state a "
+                        "clean/unchanged state that the observation contradicts."),
+                })
+            elif final_turn_reason == "planner_final_without_text":
+                working.append({
+                    "role": "system",
+                    "content": ("No tool is required for this request. Answer the "
+                                "user's message completely and directly now."),
+                })
+            else:
+                working.append({
+                    "role": "system",
+                    "content": ("Tool-call budget exhausted. Answer now from the "
+                                "observations already collected; no tools available."),
+                })
             try:
                 check_cancelled()
                 final_started = time.perf_counter()
@@ -717,12 +880,29 @@ class LlmToolLoop:
                 choice = (body.get("choices") or [{}])[0]
                 final = choice.get("message", {}).get("content") or ""
                 if final:
-                    stopped = "forced_final_answer"
+                    if final_turn_reason == "grounded_final":
+                        stopped = "grounded_final_answer"
+                    elif final_turn_reason == "planner_final_without_text":
+                        stopped = "final_answer"
+                    else:
+                        stopped = "forced_final_answer"
             except ToolCallError:
                 raise  # Preserve outage/cancellation causes for the task owner.
 
         # Source links are emitted by Core from retrieval provenance, so a small
         # model omitting citations cannot silently remove the evidence trail.
+        if final and receipts:
+            # Core's own execution evidence, appended verbatim. The model's
+            # prose is never the sole record of what a tool returned.
+            lines = ["Verified tool receipts (Core execution, not model prose):"]
+            for receipt in receipts:
+                lines.append(
+                    "- %s(%s) -> success\n  %s"
+                    % (receipt["tool"],
+                       json.dumps(receipt["arguments"], ensure_ascii=False),
+                       receipt["result_excerpt"][:600].replace("\n", " "))
+                )
+            final += "\n\n" + "\n".join(lines)
         citations = memory_retrieval.get("citations", [])
         if final and citations:
             final += "\n\nRetrieved sources:\n" + "\n".join(
@@ -733,7 +913,7 @@ class LlmToolLoop:
             "Governed tool-loop timing request_id=%s model=%s timings_ms=%s tool_calls=%d",
             request_id or "untracked", model, timings_ms, len(trace),
         )
-        return {"text": final, "trace": trace,
+        return {"text": final, "trace": trace, "receipts": receipts,
                 "memory_retrieval": memory_retrieval,
                 "memory_stats": memory_stats,
                 "timings_ms": timings_ms,

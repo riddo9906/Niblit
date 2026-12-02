@@ -110,6 +110,18 @@ class RuntimeState:
         return cls(**{k: v for k, v in data.items() if k in keys})
 
 
+def _apply_provider_model_identity(
+    state: RuntimeState,
+    provider_status: dict[str, Any],
+    model_manager_state: dict[str, Any],
+) -> None:
+    """Keep provider identity distinct from the model-manager's selected model."""
+    state.active_provider = str(
+        provider_status.get("active_provider") or state.active_provider
+    )
+    state.model_manager = dict(model_manager_state or {})
+
+
 class RuntimeEventBus:
     """Thread-safe event bus with replay for UI/runtime consumers."""
 
@@ -646,6 +658,61 @@ class RuntimeTelemetryManager:
             return self._history[-max(1, min(limit, 200)) :]
 
 
+def probe_cloud_runtime_identity(backend_url: str, *, timeout: float = 1.0) -> dict[str, Any]:
+    """Read Cloud's model identity only from the explicitly allowlisted loopback API.
+
+    This is a status probe, not a model-selection action. It never follows
+    redirects or proxy settings and reports the configured Cloud default model
+    separately from Core's local model-manager selection.
+    """
+    from urllib.parse import urlsplit
+    from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+    import ipaddress
+
+    class _NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    raw = str(backend_url or "").strip()
+    if not raw:
+        return {"status": "not_configured", "reason": "cloud_backend_url_missing"}
+    try:
+        parsed = urlsplit(raw)
+        host = (parsed.hostname or "").lower()
+        try:
+            loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+        if (
+            parsed.scheme != "http" or not loopback or parsed.port != 8791
+            or parsed.username or parsed.password or parsed.query or parsed.fragment
+            or parsed.path not in ("", "/")
+        ):
+            return {"status": "not_probed", "reason": "cloud_backend_not_allowlisted"}
+        url = f"http://{parsed.netloc}/v1/runtime/status"
+        request = Request(url, headers={"Accept": "application/json"})
+        opener = build_opener(ProxyHandler({}), _NoRedirect())
+        with opener.open(request, timeout=max(0.2, min(float(timeout), 2.0))) as response:
+            payload = json.loads(response.read(65536).decode("utf-8"))
+        if not isinstance(payload, dict):
+            return {"status": "unavailable", "reason": "cloud_status_invalid"}
+        default_model = payload.get("default_model")
+        model_id = (
+            str(default_model.get("model_id") or "")
+            if isinstance(default_model, dict) else ""
+        )
+        return {
+            "status": "reachable" if model_id else "model_unreported",
+            "runtime_name": str(payload.get("runtime") or ""),
+            "version": str(payload.get("version") or ""),
+            "phase": str(payload.get("phase") or ""),
+            "default_model": model_id or None,
+            "source": "/v1/runtime/status",
+        }
+    except Exception as exc:
+        return {"status": "unavailable", "reason": type(exc).__name__}
+
+
 class DeploymentRuntimeManager:
     """Detect runtime topology/environment in a single normalized contract."""
 
@@ -1033,8 +1100,9 @@ class NiblitUnifiedRuntime:
                 merged_model_manager = model_manager_state
             self._state.model_manager = merged_model_manager
             self._state.governance = dict(foundation_status.get("governance", {}))
-            if model_manager_state.get("active_model"):
-                self._state.active_provider = str(model_manager_state.get("active_model"))
+            # active_provider is the provider identity (qwen/hf/etc.). The
+            # model manager's active_model is a separate local model selection
+            # and must never overwrite that provider field.
             self._state.loaded_models = list(model_manager_state.get("registered_models", self._state.loaded_models))
             if not observe_only:
                 self._state.telemetry_snapshots.append(dict(telemetry))

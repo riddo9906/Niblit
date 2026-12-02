@@ -1,0 +1,46 @@
+{
+  "skill_id": "niblit.skill.cross_repo_runtime_audit",
+  "name": "Cross-Repository Runtime Audit",
+  "version": "1.0.0",
+  "description": "Read-only cross-repository source, dependency, MCP capability and live service-health reconciliation.",
+  "domain": "architecture_governance",
+  "instructions": "SKILL.md",
+  "trust_state": "first_party",
+  "enabled": true,
+  "allowed_workspaces": [
+    "chat",
+    "command",
+    "code",
+    "architecture",
+    "research",
+    "planning"
+  ],
+  "required_capabilities": [
+    "niblit_security_status",
+    "niblit_list_repositories",
+    "niblit_inspect_repository"
+  ],
+  "optional_capabilities": [
+    "niblit_list_capabilities",
+    "niblit_security_audit_list_targets",
+    "niblit_security_audit_repo_health_scan"
+  ],
+  "permissions": [
+    "repository.read",
+    "runtime.status.read"
+  ],
+  "constraints": [
+    "Use only governed read-only repository and runtime tools",
+    "Do not read secrets, environment values, tokens or private keys",
+    "Do not execute shell commands, restart services, modify files or alter Git state",
+    "Distinguish repository metadata, static file inventory and live runtime evidence",
+    "Never infer runtime code version from a repository HEAD unless process provenance proves it"
+  ],
+  "success_criteria": [
+    "Record each repository id, branch, HEAD and dirty counts with audit trace ids",
+    "Record live health of Core, Cloud, Lean and relevant MCP services",
+    "Compare registered MCP tools and service endpoints with repository/config evidence",
+    "Report source/runtime drift as unverified until process build identity is proven",
+    "Produce prioritized findings with evidence and confidence"
+  ]
+}

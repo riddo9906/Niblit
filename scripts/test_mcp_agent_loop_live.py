@@ -1,6 +1,7 @@
 import os
 from modules.core_tool_runtime import build_governed_tool_loop
 from modules.mcp_agent_bridge import get_mcp_agent_bridge
+from pathlib import Path
 
 os.environ["NIBLIT_MCP_BRIDGE_ENABLED"] = "1"
 loop = build_governed_tool_loop(lambda: None)
@@ -13,7 +14,7 @@ for name in ("mcp_desktop_commander_list_directory", "mcp_filesystem_list_allowe
 
 read_result = loop.invoke(
     "mcp_desktop_commander_list_directory",
-    {"path": r"C:\Users\Riyaad\Documents\GitHub\Niblit"},
+    {"path": (str(Path(__file__).resolve().parents[1]))},
 )
 print("DESKTOP_COMMANDER_READ_STATUS", read_result["status"])
 print("DESKTOP_COMMANDER_READ_HAS_OUTPUT", bool(read_result.get("result", {}).get("content")))
@@ -34,7 +35,7 @@ print("DOCKER_MUTATION_GATED", docker_mutation["status"])
 
 blocked = loop.invoke(
     "mcp_desktop_commander_read_file",
-    {"path": r"C:\Users\Riyaad\Documents\GitHub\Niblit\.env"},
+    {"path": (str(Path(__file__).resolve().parents[1] / ".env"))},
 )
 print("SECRET_READ_BLOCKED", blocked["status"], blocked.get("error"))
 

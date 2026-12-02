@@ -1,0 +1,18 @@
+{
+  "version": "1.0.0",
+  "single_execution_authority": "niblit-core",
+  "executors": {
+    "operator": {"kind": "human", "authority": ["approve_mutations", "approve_live_restart", "approve_publish", "change_scope"], "self_approval": false},
+    "gemini": {"kind": "external_agent", "track_owner": "coordination", "allowed": ["decompose", "handoff_schema", "task_tracking", "read_only_niblit"], "denied": ["self_approve", "direct_repo_mutation_without_approval", "live_restart", "publish"]},
+    "gpt": {"kind": "external_agent", "track_owner": "niblit-mcp-gpt", "allowed": ["gateway_oauth_review", "read_only_scanners", "schema_contracts", "governance_docs", "focused_tests"], "denied": ["live_restart", "gemini_reconnect", "trading_execution", "parallel_track_edits"]},
+    "freebuff": {"kind": "implementation_agent", "track_owner": ["bountyforge", "niblit-arch", "niblit-gguf-market"], "allowed": ["approved_track_implementation", "focused_tests", "handoff"], "denied": ["destructive_git", "unapproved_cross_track_edits", "secret_exposure", "live_restart"]},
+    "niblit-gguf": {"kind": "local_runtime_team", "track_owner": "niblit-gguf-market", "allowed": ["local_inference", "memory_retrieval", "market_observation", "demo_simulation"], "denied": ["authority_bypass", "self_approve", "live_order_without_operator_release"]}
+  },
+  "tracks": {
+    "bountyforge": {"roots": ["D:\\BountyForge\\bountyforge-0.2.0-windows"], "executor": "freebuff", "git": false, "no_git_rule": "snapshot file hashes and explicit before/after inventory; never claim git diff"},
+    "niblit-arch": {"roots": ["D:\\NiblitAIOS\\repositories\\Niblit", "D:\\NiblitAIOS\\repositories\\niblit-cloud-server"], "executor": "freebuff", "scope": ["PGVectorStore", "Core-Cloud memory", "desktop MCP schemas"]},
+    "niblit-mcp-gpt": {"roots": ["D:\\NiblitAIOS\\repositories\\Niblit", "D:\\NiblitAIOS\\integrations\\niblit-gemini-mcp", "D:\\BountyForge\\bountyforge-0.2.0-windows"], "executor": "gpt", "scope": ["MCP gateway", "OAuth", "read-only security scanners", "handoff schemas", "governance docs"]},
+    "niblit-gguf-market": {"roots": ["D:\\NiblitAIOS\\repositories\\Niblit", "D:\\NiblitAIOS\\repositories\\niblit-cloud-server", "D:\\NiblitAIOS\\repositories\\niblit-lean-algos"], "executor": "freebuff", "scope": ["GGUF routing", "demo trading", "Lean algorithms", "market cognition"]}
+  },
+  "global_invariants": ["preserve_dirty_and_untracked", "never_read_secrets", "core_is_only_governed_execution_authority", "no_unapproved_mutation", "no_live_restart_without_operator", "no_live_trade_without_operator_release", "no_publish_without_operator"]
+}

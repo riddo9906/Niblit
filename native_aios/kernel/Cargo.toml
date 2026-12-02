@@ -1,0 +1,11 @@
+[package]
+name = "niblit-aios-kernel-contracts"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+niblit-aios-runtime = { path = "../aios_runtime" }
+
+[lib]
+path = "src/lib.rs"

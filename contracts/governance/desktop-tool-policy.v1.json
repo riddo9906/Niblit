@@ -1,0 +1,150 @@
+{
+  "policy_version": "1.0.1",
+  "authority": "niblit-core",
+  "decision_order": [
+    "authenticate",
+    "resolve_principal",
+    "resolve_tool",
+    "role_check",
+    "scope_check",
+    "workspace_check",
+    "approval_check",
+    "capability_schema_validation",
+    "execute_governed",
+    "audit"
+  ],
+  "caller_governance_claims_are_non_authoritative": true,
+  "tools": {
+    "desktop_list_dir": {
+      "read_only": true,
+      "side_effect_level": "NONE",
+      "scope": "niblit.read",
+      "approval_required": false,
+      "path_jail": "registered_workspace_roots",
+      "limits": {
+        "max_entries": 500
+      },
+      "denied": [
+        ".git",
+        ".env*",
+        "secrets",
+        "credentials",
+        "private_keys"
+      ]
+    },
+    "desktop_read_file": {
+      "read_only": true,
+      "side_effect_level": "NONE",
+      "scope": "niblit.read",
+      "approval_required": false,
+      "path_jail": "registered_workspace_roots",
+      "limits": {
+        "max_bytes": 1048576
+      },
+      "denied": [
+        ".git",
+        ".env*",
+        "*.pem",
+        "*.key",
+        "*.p12",
+        "*.pfx",
+        "*credential*",
+        "*token*"
+      ]
+    },
+    "desktop_write_file": {
+      "read_only": false,
+      "side_effect_level": "WORKSPACE_MUTATION",
+      "scope": "niblit.engineering",
+      "approval_required": true,
+      "approval_actor": "human.operator",
+      "approval_binding": "current: tool_name + single_use + ttl; target/content digest binding is a required hardening enhancement, not claimed as implemented",
+      "path_jail": "explicitly_approved_workspace_roots",
+      "limits": {
+        "max_bytes": 2097152
+      },
+      "denied": [
+        ".git",
+        ".env*",
+        "secrets",
+        "credentials",
+        "*.pem",
+        "*.key",
+        "*.p12",
+        "*.pfx"
+      ]
+    },
+    "desktop_run_bounded_command": {
+      "read_only": false,
+      "side_effect_level": "PROCESS_EXEC",
+      "scope": "niblit.engineering",
+      "approval_required": true,
+      "approval_actor": "human.operator",
+      "command_selection": "server_side_command_id_allowlist_only",
+      "shell": false,
+      "path_jail": "explicitly_approved_workspace_roots",
+      "limits": {
+        "timeout_seconds_max": 120,
+        "output_chars_max": 40000,
+        "max_argv": 32
+      },
+      "denied": [
+        "raw_shell",
+        "arbitrary_executable",
+        "git_reset_hard",
+        "git_clean",
+        "git_checkout_discard",
+        "credential_dump",
+        "live_trade"
+      ]
+    }
+  },
+  "role_rules": {
+    "niblit.operator": [
+      "niblit.read",
+      "niblit.tasks.write",
+      "niblit.approve",
+      "niblit.engineering",
+      "niblit.research.write"
+    ],
+    "niblit.external_agent": [
+      "niblit.read"
+    ],
+    "niblit.engineering_operator": [
+      "niblit.read",
+      "niblit.tasks.write",
+      "niblit.engineering",
+      "niblit.research.write"
+    ],
+    "gemini.collaborator": {
+      "role": "niblit.engineering_operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.tasks.write",
+        "niblit.engineering",
+        "niblit.research.write"
+      ],
+      "deny": [
+        "niblit.approve",
+        "desktop_write_file",
+        "desktop_run_bounded_command",
+        "trading.live"
+      ]
+    }
+  },
+  "denial_contract": {
+    "http_status": 403,
+    "reason_code": "role_not_permitted",
+    "fail_closed": true,
+    "audit_required": true,
+    "audit_fields": [
+      "request_id",
+      "trace_id",
+      "principal_id",
+      "capability_id",
+      "authorization_outcome",
+      "reason_code"
+    ],
+    "secret_values_forbidden": true
+  }
+}

@@ -5,16 +5,16 @@ from unittest.mock import AsyncMock
 from fastapi.testclient import TestClient
 
 
-def test_configured_astra_is_advertised_exactly_without_claiming_connectivity(monkeypatch):
+def test_configured_remote_model_is_advertised_exactly_without_claiming_connectivity(monkeypatch):
     import server
     import niblit_brain
     monkeypatch.setenv('OPENAI_API_KEY', 'test-key')
-    monkeypatch.setenv('OPENAI_MODEL', 'gpt-6-astra')
+    monkeypatch.setenv('OPENAI_MODEL', 'gpt-4o-mini')
     cloud = SimpleNamespace(list_models=AsyncMock(return_value={'data':[{'id':'local-test'}]}))
     monkeypatch.setattr(niblit_brain, 'get_niblit_cloud_brain', lambda: cloud)
     result = TestClient(server.app).get('/v1/inference/models').json()
     assert result['data'][0]['id'] == 'local-test'
-    remote = next(model for model in result['data'] if model['id'] == 'openai/gpt-6-astra')
+    remote = next(model for model in result['data'] if model['id'] == 'openai/gpt-4o-mini')
     assert remote['availability'] == 'configured_not_verified'
     assert 'test-key' not in str(result)
 

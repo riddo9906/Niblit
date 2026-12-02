@@ -47,7 +47,7 @@ _NIBLIT_CLOUD_DEFAULT_PORT = 8000
 _API_HEALTH_PATH = "/health"
 
 #: Health-check path on the Niblit Cloud inference server.
-_CLOUD_HEALTH_PATH = "/healthz"
+_CLOUD_HEALTH_PATH = "/health"
 
 #: How long to wait for the API to become ready (seconds).
 _API_READY_TIMEOUT = float(os.getenv("NIBLIT_API_START_TIMEOUT", "45"))
@@ -381,33 +381,58 @@ def _wait_for_http_ready(
     timeout_seconds: float,
     interval_seconds: float = 0.25,
 ) -> bool:
-    """Poll *url* until it returns HTTP 200 or *timeout_seconds* elapses."""
+    """Poll a local health URL without ambient proxies or redirect following."""
+    import httpx
+
     deadline = time.monotonic() + timeout_seconds
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
-        try:
-            req = urllib.request.Request(url, headers={"Accept": "application/json"})
-            with urllib.request.urlopen(req, timeout=min(5, max(1, remaining))) as resp:
-                if 200 <= resp.status < 300:
+    with httpx.Client(
+        timeout=5.0,
+        trust_env=False,
+        follow_redirects=False,
+    ) as client:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            try:
+                response = client.get(
+                    url,
+                    headers={"Accept": "application/json"},
+                    timeout=min(5.0, max(0.1, remaining)),
+                )
+                if 200 <= response.status_code < 300:
                     return True
-        except Exception:
-            pass
-        time.sleep(min(interval_seconds, max(0.05, remaining)))
+            except Exception:
+                pass
+            time.sleep(min(interval_seconds, max(0.05, remaining)))
 
 
 def _api_owned_by_current_process(url: str) -> bool:
     """A healthy foreign Core must never be silently adopted by this UI."""
     try:
-        request=urllib.request.Request(url,headers={'Accept':'application/json'})
-        with urllib.request.urlopen(request,timeout=2) as response:
-            import json
-            payload=json.loads(response.read(4097))
-        return (payload.get('service')=='niblit' and payload.get('process_id')==os.getpid()
-                and payload.get('core_bound') is True)
+        import httpx
+
+        with httpx.Client(
+            timeout=2.0,
+            trust_env=False,
+            follow_redirects=False,
+        ) as client:
+            response = client.get(url, headers={"Accept": "application/json"})
+            if response.status_code != 200:
+                return False
+            payload = response.json()
+        return (
+            payload.get("service") == "niblit"
+            and payload.get("process_id") == os.getpid()
+            and payload.get("core_bound") is True
+        )
     except Exception:
         return False
+
+
+def _runtime_supervisor_managed() -> bool:
+    """Return true when the declarative runtime supervisor owns service lifecycle."""
+    return os.environ.get("NIBLIT_RUNTIME_SUPERVISOR_MANAGED", "").strip().lower() in {"1", "true", "yes"}
 
 
 def _niblit_api_port() -> int:
@@ -431,6 +456,23 @@ def _cloud_url() -> str:
         )
         env_url = f"http://127.0.0.1:{port}"
     return env_url.rstrip("/")
+
+
+def _tcp_endpoint_accepting_connections(url: str, *, timeout: float = 0.25) -> bool:
+    """Detect an occupied local endpoint before considering a secondary spawn."""
+    import socket
+    from urllib.parse import urlsplit
+
+    parsed = urlsplit(url)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port
+    if not port:
+        return False
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 def _start_api_server_thread(
@@ -732,8 +774,9 @@ def launch_primary_ui(
     The correct startup order is:
 
     1.  Inspect the trading-runtime manager (backend / state / mode).
-    2.  Ensure the Niblit Core API is ready at ``/health`` (start if owned).
-    3.  Best-effort probe the Niblit Cloud inference server.
+    2.  Attach to the Core API; start it only in legacy/dev mode.
+    3.  Verify Cloud readiness against the registered default and selected model.
+        Supervisor-managed launches never start a second Core or Cloud process.
     4.  Launch the desktop UI (Tauri dev mode) and verify it stays alive.
 
     Returns a :class:`UiLaunchResult` on **every** code path.
@@ -743,6 +786,7 @@ def launch_primary_ui(
     state = get_runtime_state()
     emit = _status_emitter(io, on_status)
     readiness: Dict[str, str] = {}
+    supervisor_managed = _runtime_supervisor_managed()
 
     emit("Desktop runtime preflight")
 
@@ -782,11 +826,14 @@ def launch_primary_ui(
     if api_owner_conflict:
         emit('Another or unverified Core owns the API port; close it before launching this runtime UI')
         api_ready=False
+    elif not api_ready and _tcp_endpoint_accepting_connections(api_url):
+        api_owner_conflict = True
+        emit('[Core] API port is occupied but readiness is false; refusing to spawn a duplicate Core')
 
     api_thread: Optional[threading.Thread] = None
     owned: Any = None
 
-    if not api_ready and core is not None and not api_owner_conflict:
+    if not api_ready and core is not None and not api_owner_conflict and not supervisor_managed:
         started = _start_api_server_thread(core, api_port, emit)
         if started is not None:
             _server_obj, api_thread = started
@@ -797,6 +844,9 @@ def launch_primary_ui(
                 timeout_seconds=_API_READY_TIMEOUT,
                 interval_seconds=0.25,
             )
+
+    if not api_ready and supervisor_managed:
+        emit("[Core] Runtime supervisor owns Core lifecycle; refusing secondary API startup")
 
     if api_ready and core is not None:
         api_ready=_api_owned_by_current_process(health_url)
@@ -809,26 +859,38 @@ def launch_primary_ui(
         emit(f"Niblit API unavailable at {health_url}")
         readiness["api"] = "unavailable"
 
-    # ── 3. Niblit Cloud inference (port 8000 /healthz + /v1/models) ──────
+    # ── 3. Niblit Cloud inference readiness (registered default + selected model) ──
     c_url = _cloud_url()
     cloud_health_url = f"{c_url}{_CLOUD_HEALTH_PATH}"
-    cloud_ready = _wait_for_http_ready(cloud_health_url, timeout_seconds=3.0)
+    cloud_result = _wait_for_cloud_ready(c_url, timeout_seconds=3.0)
+    cloud_ready = bool(cloud_result.get("ready"))
     cloud_process: Optional[subprocess.Popen] = None
+
     if not cloud_ready:
-        cloud_process = _maybe_start_cloud_server(c_url, emit)
-        if cloud_process is not None:
-            cloud_result = _wait_for_cloud_ready(c_url, timeout_seconds=120.0)
-            cloud_ready = cloud_result["ready"]
-            if not cloud_ready:
-                emit(
-                    f"[Cloud] Cloud unavailable at {c_url}: {cloud_result['error']}"
-                )
-            else:
-                emit(f"[Cloud] Niblit Cloud ready at {c_url}")
+        if supervisor_managed:
+            emit(
+                f"[Cloud] Runtime supervisor owns Cloud lifecycle; refusing secondary start: "
+                f"{cloud_result.get('error') or 'readiness contract not satisfied'}"
+            )
         else:
-            emit(f"[Cloud] Niblit Cloud unavailable at {c_url}")
+            cloud_process = _maybe_start_cloud_server(c_url, emit)
+            if cloud_process is not None:
+                cloud_result = _wait_for_cloud_ready(c_url, timeout_seconds=120.0)
+                cloud_ready = bool(cloud_result.get("ready"))
+                if not cloud_ready:
+                    emit(f"[Cloud] Cloud unavailable at {c_url}: {cloud_result.get('error')}")
+                else:
+                    emit(
+                        f"[Cloud] Niblit Cloud ready at {c_url}; "
+                        f"default_model={cloud_result.get('default_model')}"
+                    )
+            else:
+                emit(f"[Cloud] Niblit Cloud unavailable at {c_url}: {cloud_result.get('error')}")
     else:
-        emit(f"[Cloud] Niblit Cloud ready at {c_url}")
+        emit(
+            f"[Cloud] Niblit Cloud ready at {c_url}; "
+            f"default_model={cloud_result.get('default_model')}"
+        )
 
     if cloud_ready:
         state.cloud_ready = True
@@ -856,7 +918,7 @@ def launch_primary_ui(
             _owned_server=owned,
         )
 
-    if getattr(sys, "frozen", False) and not cloud_ready:
+    if (getattr(sys, "frozen", False) or supervisor_managed) and not cloud_ready:
         return UiLaunchResult(
             success=False, mode="degraded", api_url=api_url, cloud_url=c_url,
             message="Packaged Cloud service is not ready; desktop startup blocked",
@@ -1020,49 +1082,96 @@ def _wait_for_cloud_ready(
     timeout_seconds: float = 120.0,
     interval_seconds: float = 0.5,
 ) -> Dict[str, Any]:
-    """Poll the Niblit Cloud inference server until it reports ready.
+    """Wait for Cloud inference readiness and the configured model identity.
 
-    Checks ``/health`` and ``/v1/models``. Returns a dict with keys:
-    ``ready``, ``health_ok``, ``models_ok``, ``error``.
+    Cloud /health is the readiness contract (not /healthz liveness). The
+    response must contain a registered default model and, when configured,
+    the Niblit-selected model. No model is loaded by this probe.
     """
     result: Dict[str, Any] = {
         "ready": False,
         "health_ok": False,
         "models_ok": False,
+        "default_model": None,
+        "expected_model": None,
+        "available_models": [],
+        "health_status_code": None,
         "error": None,
     }
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        remaining = deadline - time.monotonic()
-        try:
-            req = urllib.request.Request(
-                f"{url.rstrip('/')}/health",
-                headers={"Accept": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=min(5, max(1, remaining))) as resp:
-                if 200 <= resp.status < 300:
-                    result["health_ok"] = True
-        except Exception:
-            pass
+    expected_model = (
+        os.environ.get("NIBLIT_DEFAULT_MODEL_ID", "").strip()
+        or os.environ.get("NIBLIT_NATIVE_MODEL_ID", "").strip()
+        or None
+    )
+    result["expected_model"] = expected_model
+    deadline = time.monotonic() + max(0.0, timeout_seconds)
 
-        try:
-            req = urllib.request.Request(
-                f"{url.rstrip('/')}/v1/models",
-                headers={"Accept": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=min(5, max(1, remaining))) as resp:
-                if 200 <= resp.status < 300:
-                    result["models_ok"] = True
-        except Exception:
-            pass
+    try:
+        import httpx
+    except ImportError:
+        result["error"] = "HTTPX is required for the local Cloud readiness probe"
+        return result
 
-        if result["health_ok"] and result["models_ok"]:
-            result["ready"] = True
-            return result
+    with httpx.Client(
+        timeout=5.0,
+        trust_env=False,
+        follow_redirects=False,
+    ) as client:
+        while time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
+            try:
+                response = client.get(
+                    f"{url.rstrip('/')}/health",
+                    headers={"Accept": "application/json"},
+                    timeout=min(5.0, max(0.1, remaining)),
+                )
+                result["health_status_code"] = response.status_code
+                payload = response.json()
+                if not isinstance(payload, dict):
+                    raise ValueError("Cloud readiness response is not a JSON object")
 
-        time.sleep(min(interval_seconds, max(0.05, remaining)))
+                default_id = str(payload.get("default_model") or "")
+                model_ids = sorted({
+                    str(item).strip()
+                    for item in (payload.get("models") or [])
+                    if str(item).strip()
+                })
+                result["default_model"] = default_id or None
+                result["available_models"] = model_ids
+                result["reason"] = payload.get("reason")
+                result["health_ok"] = (
+                    response.status_code == 200
+                    and payload.get("status") == "ready"
+                    and payload.get("inference_ready") is True
+                )
+                result["models_ok"] = (
+                    bool(model_ids)
+                    and bool(default_id)
+                    and default_id in model_ids
+                    and (expected_model is None or expected_model in model_ids)
+                )
+                result["ready"] = result["health_ok"] and result["models_ok"]
+                if result["ready"]:
+                    return result
 
-    result["error"] = "Cloud server did not become ready within timeout"
+                if not model_ids:
+                    result["error"] = "Cloud model registry is empty"
+                elif expected_model and expected_model not in model_ids:
+                    result["error"] = f"Configured model {expected_model!r} is not registered"
+                elif default_id not in model_ids:
+                    result["error"] = f"Cloud default model {default_id or '<unset>'!r} is not registered"
+                else:
+                    result["error"] = str(payload.get("reason") or "Cloud inference readiness is degraded")
+            except Exception as exc:
+                result["health_ok"] = False
+                result["models_ok"] = False
+                result["ready"] = False
+                result["error"] = f"Cloud readiness probe failed: {type(exc).__name__}"
+
+            time.sleep(min(max(0.01, interval_seconds), max(0.01, remaining)))
+
+    if not result["error"]:
+        result["error"] = "Cloud server did not become ready within timeout"
     return result
 
 
@@ -1088,7 +1197,13 @@ def _maybe_start_cloud_server(
     url: str,
     emit: Callable[[str], None],
 ) -> Optional[subprocess.Popen]:
-    """Best-effort start the local Niblit-cloud-server if it is not already healthy."""
+    """Best-effort start Cloud only when no supervisor or existing process owns it."""
+    if _runtime_supervisor_managed():
+        emit("[Cloud] Runtime supervisor owns Cloud lifecycle; autostart disabled")
+        return None
+    if _tcp_endpoint_accepting_connections(url):
+        emit("[Cloud] Cloud port is occupied but readiness is false; refusing duplicate process")
+        return None
     if os.environ.get("NIBLIT_INSTALLATION_MANIFEST"):
         # Default relocation remains observation-only. An explicitly owned,
         # pinned packaged sidecar may be started by this installation alone.

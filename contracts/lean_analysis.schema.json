@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://niblit.local/contracts/lean-analysis/1",
+  "title": "Niblit Lean Analysis Result v1",
+  "description": "Deterministic indicator computation and per-algorithm signals over closed OHLCV bars. The result is evidence: it never authorises an order. feature_sha256 digests the exact features and signals returned, and dataset_sha256 digests the exact candles consumed, so any consumer can re-run the computation and compare. A result with computation_status other than 'ok' carries no features and no signals.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "request_id",
+    "symbol",
+    "timeframe",
+    "computation_status",
+    "bars_used",
+    "required_bars",
+    "algorithm_versions",
+    "features",
+    "signals",
+    "evidence_ids",
+    "dataset_sha256",
+    "feature_sha256",
+    "parameters",
+    "reasons",
+    "computed_at"
+  ],
+  "properties": {
+    "contract_version": { "const": "niblit.lean-analysis/1" },
+    "request_id": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "symbol": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "timeframe": { "type": "string", "minLength": 1, "maxLength": 8 },
+    "computation_status": {
+      "enum": ["ok", "insufficient_lookback", "rejected"]
+    },
+    "bars_used": { "type": "integer", "minimum": 0 },
+    "required_bars": { "type": "integer", "minimum": 1 },
+    "algorithm_versions": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9_]{1,64}$" },
+      "additionalProperties": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" }
+    },
+    "features": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9_]{1,64}$" },
+      "additionalProperties": { "type": "number" }
+    },
+    "signals": {
+      "type": "array",
+      "maxItems": 32,
+      "items": { "$ref": "#/$defs/signal" }
+    },
+    "evidence_ids": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 200 }
+    },
+    "dataset_sha256": { "type": "string", "pattern": "^([0-9a-f]{64})?$" },
+    "feature_sha256": { "type": "string", "pattern": "^([0-9a-f]{64})?$" },
+    "parameters": {
+      "type": "object",
+      "additionalProperties": { "type": ["number", "integer"] }
+    },
+    "reasons": {
+      "type": "array",
+      "maxItems": 32,
+      "items": { "type": "string", "maxLength": 200 }
+    },
+    "computed_at": { "type": "number" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "computation_status": { "const": "ok" } },
+        "required": ["computation_status"]
+      },
+      "then": {
+        "properties": {
+          "feature_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      },
+      "else": {
+        "properties": {
+          "features": { "maxProperties": 0 },
+          "signals": { "maxItems": 0 }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "signal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signal_id",
+        "algorithm_id",
+        "algorithm_version",
+        "side",
+        "strength",
+        "rationale"
+      ],
+      "properties": {
+        "signal_id": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "algorithm_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "algorithm_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "side": { "enum": ["buy", "sell", "neutral"] },
+        "strength": { "type": "number", "minimum": 0, "maximum": 1 },
+        "rationale": { "type": "string", "maxLength": 400 }
+      }
+    }
+  }
+}

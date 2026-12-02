@@ -371,6 +371,7 @@ class RepositoryDiscovery:
         startup_argv: list[str] = []
         health_check: dict[str, Any] = {"kind": "probe", "checks": []}
         required_env: list[str] = []
+        service_env: dict[str, str] = {}
         diagnostics_source = "core.runtime_manager"
 
         if repo_name == "niblit-cloud-server":
@@ -408,16 +409,27 @@ class RepositoryDiscovery:
                 startup_argv = [str(packaged_exe)]
             else:
                 venv_python = root / ("venv/Scripts/python.exe" if os.name == "nt" else "venv/bin/python") if root is not None else None
-                startup_argv = [str(venv_python if venv_python is not None and venv_python.is_file() else sys.executable), "-m", "niblit_bridge"]
+                interpreter = venv_python if venv_python is not None and venv_python.is_file() else sys.executable
+                if root is not None and (root / "main.py").is_file():
+                    # main.py is the trading runtime that owns port 8100. It
+                    # refuses the repository's legacy paper state, so its paper
+                    # environment has to be explicit (B14).
+                    startup_argv = [str(interpreter), str(root / "main.py")]
+                    service_env = self._paper_runtime_env()
+                else:
+                    # Bridge-only layout (algorithms/ + niblit_bridge). It hosts
+                    # no trading runtime, so it must not be launched as one.
+                    startup_argv = [str(interpreter), "-m", "niblit_bridge"]
             health_check["checks"] = ["bridge_ready", "process_alive"]
             required_env = ["NIBLIT_LEAN_ALGOS_ROOT"]
 
         checks = health_check.get("checks", [])
         if root is None:
             checks = [*checks, "repository_present"]
-        return {
-            "startup_commands": startup_commands,
-            "startup_argv": startup_argv,
+        return             {
+                "startup_commands": startup_commands,
+                "startup_argv": startup_argv,
+                "env": service_env,
             "health_check": {"kind": health_check.get("kind", "probe"), "checks": checks},
             "shutdown_contract": {"method": "graceful_signal", "grace_period_seconds": 15},
             "required_env": required_env,
@@ -435,6 +447,26 @@ class RepositoryDiscovery:
             },
             "native_startup_untouched": True,
         }
+
+    @staticmethod
+    def _paper_runtime_env() -> dict[str, str]:
+        """Paper-only environment for the Lean trading runtime.
+
+        The runtime refuses the repository's legacy ``paper_state.json`` (it
+        holds executions but no positions), so an explicit durable account path
+        is mandatory. An operator-configured value always wins: only variables
+        that are absent from the current environment are supplied here.
+        """
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Niblit" / "paper"
+        defaults = {
+            "NIBLIT_TRADING_BACKEND": "paper",
+            "NIBLIT_TRADING_MODE": "observe",
+            "NIBLIT_PAPER_STATE_FILE": str(base / "account.json"),
+            "NIBLIT_TRADING_CONTROL_FILE": str(base / "control.json"),
+            "NIBLIT_EXECUTION_DB": str(base / "executions.sqlite"),
+            "NIBLIT_REPLAY_STATE_FILE": str(base / "replay.json"),
+        }
+        return {key: value for key, value in defaults.items() if not os.environ.get(key)}
 
     def _build_runtime_maps(
         self,
@@ -606,8 +638,10 @@ class RepositorySupervisor:
 
     @staticmethod
     def _existing_service_ready(manifest: RepositoryManifest) -> bool:
-        if not getattr(sys, "frozen", False):
-            return False
+        # Packaging must not decide ownership. A healthy service on the expected
+        # port already has an owner, so attaching is correct in source mode too:
+        # a second copy would be a duplicate execution authority and a second
+        # writer for the paper account.
         if manifest.name == "niblit-cloud-server":
             url = os.getenv("NIBLIT_CLOUD_SERVER_URL", "http://127.0.0.1:8000").rstrip("/")
         elif manifest.name == "niblit-lean-algos":
@@ -674,10 +708,15 @@ class RepositorySupervisor:
             self._publish("repo.supervision.degraded", manifest, state=state.state, message=state.message)
             return state
         command = commands[0] if commands else " ".join(startup_argv)
+        # A managed service inherits the process environment plus only the
+        # settings its own bootstrap contract declares.
+        declared_env = dict(manifest.bootstrap_contract.get("env", {}) or {})
+        child_env = {**os.environ, **declared_env} if declared_env else None
         try:
             process = subprocess.Popen(  # noqa: S603
                 startup_argv if startup_argv else shlex.split(command),
                 cwd=str(manifest.root),
+                env=child_env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 # The Core console's Ctrl+C/Break belongs to Core. It must

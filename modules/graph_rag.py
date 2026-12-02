@@ -384,6 +384,43 @@ class GraphRAGPipeline:
     # Query API
     # ------------------------------------------------------------------
 
+    def fact_lookup(self, question: str) -> Dict[str, Any]:
+        """Tier-1/Tier-2 entity lookup only — never touches the vector store.
+
+        ``query()`` also searches Tier 3, which constructs a ``VectorStore`` and
+        loads an embedding model (seconds of latency, and a network fetch on
+        first use).  Callers that only need authoritative facts — the fused
+        retrieval service, chat context assembly — use this so a fact lookup
+        stays an in-memory operation.
+
+        Returns the same keys as :meth:`query` with ``tier3_docs`` empty.
+        """
+        entities = extract_entities(question)
+        tier1_hits: List[Quad] = []
+        for entity in entities:
+            tier1_hits.extend(self._tier1.query_entity(entity))
+        tier1_hits = list(dict.fromkeys(tier1_hits))
+
+        tier2_hits: List[Quad] = []
+        for entity in entities:
+            tier2_hits.extend(self._tier2.query_entity(entity))
+        tier2_hits = list(dict.fromkeys(tier2_hits))
+
+        return {
+            "system_prompt": create_system_prompt(tier1_hits, tier2_hits, []),
+            "context": self._build_plain_context(tier1_hits, tier2_hits, []),
+            "tier1_hits": tier1_hits,
+            "tier2_hits": tier2_hits,
+            "tier3_docs": [],
+            "entities": entities,
+            "retrieval_stats": {
+                "tier1": len(tier1_hits),
+                "tier2": len(tier2_hits),
+                "tier3": 0,
+                "entities": len(entities),
+            },
+        }
+
     def query(self, question: str, top_k: int = 5) -> Dict[str, Any]:
         """Query all three tiers and return structured retrieval results.
 
@@ -396,20 +433,11 @@ class GraphRAGPipeline:
           - ``entities``      (list[str])  — extracted entities
           - ``retrieval_stats`` (dict)     — per-tier hit counts
         """
-        entities = extract_entities(question)
+        facts = self.fact_lookup(question)
+        entities = facts["entities"]
+        tier1_hits: List[Quad] = facts["tier1_hits"]
+        tier2_hits: List[Quad] = facts["tier2_hits"]
         log.debug("[GraphRAG] query=%r entities=%s", question[:80], entities)
-
-        # ── Tier 1: absolute facts ────────────────────────────────────
-        tier1_hits: List[Quad] = []
-        for entity in entities:
-            tier1_hits.extend(self._tier1.query_entity(entity))
-        tier1_hits = list(dict.fromkeys(tier1_hits))  # deduplicate
-
-        # ── Tier 2: background statistics ────────────────────────────
-        tier2_hits: List[Quad] = []
-        for entity in entities:
-            tier2_hits.extend(self._tier2.query_entity(entity))
-        tier2_hits = list(dict.fromkeys(tier2_hits))
 
         # ── Tier 3: dense vector retrieval ───────────────────────────
         tier3_docs: List[str] = []

@@ -1,4 +1,4 @@
-with open('C:/Users/Riyaad/Documents/GitHub/Niblit/main.py', 'r', encoding='utf-8') as f:
+with open('D:/NiblitAIOS/repositories/Niblit/main.py', 'r', encoding='utf-8') as f:
     lines = f.readlines()
 
 # Find the broken block boundaries
@@ -60,7 +60,7 @@ correct_block = [
 
 lines[start:end+1] = correct_block
 
-with open('C:/Users/Riyaad/Documents/GitHub/Niblit/main.py', 'w', encoding='utf-8') as f:
+with open('D:/NiblitAIOS/repositories/Niblit/main.py', 'w', encoding='utf-8') as f:
     f.writelines(lines)
 
 print('Fixed block from line', start+1, 'to', end+1)

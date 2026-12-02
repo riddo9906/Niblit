@@ -1,8 +1,8 @@
 param([string]$ListenAddress = '127.0.0.1', [ValidateRange(4096,16384)][int]$ContextSize = 8192)
 $ErrorActionPreference = 'Stop'
 $portalRoot = Split-Path -Parent $PSScriptRoot
-$serverExe = Join-Path $env:USERPROFILE 'llama_migration\llama.cpp\build\bin\Release\llama-server.exe'
-$modelPath = Join-Path $env:USERPROFILE 'llama_migration\models\qwen2.5-coder-3b-instruct-q4_k_m.gguf'
+$serverExe = 'D:\NiblitAIOS\toolchains\llama.cpp\build\bin\Release\llama-server.exe'
+$modelPath = 'D:\models\qwen2.5-coder-3b-instruct-q4_k_m.gguf'
 $dataPath = Join-Path $portalRoot 'runtime\client-portal'
 $keyPath = Join-Path $dataPath 'gguf-api-key'
 if (!(Test-Path -LiteralPath $serverExe) -or !(Test-Path -LiteralPath $modelPath)) { throw 'Existing local GGUF runtime/model not found' }

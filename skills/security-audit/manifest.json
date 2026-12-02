@@ -1,0 +1,40 @@
+{
+  "skill_id": "niblit.skill.security_audit",
+  "name": "Security Audit",
+  "version": "1.0.0",
+  "description": "Read-only SAML SSO static security review and repository-health inventory using registered repository targets.",
+  "domain": "security_engineering",
+  "instructions": "SKILL.md",
+  "trust_state": "first_party",
+  "enabled": true,
+  "allowed_workspaces": [
+    "chat",
+    "command",
+    "code",
+    "architecture",
+    "research",
+    "planning"
+  ],
+  "required_capabilities": [],
+  "optional_capabilities": [
+    "mcp_security_audit_saml_static_scan",
+    "mcp_security_audit_repo_health_scan",
+    "mcp_security_audit_list_audit_targets"
+  ],
+  "permissions": [
+    "repository.read"
+  ],
+  "constraints": [
+    "Scan only operator-registered repository ids; never accept arbitrary filesystem paths",
+    "Do not execute target code or make network requests",
+    "Do not read environment files, private keys, credentials, tokens or certificates",
+    "Do not write to scanned repositories or change Git state",
+    "Treat static findings as heuristics requiring manual verification"
+  ],
+  "success_criteria": [
+    "Every scan reports read_only true and side_effect_level NONE",
+    "Target root and subpath remain inside the registered repository",
+    "Findings contain rule identifiers, severity, file/line and remediation without source snippets",
+    "No scanned target file is modified"
+  ]
+}

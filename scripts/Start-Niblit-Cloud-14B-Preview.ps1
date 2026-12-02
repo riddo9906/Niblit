@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference='Stop'
-$root='C:\Users\Riyaad\Documents\GitHub\niblit-cloud-server'
+$root='D:\NiblitAIOS\repositories\niblit-cloud-server'
 $python=Join-Path $root 'venv\Scripts\python.exe'
 $logs='D:\NiblitAIOS\diagnostics\android-frontend-20261121'
 if(!(Test-Path $python)){throw 'Cloud Python environment missing'}

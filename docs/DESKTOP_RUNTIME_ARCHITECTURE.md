@@ -38,8 +38,12 @@ Testing starts in paper/observe mode. An operator can enable simulated orders in
 Trading. Core sends intents to the separate Lean runtime; that runtime owns
 validation, risk, idempotency, paper accounting and execution records. Its owned
 Freqtrade worker supplies strategy signals over explicitly recorded candles.
-The worker never places orders. Cloud supplies optional local AI approval before
-an eligible strategy intent enters the same runtime decision pipeline.
+The worker never places orders. Cloud optionally supplies a local-model
+*reasoning proposal* about an eligible Core assessment. A proposal is evidence,
+not approval: it can withdraw the decision (ABSTAIN) and can never create,
+enlarge or approve one. Core's producer validates the document against
+`contracts/market_reasoning_proposal.schema.json` before reading it, and a
+configured-but-unreachable advisor abstains rather than being ignored.
 
 Replay cursor/pending acknowledgements and paper account state survive restart.
 Cash is reserved on entry; exit releases it and records fees and realized net

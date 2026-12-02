@@ -11,4 +11,4 @@ foreach($process in $matches){
   Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
 }
 Start-Sleep -Seconds 2
-& 'C:\Users\Riyaad\Documents\GitHub\Niblit\scripts\Start-Niblit-Client-Portal.ps1'
+& (Join-Path $PSScriptRoot 'Start-Niblit-Client-Portal.ps1')

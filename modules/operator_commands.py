@@ -234,6 +234,33 @@ def execute_operator_command(core, name, arguments=None, *, confirmed=False, req
         if denied:
             return {**base,'status':'authorization_required','error':'Permission required: '+', '.join(denied),
                     'authorization_action':denied[0]}
+        # The durable bridge is opt-in and is reachable only from this Core
+        # operator-UI path, after explicit confirmation and permission checks.
+        # MCP/external dispatchers do not import or call this mirror seam.
+        durable_governance = None
+        if confirmed is True and _risk(text) != 'READ_ONLY':
+            from modules.governance_core_integration import (
+                authorize_operator_command, get_configured_adapter,
+            )
+            try:
+                durable_adapter = get_configured_adapter()
+                if durable_adapter is not None:
+                    gate = authorize_operator_command(
+                        durable_adapter, command=selected, invocation=text,
+                        workspace_root=root or Path(__file__).resolve().parents[1],
+                        operator_confirmed=True, risk_class=_risk(text),
+                    )
+                    durable_governance = gate
+                    if not gate.get('ok'):
+                        return {**base, 'status': 'authorization_required',
+                                'error': 'Durable governance refused mutation: ' + str(gate.get('reason') or 'refused'),
+                                'governance': {'durable_governance': gate,
+                                               'backend_default': 'paper',
+                                               'dispatched': False}}
+            except Exception as exc:
+                return {**base, 'status': 'authorization_required',
+                        'error': 'Durable governance unavailable: ' + type(exc).__name__,
+                        'governance': {'backend_default': 'paper', 'dispatched': False}}
         from modules.core_tool_runtime import _emit_command_event
         _emit_command_event('command.execution.started', {**base, 'channel': 'operator'})
         effect=None
@@ -260,9 +287,18 @@ def execute_operator_command(core, name, arguments=None, *, confirmed=False, req
             result = json.loads(json.dumps(result, default=str))
         except Exception as exc:
             result, status, error = None, 'error', str(exc)
+        governance = {'schema_validated': True, 'executor': f'original.{target}',
+                      'dispatch_path': 'Desktop operator -> original handler (not an LLM tool)'}
+        if durable_governance is not None:
+            governance.update({
+                'durable_governance': durable_governance,
+                'backend_default': 'paper',
+                'dispatched': False,
+                'order_dispatched': False,
+                'operator_command_executed': status == 'success',
+            })
         outcome = {**base, 'status': status, 'result': result, 'error': error,
                    'duration_ms': round((time.monotonic()-started)*1000, 2),'effect':effect,
-                   'governance': {'schema_validated': True, 'executor': f'original.{target}',
-                       'dispatch_path': 'Desktop operator -> original handler (not an LLM tool)'}}
+                   'governance': governance}
         _emit_command_event('command.execution.completed', {**base, 'channel': 'operator', 'status': status})
         return outcome

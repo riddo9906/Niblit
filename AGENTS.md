@@ -20,4 +20,4 @@ The parent workspace AGENTS.md records the user's standing preference for autono
 
 ## OpenAI testing budget
 
-On 2026-10-28 Riyaad set OPENAI_MODEL to gpt-6-astra and plans an initial $10 credit top-up. Preserve that exact configured model. Keep paid background loops off, use local models for routine checks, and prove a small useful end-to-end task before expanding paid inference. Further paid tests are pending the user's confirmation that credits are available; mocked tests and read-only account/session inspection may continue. Never buy credits on the user's behalf.
+On 2026-10-28 Riyaad set OPENAI_MODEL to gpt-6-astra. On 2026-11-28 he retired that model because it spends money: never use it again. It is now blocked in `modules/openai_budget.py`, `modules/openai_adapter.py` and `modules/steward_agent.py`, and removed from the advertised model list, so even a leftover environment variable or saved agent definition cannot send a billable request. Use local GGUF models for routine work; gpt-4o-mini is the fallback only when remote inference is explicitly needed. Never buy credits on the user's behalf.

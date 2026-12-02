@@ -57,7 +57,8 @@ Log 'SDK_PACKAGES_INSTALLING'
 & $manager --sdk_root=$sdk 'platform-tools' 'platforms;android-35' 'build-tools;35.0.0' 'cmdline-tools;latest' 2>&1 | ForEach-Object { if($_){$msg=[string]$_;if($msg -match 'error|failed|license|installing|done|100%'){Log $msg.Substring(0,[Math]::Min($msg.Length,260))}} }
 if($LASTEXITCODE -ne 0){throw "sdkmanager exit $LASTEXITCODE"}
 Log 'SDK_PACKAGES_INSTALLED'
-$project='C:\Users\Riyaad\Documents\GitHub\Niblit\android\NiblitMobile'
+$repoRoot = if ($env:NIBLIT_REPO_ROOT) { $env:NIBLIT_REPO_ROOT } else { $PSScriptRoot | Split-Path -Parent }
+$project = if ($env:NIBLIT_ANDROID_PROJECT) { $env:NIBLIT_ANDROID_PROJECT } else { Join-Path $repoRoot 'android\NiblitMobile' }
 $env:GRADLE_USER_HOME=Join-Path $root 'gradle-home'
 Set-Location $project
 & (Join-Path $gradle 'gradle-8.9\bin\gradle.bat') wrapper --gradle-version 8.9 2>&1 | ForEach-Object {if($_){Log ([string]$_)}}

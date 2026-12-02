@@ -1,7 +1,7 @@
 from pathlib import Path
 import re
 
-path = Path(r"C:\Users\Riyaad\Documents\GitHub\Niblit\modules\mcp_agent_bridge.py")
+path = Path(Path(__file__).resolve().parents[1] / "modules" / "mcp_agent_bridge.py")
 source = path.read_text(encoding="utf-8")
 pattern = re.compile(r"    def dispatch\(self, public_name: str, arguments: dict\[str, Any\]\):\n.*?\n    def status\(self\):", re.S)
 replacement = r'''    def dispatch(self, public_name: str, arguments: dict[str, Any]):

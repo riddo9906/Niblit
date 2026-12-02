@@ -2,8 +2,9 @@ import asyncio
 import os
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
+from pathlib import Path
 
-ROOT = r"C:\Users\Riyaad\Documents\GitHub\Niblit"
+ROOT = (str(Path(__file__).resolve().parents[1]))
 
 async def probe(name, command, args, cwd=ROOT, env=None):
     try:

@@ -85,6 +85,56 @@ def test_uploaded_pdf_reaches_selected_model_without_workspace_path_guessing(sto
     assert '9876' not in memory.add_exchange.call_args.args[0]  # saved reference, not repeated excerpts
 
 
+def test_extractive_answer_quotes_pages_when_inference_fails(store, monkeypatch):
+    import server
+    import niblit_brain
+    from modules import chat_attachments, llm_chat_memory
+    monkeypatch.setattr(chat_attachments, 'attachment_store', store)
+    monkeypatch.setattr(server, 'get_core', lambda: object())
+    cloud = Mock()
+    cloud._request_json.side_effect = RuntimeError('local_gguf_unavailable')
+    monkeypatch.setattr(niblit_brain, 'get_niblit_cloud_brain', lambda: cloud)
+    memory = Mock()
+    memory.load_messages.return_value = []
+    monkeypatch.setattr(llm_chat_memory, 'get_llm_chat_memory', lambda: memory)
+    client = TestClient(server.app)
+    attachment_id = client.post('/api/chat/attachments?filename=calibration.pdf',
+                                content=pdf_bytes(['Introduction', 'The marker value is 9876.'])).json()['id']
+    result = client.post('/chat', json={'text': 'What is the marker value?', 'model': 'local-test',
+                                        'use_model': True, 'attachment_ids': [attachment_id]})
+    assert result.status_code == 200
+    body = result.json()
+    assert body['source'] == 'extractive.evidence_only' and body['degraded'] is True
+    assert '9876' in body['reply'] and 'page 2' in body['reply']
+    assert body['validation']['generation_performed'] is False
+    assert body['error']['code'] == 'extractive_fallback'
+
+
+def test_docx_and_xlsx_attachments_are_extracted(store):
+    from io import BytesIO
+    from docx import Document
+    document = Document()
+    document.add_paragraph('Quarterly revenue was 4242 units.')
+    buffer = BytesIO()
+    document.save(buffer)
+    metadata = store.ingest('report.docx', buffer.getvalue())
+    assert metadata['kind'] == 'docx' and metadata['unit'] == 'part'
+    assert '4242' in store.context([metadata['id']], 'revenue')['text']
+
+    from openpyxl import Workbook
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = 'Revenue'
+    sheet.append(['month', 'value'])
+    sheet.append(['May', 5151])
+    book = BytesIO()
+    workbook.save(book)
+    metadata = store.ingest('revenue.xlsx', book.getvalue())
+    assert metadata['kind'] == 'xlsx' and metadata['unit'] == 'sheet'
+    context = store.context([metadata['id']], 'May value')['text']
+    assert '[Sheet 1]' in context and '5151' in context
+
+
 def test_legacy_binary_history_is_repaired_without_database_rewrite():
     from modules.llm_chat_memory import readable_history_content
     raw = 'View this file\n--- attached: book.pdf ---\n%PDF-1.7\nRAW BINARY STREAM'

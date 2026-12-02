@@ -1,0 +1,18 @@
+{
+    "contract":  "niblit.repositories/1",
+    "description":  "Approved repository ids for governed inspection. A caller supplies an id, never a path.",
+    "repositories":  {
+                         "niblit-core":  {
+                                             "path":  "D:/NiblitAIOS/repositories/Niblit",
+                                             "description":  "Niblit Core orchestration, governance, tools and workspace runtime."
+                                         },
+                         "niblit-cloud":  {
+                                              "path":  "D:/NiblitAIOS/repositories/niblit-cloud-server",
+                                              "description":  "Niblit Cloud GGUF inference and model runtime."
+                                          },
+                         "niblit-ui":  {
+                                           "path":  "D:/NiblitAIOS/repositories/niblit-ui",
+                                           "description":  "Niblit desktop and mobile user interface, Tauri consoles and workspace clients."
+                                       }
+                     }
+}

@@ -11,7 +11,7 @@ gradle = root / "gradle" / "gradle-8.9" / "bin" / "gradle.bat"
 manager = sdk / "cmdline-tools" / "latest" / "bin" / "sdkmanager.bat"
 log = root / "sdk-packages.log"
 status = root / "install-status.log"
-project = Path(r"C:\Users\Riyaad\Documents\GitHub\Niblit\android\NiblitMobile")
+project = Path(Path(__file__).resolve().parents[1] / "android" / "NiblitMobile")
 env = os.environ.copy()
 env.update({
     "JAVA_HOME":str(jdk), "ANDROID_HOME":str(sdk), "ANDROID_SDK_ROOT":str(sdk),

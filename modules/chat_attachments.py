@@ -19,6 +19,7 @@ MAX_TEXT = 2_000_000
 MAX_CONTEXT = 18000
 TEXT_TYPES = {'.txt', '.md', '.py', '.js', '.ts', '.tsx', '.jsx', '.json', '.csv', '.rst', '.html', '.css', '.xml', '.yaml', '.yml', '.log'}
 STOP = set('the a an and or to of in on is are it this that for with from attached attachment file document pdf view read summarize summary please me what does how can you about'.split())
+LABELS = {'page': 'Page', 'sheet': 'Sheet', 'part': 'Section'}
 
 
 def words(text):
@@ -27,6 +28,41 @@ def words(text):
 
 class AttachmentError(ValueError):
     pass
+
+
+def extractive_answer(document_context):
+    """Build a cited answer from already-selected excerpts, without a model.
+
+    The reply is the indexed passage text with document and page/sheet
+    references, so a model outage cannot be mistaken for interpretation.
+    """
+    quote_re = re.compile(r'\[(Page|Sheet|Section) (\d+)\]\n(.*?)(?=\n\[(?:Page|Sheet|Section) |\Z)', re.S)
+    quotes = []
+    for block in re.split(r'(?=^DOCUMENT )', document_context['text'], flags=re.M):
+        header = re.match(r'DOCUMENT (.+)', block)
+        if not header:
+            continue
+        name = header.group(1).strip()
+        for match in quote_re.finditer(block):
+            snippet = ' '.join(match.group(3).split())
+            if snippet:
+                quotes.append((name, match.group(1), int(match.group(2)), snippet[:700]))
+    if not quotes:
+        raise AttachmentError('No readable excerpt was found for this question')
+    quoted = quotes[:3]
+    body = '\n\n'.join(f'From {name}, {label.lower()} {number}:\n"{snippet}"'
+                       for name, label, number, snippet in quoted)
+    reply = ('Model inference is unavailable in this build, so this is an extractive answer: the '
+             'text below is quoted from the indexed document, not generated or interpreted.\n\n'
+             + body)
+    citations = [{'name': name, 'unit': label.lower(), 'number': number}
+                 for name, label, number, _ in quoted]
+    return {'reply': reply, 'source': 'extractive.evidence_only', 'model': None,
+            'degraded': True, 'citations': citations,
+            'document_sources': document_context['sources'],
+            'validation': {'grounding': 'verbatim_quote_from_indexed_document',
+                           'generation_performed': False,
+                           'scope': 'selected excerpts only; full document is not in the prompt'}}
 
 
 class AttachmentStore:
@@ -41,6 +77,7 @@ class AttachmentStore:
             raise AttachmentError('Attachments must be non-empty and at most 50 MB')
         suffix = Path(name).suffix.lower()
         truncated = False
+        unit = 'page'
         if suffix == '.pdf':
             if b'%PDF-' not in data[:1024]:
                 raise AttachmentError('This file does not contain a PDF header')
@@ -70,6 +107,60 @@ class AttachmentStore:
                 raise AttachmentError('This PDF could not be parsed; it may be damaged or unsupported') from None
             if not pages:
                 raise AttachmentError('No readable PDF text was found. This document needs OCR; no content was sent to a model')
+        elif suffix == '.docx':
+            try:
+                from docx import Document
+            except ImportError:
+                raise AttachmentError('The DOCX parser is missing from this Core build') from None
+            try:
+                document = Document(BytesIO(data))
+                parts = [paragraph.text for paragraph in document.paragraphs if paragraph.text.strip()]
+                for table in document.tables:
+                    for row in table.rows:
+                        cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                        if cells:
+                            parts.append(' | '.join(cells))
+            except Exception:
+                raise AttachmentError('This DOCX could not be parsed; it may be damaged or unsupported') from None
+            text = '\n'.join(parts)
+            if not text.strip():
+                raise AttachmentError('No readable text was found in this DOCX')
+            pages, page_count = [(1, text[:MAX_TEXT])], 1
+            truncated = len(text) > MAX_TEXT
+            unit = 'part'
+        elif suffix in ('.xlsx', '.xlsm'):
+            try:
+                from openpyxl import load_workbook
+            except ImportError:
+                raise AttachmentError('The XLSX parser is missing from this Core build') from None
+            try:
+                workbook = load_workbook(BytesIO(data), read_only=True, data_only=True)
+            except Exception:
+                raise AttachmentError('This spreadsheet could not be parsed; it may be damaged or unsupported') from None
+            pages, remaining = [], MAX_TEXT
+            try:
+                for index, sheet in enumerate(workbook.worksheets, 1):
+                    rows = []
+                    for row in sheet.iter_rows(values_only=True):
+                        cells = [str(value) for value in row if value not in (None, '')]
+                        if cells:
+                            rows.append(' | '.join(cells))
+                        if sum(len(item) for item in rows) > 60000:
+                            truncated = True
+                            break
+                    if rows:
+                        content = '\n'.join(rows)[:remaining]
+                        pages.append((index, content))
+                        remaining -= len(content)
+                    if remaining <= 0:
+                        truncated = True
+                        break
+                sheet_count = len(workbook.sheetnames)
+            finally:
+                workbook.close()
+            if not pages:
+                raise AttachmentError('No readable cell values were found in this spreadsheet')
+            page_count, unit = sheet_count, 'sheet'
         elif suffix in TEXT_TYPES:
             if len(data) > 2_000_000:
                 raise AttachmentError('Text attachments are limited to 2 MB')
@@ -81,8 +172,9 @@ class AttachmentStore:
                 raise AttachmentError('This attachment does not contain readable text')
             pages, page_count = [(1, text[:MAX_TEXT])], 1
             truncated = len(text) > MAX_TEXT
+            unit = 'page'
         else:
-            raise AttachmentError('Supported attachments: PDF, text, Markdown, source code, CSV and JSON')
+            raise AttachmentError('Supported attachments: PDF, DOCX, XLSX, text, Markdown, source code, CSV and JSON')
 
         chunks = []
         for page, text in pages:
@@ -90,7 +182,9 @@ class AttachmentStore:
                 content = text[offset:offset + 1800]
                 chunks.append({'page': page, 'text': content, 'terms': Counter(words(content))})
         frequencies = Counter(term for chunk in chunks for term in chunk['terms'])
-        metadata = {'id': uuid4().hex, 'name': name, 'kind': 'pdf' if suffix == '.pdf' else 'text',
+        metadata = {'id': uuid4().hex, 'name': name,
+            'kind': 'pdf' if suffix == '.pdf' else 'docx' if suffix == '.docx' else 'xlsx' if suffix in ('.xlsx', '.xlsm') else 'text',
+            'unit': unit,
             'sha256': sha256(data).hexdigest(), 'bytes': len(data), 'page_count': page_count,
             'pages_indexed': len(pages), 'characters_indexed': sum(len(text) for _, text in pages),
             'chunks_indexed': len(chunks), 'truncated': truncated,
@@ -127,7 +221,7 @@ class AttachmentStore:
                 content = chunk['text'][:remaining]
                 remaining -= len(content)
                 page_counts[chunk['page']] += 1
-                chosen.append(f"[Page {chunk['page']}]\n{content}")
+                chosen.append(f"[{LABELS.get(metadata.get('unit'), 'Page')} {chunk['page']}]\n{content}")
             contexts.append(f"DOCUMENT {metadata['name']}\nIndexed {metadata['pages_indexed']} of {metadata['page_count']} pages. "
                 f"Relevant excerpts only; full document is not in the prompt. Index truncated: {metadata['truncated']}.\n" + '\n\n'.join(chosen))
             sources.append({**metadata, 'pages_selected': list(page_counts), 'characters_selected': budget - remaining})
@@ -136,6 +230,10 @@ class AttachmentStore:
             self._event('document.attachment.context.selected', {'sources': [
                 {key: source[key] for key in ('id', 'name', 'pages_selected', 'characters_selected')} for source in sources]})
         return result
+
+    def answer(self, ids, query):
+        """Quote the selected excerpts when no model can answer."""
+        return extractive_answer(self.context(ids, query))
 
     @staticmethod
     def _event(kind, payload):

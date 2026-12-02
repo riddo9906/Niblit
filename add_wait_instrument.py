@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Add instrumentation around ui_result.wait() to identify hang location."""
-content = open(r'c:/Users/Riyaad/Documents/GitHub/Niblit/main.py', 'r', encoding='utf-8').read()
+content = open(r'D:/NiblitAIOS/repositories/Niblit/main.py', 'r', encoding='utf-8').read()
 
 # Add instrumentation before ui_result.wait()
 old = 'exit_code = ui_result.wait()'
@@ -12,7 +12,7 @@ new = '''io.out(f"{timestamp()} [INSTRUMENT] About to call ui_result.wait()", fl
 
 if old in content:
     content = content.replace(old, new)
-    with open(r'c:/Users/Riyaad/Documents/GitHub/Niblit/main.py', 'w', encoding='utf-8') as f:
+    with open(r'D:/NiblitAIOS/repositories/Niblit/main.py', 'w', encoding='utf-8') as f:
         f.write(content)
     print("Instrumentation added around ui_result.wait()")
 else:

@@ -1,0 +1,63 @@
+{
+  "handoff_version": "1.0.0",
+  "task_id": "gguf-market-demo-001",
+  "parent_task_id": null,
+  "trace_id": null,
+  "track": "niblit-gguf-market",
+  "source_executor": "gemini",
+  "target_executor": "freebuff",
+  "objective": "Continue GGUF routing, Lean algorithm and market cognition integration with all broker execution limited to demo or simulation.",
+  "workspace_id": "market",
+  "read_only": false,
+  "approval_required": true,
+  "approval_id": null,
+  "scope": {
+    "roots": [
+      "D:\\NiblitAIOS\\repositories\\Niblit",
+      "D:\\NiblitAIOS\\repositories\\niblit-cloud-server",
+      "D:\\NiblitAIOS\\repositories\\niblit-lean-algos"
+    ],
+    "allowed_paths": [
+      "app/local_models.py",
+      "app/sidecar_gguf.py",
+      "app/model_orchestrator.py",
+      "app/trading",
+      "modules/lean_analysis",
+      "freqtrade_bridge",
+      "niblit_lean_algos"
+    ],
+    "denied_paths": [
+      ".env*",
+      "*.pem",
+      "*.key",
+      "secrets/",
+      "credentials/"
+    ],
+    "preserve_uncommitted": true
+  },
+  "guardrails": {
+    "no_secret_exposure": true,
+    "governed_authority_only": true,
+    "live_actions_gated": true,
+    "no_destructive_git": true,
+    "default_approved_for_push": false,
+    "max_timeout_seconds": 300
+  },
+  "handoff_payload": {
+    "summary": "Track is owned by Freebuff; this handoff does not authorize live trading, restarts or mutations beyond the separately approved track scope.",
+    "files_touched": [],
+    "commands_run": [],
+    "verification": {
+      "status": "pending",
+      "pass_count": null,
+      "fail_count": null,
+      "notes": "All runtime and demo acceptance evidence must be reported from actual test runs."
+    },
+    "risks_or_watchouts": [
+      "No live order placement.",
+      "No Core/Cloud/Gateway restart without Operator approval.",
+      "Preserve existing dirty Core, Cloud and Lean changes."
+    ],
+    "next_step": "Inspect current GGUF and Lean track baseline, then submit a bounded implementation plan."
+  }
+}

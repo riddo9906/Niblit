@@ -7,12 +7,15 @@ Never exposes raw Core API, arbitrary shell commands or funded trading.
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 from typing import Literal
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
+
+from modules.runtime_doctor import system_doctor, reconcile_cloud_identity
 
 from modules.mobile_portal_session import (
     portal_login, portal_logout, portal_session, portal_signup,
@@ -21,7 +24,8 @@ from modules.mobile_portal_session import (
 app = FastAPI(title="Niblit private Android gateway", docs_url=None,
               redoc_url=None, openapi_url=None)
 OWNER_ROLES = frozenset({"owner", "admin", "administrator", "superadmin"})
-MODEL_PORTS = {"qwen2.5-coder-3b": 8966, "qwen2.5-coder-14b": 8967}
+CLOUD_SERVER_URL = os.getenv("NIBLIT_CLOUD_SERVER_URL", "http://127.0.0.1:8791").rstrip("/")
+MOBILE_MODEL_ALLOWLIST = frozenset({"qwen2.5-0.5b", "qwen2.5-coder-3b"})
 ALLOWED_SYMBOLS = frozenset({"ETHUSDm", "BTCUSDm", "EURUSD", "EURUSDm"})
 
 
@@ -45,6 +49,29 @@ def core_url() -> str:
     return f"http://127.0.0.1:{int(value)}"
 
 
+
+def cloud_json(path: str, *, body: dict | None = None) -> dict:
+    """Call only the fixed loopback Cloud inference and catalog routes."""
+    if path not in {"/health", "/v1/models", "/v1/models/detail", "/v1/chat/completions"}:
+        raise HTTPException(500, "Cloud route is not permitted on the mobile surface")
+    with httpx.Client(timeout=240 if path.endswith("chat/completions") else 8,
+                      trust_env=False, follow_redirects=False) as client:
+        try:
+            if body is None:
+                response = client.get(CLOUD_SERVER_URL + path)
+            else:
+                response = client.post(CLOUD_SERVER_URL + path, json=body)
+            response.raise_for_status()
+            result = response.json()
+            if not isinstance(result, dict):
+                raise HTTPException(502, "Invalid Cloud response")
+            return result
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            raise HTTPException(code if code in (400, 401, 403, 409, 422, 429, 503) else 502,
+                                "Niblit Cloud declined the inference request") from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            raise HTTPException(503, "Niblit Cloud inference is unavailable") from exc
 def core_json(path: str, *, body: dict | None = None) -> dict:
     # Only fixed routes authored below. No user-supplied API path.
     with httpx.Client(timeout=30, trust_env=False, follow_redirects=False) as client:
@@ -92,7 +119,7 @@ class ChatMessage(BaseModel):
 
 class Chat(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    model: Literal["qwen2.5-coder-3b","qwen2.5-coder-14b"]
+    model: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
     messages: list[ChatMessage] = Field(min_length=1, max_length=12)
     max_tokens: int = Field(default=384, ge=1, le=768)
 
@@ -117,6 +144,11 @@ class Activation(BaseModel):
 class StopSession(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str | None = Field(default=None,max_length=64)
+
+
+class DoctorRepair(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["reconcile-cloud-identity"]
 
 
 def validated_scope(body: DemoConfiguration) -> dict:
@@ -173,50 +205,89 @@ def system(request:Request,authorization:str|None=Header(default=None)):
     except HTTPException:
         status={}
         core_online=False
-    return {"core_online":core_online, "runtime":"R14", "service":"mobile gateway in Niblit.exe",
+    try:
+        cloud=cloud_json("/health")
+        cloud_online=cloud.get("status")=="ready"
+    except HTTPException:
+        cloud={}
+        cloud_online=False
+    return {"core_online":core_online,"cloud_online":cloud_online,
+            "inference_ready":bool(cloud.get("inference_ready",cloud_online)),
+            "runtime":"native-windows-vulkan","service":"niblit-mobile-gateway",
             "role":user.get("role","viewer"),
             "demo_controls_available":user.get("role","").lower() in OWNER_ROLES,
-            "core_health":status.get("status","unavailable")}
+            "core_health":status.get("status","unavailable"),
+            "cloud_health":cloud.get("status","unavailable")}
 
+
+@app.get("/mobile/doctor")
+def mobile_doctor(request:Request,authorization:str|None=Header(default=None)):
+    authorized(request,authorization)
+    try:
+        return system_doctor()
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(503,"Niblit runtime doctor is unavailable") from exc
+
+
+@app.post("/mobile/doctor/repair")
+def mobile_doctor_repair(body:DoctorRepair,request:Request,
+                         authorization:str|None=Header(default=None)):
+    authorized(request,authorization,control=True)
+    if body.action != "reconcile-cloud-identity":
+        raise HTTPException(400,"Repair action is not permitted")
+    try:
+        result=reconcile_cloud_identity()
+        return {"status":"repaired","action":result["action"],
+                "restarted":False,"cloud":result["cloud"],"doctor":system_doctor()}
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409,"The requested safe runtime repair could not be verified") from exc
 
 @app.get("/mobile/models")
 def models(request:Request,authorization:str|None=Header(default=None)):
     authorized(request,authorization)
-    online=[]
-    with httpx.Client(timeout=1.0,trust_env=False) as client:
-        for name,port in MODEL_PORTS.items():
-            try:
-                r=client.get(f"http://127.0.0.1:{port}/health")
-                if r.status_code==200:
-                    online.append({"id":name,"object":"model"})
-            except httpx.HTTPError:
-                continue
-    return {"object":"list","data":online}
-
+    detail=cloud_json("/v1/models/detail")
+    rows=[]
+    for item in detail.get("models",[]):
+        if not isinstance(item,dict):
+            continue
+        model_id=item.get("id")
+        if isinstance(model_id,str) and model_id in MOBILE_MODEL_ALLOWLIST:
+            rows.append({"id":model_id,"object":"model","loaded":bool(item.get("loaded"))})
+    return {"object":"list","data":rows,"providers":detail.get("providers",{}),
+            "runtime_profile":"native-windows-vulkan"}
 
 @app.post("/mobile/chat")
 def chat(body:Chat,request:Request,authorization:str|None=Header(default=None)):
     authorized(request,authorization)
-    key_path=Path(os.getenv("NIBLIT_MOBILE_INFERENCE_KEY_FILE",
-                    r"D:\NiblitAIOS\config\trading-software-20261115\inference-key"))
-    try:
-        key=key_path.read_text(encoding="utf-8").strip()
-        if len(key)<32: raise ValueError("Inference key unavailable")
-        with httpx.Client(timeout=240,trust_env=False) as client:
-            response=client.post(f"http://127.0.0.1:{MODEL_PORTS[body.model]}/v1/chat/completions",
-                json={"model":body.model,"messages":[x.model_dump() for x in body.messages],
-                      "max_tokens":body.max_tokens,"stream":False,"temperature":.2},
-                headers={"Authorization":"Bearer "+key})
-            response.raise_for_status()
-            result=response.json()
-        if result.get("model")!=body.model or not result.get("choices"):
-            raise ValueError("Model response mismatch")
-        answer=result["choices"][0]["message"]["content"]
-        if not isinstance(answer,str): raise ValueError("Missing model content")
-        return {"model":body.model,"choices":[{"message":{"role":"assistant","content":answer}}]}
-    except (httpx.HTTPError,OSError,ValueError,KeyError,TypeError,IndexError) as exc:
-        raise HTTPException(503,"Local inference is unavailable") from exc
-
+    if body.model not in MOBILE_MODEL_ALLOWLIST:
+        raise HTTPException(400,"Model is not permitted on the native mobile inference surface")
+    detail=cloud_json("/v1/models/detail")
+    loaded={item.get("id") for item in detail.get("models",[])
+            if isinstance(item,dict) and item.get("loaded") is True}
+    if body.model not in loaded:
+        raise HTTPException(409,"Selected native model is not currently loaded on desktop Cloud")
+    result=cloud_json("/v1/chat/completions",body={
+        "model":body.model,
+        "messages":[message.model_dump() for message in body.messages],
+        "max_tokens":body.max_tokens,
+        "stream":False,
+        "temperature":0.2,
+    })
+    choices=result.get("choices")
+    if result.get("model") not in (None,body.model) or not isinstance(choices,list) or not choices:
+        raise HTTPException(502,"Cloud response did not match the requested model")
+    message=(choices[0] or {}).get("message",{}) if isinstance(choices[0],dict) else {}
+    answer=message.get("content") if isinstance(message,dict) else None
+    if not isinstance(answer,str) or not answer.strip():
+        raise HTTPException(502,"Cloud returned no assistant content")
+    model_data=result.get("niblit_model") if isinstance(result.get("niblit_model"),dict) else {}
+    manifest=model_data.get("model_manifest") if isinstance(model_data.get("model_manifest"),dict) else {}
+    runtime=model_data.get("runtime_descriptor") if isinstance(model_data.get("runtime_descriptor"),dict) else {}
+    engine=runtime.get("engine") if isinstance(runtime.get("engine"),dict) else {}
+    return {"model":body.model,
+            "choices":[{"message":{"role":"assistant","content":answer}}],
+            "niblit_model":{"model_id":body.model,"manifest_id":manifest.get("manifest_id"),
+                            "runtime_profile":"native-windows-vulkan","engine":engine.get("backend")}}
 
 @app.get("/mobile/observations")
 def observations(request:Request,authorization:str|None=Header(default=None)):
@@ -292,11 +363,116 @@ def stop(body:StopSession,request:Request,authorization:str|None=Header(default=
 @app.get("/mobile/apk")
 def apk(request:Request):
     require_local(request)
-    apk_path=Path(r"D:\NiblitAIOS\releases\mobile\niblit-ai-v0.3.0-debug.apk")
+    apk_path=Path(os.getenv("NIBLIT_MOBILE_APK_PATH", r"D:\NiblitAIOS\releases\mobile\NiblitAIOS-Android-v0.5.1-r49-debug.apk"))
     if not apk_path.is_file(): raise HTTPException(503,"Mobile APK not yet built")
-    return FileResponse(apk_path, filename="niblit-ai-v0.3.0-debug.apk",
+    return FileResponse(apk_path, filename=apk_path.name,
                         media_type="application/vnd.android.package-archive",
                         headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
+
+
+# --------------------------------------------------------------------------- #
+# R24 multi-venue operator surface. Android never holds broker/exchange
+# credentials and never talks to a venue directly: every call is authenticated
+# here and forwarded to Core's governed /api/venues surface on loopback.
+# --------------------------------------------------------------------------- #
+VENUE_SYMBOLS = frozenset({"BTCUSDm", "ETHUSDm", "XAUUSDm", "EURUSDm"})
+
+
+def venue_proxy(request: Request, path: str, *, method: str = "GET",
+                body: dict | None = None, control: bool = False) -> dict:
+    require_local(request)
+    account = authorized(request, request.headers.get("authorization"), control=control)
+    if not path.startswith("/api/venues"):
+        raise HTTPException(500, "Venue proxy path rejected")
+    with httpx.Client(timeout=45, trust_env=False, follow_redirects=False) as client:
+        try:
+            if method == "GET":
+                response = client.get(core_url() + path)
+            else:
+                response = client.request(method, core_url() + path, json=body or {})
+        except httpx.HTTPError as exc:
+            raise HTTPException(503, f"Core venue service unreachable: {type(exc).__name__}") from exc
+    if response.status_code >= 400:
+        detail = "venue request rejected"
+        try:
+            payload = response.json()
+            detail = payload.get("detail", detail) if isinstance(payload, dict) else detail
+        except ValueError:
+            pass
+        raise HTTPException(response.status_code, detail)
+    data = response.json()
+    if isinstance(data, dict):
+        data["operator"] = {"account_id": account.get("account_id"),
+                            "role": account.get("role"), "via": "mobile_gateway"}
+    return data
+
+
+@app.get("/mobile/venues/overview")
+def mobile_venue_overview(request: Request):
+    """Account-safe venue summary: no credentials, no broker identifiers."""
+    data = venue_proxy(request, "/api/venues/overview")
+    mt5 = data.get("venues", {}).get("mt5", {})
+    for key in ("server", "adapter_url"):
+        mt5.pop(key, None)
+    return data
+
+
+@app.get("/mobile/venues/mt5/market")
+def mobile_venue_market(request: Request, symbol: str = "BTCUSDm",
+                        timeframe: str = "M15", count: int = 60):
+    if symbol not in VENUE_SYMBOLS:
+        raise HTTPException(400, "Symbol not permitted on the mobile venue surface")
+    count = max(10, min(count, 200))
+    return venue_proxy(request, f"/api/venues/mt5/market?symbol={symbol}"
+                                f"&timeframe={timeframe}&count={count}")
+
+
+@app.get("/mobile/venues/mt5/positions")
+def mobile_venue_positions(request: Request):
+    return venue_proxy(request, "/api/venues/mt5/positions")
+
+
+@app.get("/mobile/venues/mt5/intents")
+def mobile_venue_intents(request: Request):
+    return venue_proxy(request, "/api/venues/mt5/intents?limit=20")
+
+
+@app.post("/mobile/venues/mt5/intents")
+async def mobile_venue_create_intent(request: Request):
+    body = await request.json()
+    return venue_proxy(request, "/api/venues/mt5/intents", method="POST", body=body, control=True)
+
+
+@app.post("/mobile/venues/mt5/intents/{intent_id}/approve")
+async def mobile_venue_approve_intent(intent_id: str, request: Request):
+    if not intent_id.startswith("ti_") or len(intent_id) > 40:
+        raise HTTPException(400, "Invalid intent reference")
+    body = await request.json()
+    return venue_proxy(request, f"/api/venues/mt5/intents/{intent_id}/approve",
+                       method="POST", body=body, control=True)
+
+
+@app.post("/mobile/venues/mt5/intents/{intent_id}/execute")
+async def mobile_venue_execute_intent(intent_id: str, request: Request):
+    if not intent_id.startswith("ti_") or len(intent_id) > 40:
+        raise HTTPException(400, "Invalid intent reference")
+    body = await request.json()
+    return venue_proxy(request, f"/api/venues/mt5/intents/{intent_id}/execute",
+                       method="POST", body=body, control=True)
+
+
+@app.post("/mobile/venues/mt5/positions/{ticket}/close")
+async def mobile_venue_close_position(ticket: int, request: Request):
+    body = await request.json()
+    return venue_proxy(request, f"/api/venues/mt5/positions/{ticket}/close",
+                       method="POST", body=body, control=True)
+
+
+@app.post("/mobile/venues/emergency-stop")
+async def mobile_venue_emergency_stop(request: Request):
+    body = await request.json()
+    return venue_proxy(request, "/api/venues/emergency-stop", method="POST",
+                       body=body, control=True)
 
 
 def start_mobile_gateway(*,emit=print,port:int=8214):

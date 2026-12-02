@@ -1,9 +1,10 @@
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from modules.cognitive_chat import admission, evidence_reply, execute_readonly
+from modules.cognitive_chat import admission, evidence_reply, execute_readonly, inference_snapshot, native_model_profile
 
 
 @pytest.mark.parametrize('text,intent', [
@@ -67,7 +68,9 @@ def test_chat_endpoint_self_assessment_executes_and_persists(monkeypatch):
     from modules import cognitive_chat, llm_chat_memory
     from fastapi.testclient import TestClient
     facts = {'controller':'Niblit Core','available_models':['qwen2.5-coder-3b'],
-             'provider':'llama.cpp','endpoint':'http://127.0.0.1:8766','observed_at':'now'}
+             'provider':'niblit-cloud-managed-gguf','endpoint':'managed_cloud_runtime',
+             'default_model':'qwen2.5-coder-3b','selected_model':'qwen2.5-coder-3b',
+             'status':'observed','observed_at':'now'}
     monkeypatch.setattr(cognitive_chat, 'inference_snapshot', lambda: facts)
     core = SimpleNamespace(command_registry=None)
     monkeypatch.setattr(server, 'get_core', lambda: core)
@@ -149,3 +152,266 @@ def test_gateway_identifier_split_across_contiguous_chunks(tmp_path):
     assert all(h['matched_identifiers']==[identifier] for h in result['results'])
     _, report = augment_messages([{'role':'user','content':identifier}],gateway=g,scope=('test','operator'))
     assert len(report['citations']) == 2 and not report['issues']
+
+
+def test_inference_snapshot_reads_cloud_model_manager_without_loading_model(monkeypatch):
+    brain=SimpleNamespace(model_catalog_sync=Mock(return_value={
+        'default':'qwen2.5-coder-3b',
+        'aliases':{'local':'qwen2.5-coder-3b'},
+        'models':[{'id':'qwen2.5-coder-3b'},{'id':'llama3.2-1b'}],
+    }))
+    monkeypatch.setitem(sys.modules,'niblit_brain',
+                        SimpleNamespace(get_niblit_cloud_brain=lambda:brain))
+    monkeypatch.delenv('NIBLIT_NATIVE_MODEL_ID',raising=False)
+    facts=inference_snapshot()
+    brain.model_catalog_sync.assert_called_once_with()
+    assert facts['status']=='observed'
+    assert facts['provider']=='niblit-cloud-managed-gguf'
+    assert facts['registry_owner']=='niblit-cloud-server ModelManager'
+    assert facts['selected_model']=='qwen2.5-coder-3b'
+    assert facts['generation_performed'] is False
+
+
+def test_inference_snapshot_rejects_unregistered_native_model(monkeypatch):
+    brain=SimpleNamespace(model_catalog_sync=Mock(return_value={
+        'default':'qwen2.5-coder-3b',
+        'models':[{'id':'qwen2.5-coder-3b'}],
+    }))
+    monkeypatch.setitem(sys.modules,'niblit_brain',
+                        SimpleNamespace(get_niblit_cloud_brain=lambda:brain))
+    monkeypatch.setenv('NIBLIT_NATIVE_MODEL_ID','missing-model')
+    facts=inference_snapshot()
+    assert facts['status']=='misconfigured'
+    assert facts['issue']=='selected_model_not_registered'
+    assert facts['selected_model']=='missing-model'
+
+
+def test_inference_snapshot_reads_cloud_model_manager_without_loading_model(monkeypatch):
+    brain=SimpleNamespace(model_catalog_sync=Mock(return_value={
+        'default':'qwen2.5-coder-3b',
+        'aliases':{'local':'qwen2.5-coder-3b'},
+        'models':[{'id':'qwen2.5-coder-3b'},{'id':'llama3.2-1b'}],
+    }))
+    monkeypatch.setitem(sys.modules,'niblit_brain',
+                        SimpleNamespace(get_niblit_cloud_brain=lambda:brain))
+    monkeypatch.delenv('NIBLIT_NATIVE_MODEL_ID',raising=False)
+    facts=inference_snapshot()
+    brain.model_catalog_sync.assert_called_once_with()
+    assert facts['status']=='observed'
+    assert facts['provider']=='niblit-cloud-managed-gguf'
+    assert facts['registry_owner']=='niblit-cloud-server ModelManager'
+    assert facts['selected_model']=='qwen2.5-coder-3b'
+    assert facts['generation_performed'] is False
+
+
+def test_inference_snapshot_rejects_unregistered_native_model(monkeypatch):
+    brain=SimpleNamespace(model_catalog_sync=Mock(return_value={
+        'default':'qwen2.5-coder-3b',
+        'models':[{'id':'qwen2.5-coder-3b'}],
+    }))
+    monkeypatch.setitem(sys.modules,'niblit_brain',
+                        SimpleNamespace(get_niblit_cloud_brain=lambda:brain))
+    monkeypatch.setenv('NIBLIT_NATIVE_MODEL_ID','missing-model')
+    facts=inference_snapshot()
+    assert facts['status']=='misconfigured'
+    assert facts['issue']=='selected_model_not_registered'
+    assert facts['selected_model']=='missing-model'
+
+
+def test_native_model_profile_is_composite_and_does_not_claim_owned_weights(monkeypatch):
+    facts={
+        'status':'observed',
+        'provider':'niblit-cloud-managed-gguf',
+        'selected_model':'qwen2.5-coder-3b',
+        'default_model':'qwen2.5-coder-3b',
+        'available_models':['qwen2.5-coder-3b','llama3.2-1b'],
+        'registry_owner':'niblit-cloud-server ModelManager',
+    }
+    identity={
+        'registered':True,
+        'context_limit':8192,
+        'runtime_options':{'n_threads':4,'n_gpu_layers':-1},
+        'artifact':{'file_name':'qwen2.5-coder-3b.gguf','file_size_bytes':123456,
+                    'sha256':None,'digest_status':'not_requested'},
+        'gguf_metadata_status':'observed',
+        'gguf_metadata':{'schema':'niblit.gguf-metadata/1',
+                         'model':{'architecture':'qwen2','context_length':32768}},
+        'runtime_descriptor':{'loaded':False,'context_limit':8192,'engine':None},
+    }
+    brain=SimpleNamespace(model_identity_sync=Mock(return_value=identity))
+    monkeypatch.setattr('modules.cognitive_chat.inference_snapshot',lambda:facts)
+    monkeypatch.setitem(sys.modules,'niblit_brain',
+                        SimpleNamespace(get_niblit_cloud_brain=lambda:brain))
+    profile=native_model_profile()
+    brain.model_identity_sync.assert_called_once_with(
+        'qwen2.5-coder-3b',include_weights_digest=False)
+    assert profile['artifact_identity_status']=='observed'
+    assert profile['base_model']['context_limit_tokens']==8192
+    assert profile['base_model']['gguf_metadata_status']=='observed'
+    assert profile['base_model']['gguf_metadata']['model']['context_length']==32768
+    assert profile['runtime_descriptor']['loaded'] is False
+    assert profile['base_model']['artifact']['digest_status']=='not_requested'
+    assert 'generation_parameters' not in profile
+    assert profile['generation_policy']['scope']=='per_request'
+    assert profile['schema']=='niblit.native-model/1'
+    assert profile['id']=='niblit' and profile['selectable']
+    assert profile['kind']=='composite_cognitive_runtime'
+    assert profile['execution']['route']=='/chat'
+    assert profile['base_model']['id']=='qwen2.5-coder-3b'
+    assert profile['learned_parameters']['niblit_specific_checkpoint_registered'] is False
+    assert profile['learned_parameters']['niblit_specific_trained_weights'] is False
+    assert profile['learned_parameters']['niblit_specific_trained_biases'] is False
+    assert profile['learned_parameters']['weights_digest'] is None
+    assert profile['status']['generative_ready'] is True
+
+
+def test_native_model_profile_reports_cloud_unavailable_without_fake_readiness(monkeypatch):
+    facts={
+        'status':'UNKNOWN',
+        'provider':'UNKNOWN',
+        'selected_model':'UNKNOWN',
+        'default_model':'UNKNOWN',
+        'available_models':[],
+        'registry_owner':'niblit-cloud-server ModelManager',
+        'issue':'RuntimeError',
+    }
+    monkeypatch.setattr('modules.cognitive_chat.inference_snapshot',lambda:facts)
+    profile=native_model_profile()
+    assert profile['selectable'] is True
+    assert profile['status']['generative_ready'] is False
+    assert profile['status']['base_model_registered'] is False
+    assert profile['status']['reason']=='RuntimeError'
+
+
+def test_native_model_profile_api_exposes_composite_identity(monkeypatch):
+    import server
+    from fastapi.testclient import TestClient
+    facts={
+        'status':'observed',
+        'provider':'niblit-cloud-managed-gguf',
+        'selected_model':'qwen2.5-coder-3b',
+        'default_model':'qwen2.5-coder-3b',
+        'available_models':['qwen2.5-coder-3b'],
+        'registry_owner':'niblit-cloud-server ModelManager',
+    }
+    brain=SimpleNamespace(model_identity_sync=Mock(return_value={
+        'registered':True,
+        'context_limit':8192,
+        'runtime_options':{'n_threads':4},
+        'artifact':{'file_name':'qwen2.5-coder-3b.gguf','file_size_bytes':123456,
+                    'sha256':None,'digest_status':'not_requested'},
+        'runtime_descriptor':{'loaded':False,'context_limit':8192,'engine':None},
+    }))
+    monkeypatch.setattr('modules.cognitive_chat.inference_snapshot',lambda:facts)
+    monkeypatch.setitem(sys.modules,'niblit_brain',
+                        SimpleNamespace(get_niblit_cloud_brain=lambda:brain))
+    with TestClient(server.app) as api:
+        response=api.get('/api/models/native')
+    assert response.status_code==200
+    assert response.json()['id']=='niblit'
+    assert response.json()['base_model']['id']=='qwen2.5-coder-3b'
+
+
+def test_native_model_profile_can_explicitly_verify_base_checkpoint_digest(monkeypatch):
+    facts={
+        'status':'observed',
+        'provider':'niblit-cloud-managed-gguf',
+        'selected_model':'qwen2.5-coder-3b',
+        'default_model':'qwen2.5-coder-3b',
+        'available_models':['qwen2.5-coder-3b'],
+        'registry_owner':'niblit-cloud-server ModelManager',
+    }
+    identity={
+        'registered':True,
+        'artifact':{
+            'file_name':'qwen2.5-coder-3b.gguf',
+            'file_size_bytes':123456,
+            'sha256':'a'*64,
+            'digest_status':'verified',
+        },
+        'runtime_weights_match':True,
+    }
+    brain=SimpleNamespace(model_identity_sync=Mock(return_value=identity))
+    monkeypatch.setattr('modules.cognitive_chat.inference_snapshot',lambda:facts)
+    monkeypatch.setitem(sys.modules,'niblit_brain',
+                        SimpleNamespace(get_niblit_cloud_brain=lambda:brain))
+    profile=native_model_profile(include_weights_digest=True)
+    brain.model_identity_sync.assert_called_once_with(
+        'qwen2.5-coder-3b',include_weights_digest=True)
+    assert profile['learned_parameters']['weights_digest']=='a'*64
+    assert profile['learned_parameters']['weights_digest_status']=='verified'
+    assert profile['learned_parameters']['runtime_weights_match'] is True
+    assert profile['status']['weights_digest_verified'] is True
+    assert profile['base_model']['artifact']['file_name']=='qwen2.5-coder-3b.gguf'
+
+
+def test_native_model_profile_api_supports_explicit_weights_verification(monkeypatch):
+    import server
+    from fastapi.testclient import TestClient
+    facts={
+        'status':'observed',
+        'provider':'niblit-cloud-managed-gguf',
+        'selected_model':'qwen2.5-coder-3b',
+        'default_model':'qwen2.5-coder-3b',
+        'available_models':['qwen2.5-coder-3b'],
+        'registry_owner':'niblit-cloud-server ModelManager',
+    }
+    identity={'registered':True,
+              'artifact':{'sha256':'b'*64,'digest_status':'verified'},
+              'runtime_weights_match':True}
+    brain=SimpleNamespace(model_identity_sync=Mock(return_value=identity))
+    monkeypatch.setattr('modules.cognitive_chat.inference_snapshot',lambda:facts)
+    monkeypatch.setitem(sys.modules,'niblit_brain',
+                        SimpleNamespace(get_niblit_cloud_brain=lambda:brain))
+    with TestClient(server.app) as api:
+        response=api.get('/api/models/native?include_weights_digest=true')
+    assert response.status_code==200
+    assert response.json()['learned_parameters']['weights_digest']=='b'*64
+
+
+def test_safe_model_execution_provenance_preserves_facts_and_strips_paths_and_secrets():
+    from modules.cognitive_chat import safe_model_execution_provenance
+
+    value={
+        'request_id':'req-123',
+        'executed_model':'qwen2.5-coder-3b',
+        'fallback':False,
+        'provenance_status':'observed',
+        'runtime_descriptor':{
+            'registered':True,'loaded':True,'context_limit':8192,
+            'configured_threads':6,
+            'configured_options':{
+                'gpu_backend':'vulkan','n_gpu_layers':-1,'api_key':'do-not-forward',
+            },
+            'engine':{
+                'backend':'llama.cpp/llama-server','runtime_version':'b5000',
+                'running':True,'context_size':8192,'threads':6,
+                'requested_gpu_layers':-1,'model_file':'model.gguf',
+                'binary_file':'llama-server.exe',
+                'model_path':'D:/private/model.gguf','pid':1234,
+            },
+        },
+        'artifact':{
+            'file_name':'model.gguf','file_size_bytes':1000,'file_mtime_ns':99,
+            'sha256':'a'*64,'digest_status':'not_requested',
+            'absolute_path':'D:/private/model.gguf',
+        },
+        'generation':{
+            'temperature':0.2,'requested_max_tokens':128,
+            'effective_max_tokens':96,'prompt_tokens_estimate':100,
+            'context_window_tokens':8192,
+        },
+    }
+    result=safe_model_execution_provenance(value)
+    assert result['executed_model']=='qwen2.5-coder-3b'
+    assert result['runtime_descriptor']['engine']['runtime_version']=='b5000'
+    assert result['runtime_descriptor']['configured_options']=={
+        'gpu_backend':'vulkan','n_gpu_layers':-1,
+    }
+    assert result['artifact']['sha256']=='a'*64
+    assert result['generation']['effective_max_tokens']==96
+    serialized=str(result)
+    assert 'D:/private' not in serialized
+    assert 'api_key' not in serialized
+    assert 'do-not-forward' not in serialized
+    assert '1234' not in serialized

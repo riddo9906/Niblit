@@ -1,0 +1,18 @@
+{
+  "contract": "niblit.security-audit-targets/1",
+  "description": "Explicit roots approved for read-only static security and repository-health inspection. Callers select an id, never a filesystem path.",
+  "targets": {
+    "niblit-core": {
+      "path": "D:/NiblitAIOS/repositories/Niblit",
+      "description": "Niblit Core source repository."
+    },
+    "niblit-cloud": {
+      "path": "D:/NiblitAIOS/repositories/niblit-cloud-server",
+      "description": "Niblit Cloud source repository."
+    },
+    "bountyforge": {
+      "path": "D:/BountyForge/bountyforge-0.2.0-windows",
+      "description": "BountyForge 0.2.0 Windows installation."
+    }
+  }
+}

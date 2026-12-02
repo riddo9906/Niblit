@@ -486,11 +486,11 @@ class NiblitCloudBrain:
         self._available = None
 
     def _probe(self) -> bool:
-        import urllib.request
+        import httpx
         try:
-            req = urllib.request.Request(self.base_url + "/health", method="GET")
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                return 200 <= resp.status < 400
+            with httpx.Client(timeout=5, trust_env=False, follow_redirects=False) as client:
+                response = client.get(self.base_url + "/health", headers=self._headers())
+            return 200 <= response.status_code < 300
         except Exception:
             return False
 
@@ -500,33 +500,47 @@ class NiblitCloudBrain:
         h: Dict[str, str] = {"Content-Type": "application/json"}
         if self.api_key:
             h["X-API-Key"] = self.api_key
+        core_service_token = os.environ.get("NIBLIT_CORE_SERVICE_TOKEN", "").strip()
+        if core_service_token:
+            h["X-Niblit-Service-Token"] = core_service_token
         from modules.task_admission import delegation_headers
         h.update(delegation_headers())
         return h
 
     def _request_json(self, path: str, payload: Optional[dict] = None) -> dict:
-        """Perform one JSON request against the Cloud server root."""
-        import json as _json
-        import urllib.error
-        import urllib.request
+        """Perform one authenticated, no-proxy, no-redirect Cloud request."""
+        import httpx
 
-        data = _json.dumps(payload).encode("utf-8") if payload is not None else None
-        req = urllib.request.Request(
-            self.base_url + path,
-            data=data,
-            method="POST" if payload is not None else "GET",
-            headers=self._headers(),
-        )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return _json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"cloud_http_{exc.code}:{detail[:500]}") from exc
-        except TimeoutError as exc:
+            with httpx.Client(timeout=self.timeout, trust_env=False,
+                              follow_redirects=False) as client:
+                response = client.request(
+                    "POST" if payload is not None else "GET",
+                    self.base_url + path,
+                    headers=self._headers(),
+                    json=payload,
+                )
+            if 300 <= response.status_code < 400:
+                raise RuntimeError("cloud_redirect_refused")
+            if response.status_code < 200 or response.status_code >= 300:
+                raise RuntimeError(
+                    f"cloud_http_{response.status_code}:{response.text[:500]}"
+                )
+            try:
+                result = response.json()
+            except ValueError as exc:
+                raise RuntimeError("cloud_invalid_json") from exc
+            if not isinstance(result, dict):
+                raise RuntimeError("cloud_invalid_response_shape")
+            return result
+        except RuntimeError:
+            raise
+        except httpx.TimeoutException as exc:
             raise RuntimeError("inference_timeout") from exc
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"cloud_unreachable:{type(exc).__name__}") from exc
         except Exception as exc:
-            raise RuntimeError(f"cloud_unreachable:{exc}") from exc
+            raise RuntimeError(f"cloud_unreachable:{type(exc).__name__}") from exc
 
     async def health(self) -> dict:
         return await asyncio.to_thread(self._request_json, "/health")
@@ -534,15 +548,38 @@ class NiblitCloudBrain:
     async def runtime_status(self) -> dict:
         return await asyncio.to_thread(self._request_json, "/v1/runtime/status")
 
+    def list_models_sync(self) -> dict:
+        """Read the executable Cloud model inventory without loading a model."""
+        return self._request_json("/v1/models")
+
+    def model_catalog_sync(self) -> dict:
+        """Read Cloud's detailed model registry and configured default."""
+        return self._request_json("/v1/models/detail")
+
+    def model_identity_sync(self, model_id: str, *, include_weights_digest: bool = False) -> dict:
+        """Read one registered model's artifact identity; digesting is opt-in."""
+        from urllib.parse import quote
+
+        selected = str(model_id or "").strip()
+        if not selected or len(selected) > 160:
+            raise ValueError("model_id must contain 1 to 160 characters")
+        path = f"/v1/models/{quote(selected, safe='')}/identity"
+        if include_weights_digest:
+            path += "?include_weights_digest=true"
+        return self._request_json(path)
+
+    def chat_completion_sync(self, payload: dict) -> dict:
+        """Run one inference through Cloud's governed Core delegation contract."""
+        from modules.task_admission import admitted
+
+        with admitted('core_inference'):
+            return self._request_json('/v1/chat/completions', payload)
+
     async def list_models(self) -> dict:
-        return await asyncio.to_thread(self._request_json, "/v1/models")
+        return await asyncio.to_thread(self.list_models_sync)
 
     async def chat_completion(self, payload: dict) -> dict:
-        def request():
-            from modules.task_admission import admitted
-            with admitted('core_inference'):
-                return self._request_json('/v1/chat/completions',payload)
-        return await asyncio.to_thread(request)
+        return await asyncio.to_thread(self.chat_completion_sync, payload)
 
     def _open_stream(self, payload: dict):
         import json as _json
@@ -556,7 +593,14 @@ class NiblitCloudBrain:
             headers={**self._headers(), "Accept": "text/event-stream"},
         )
         try:
-            return urllib.request.urlopen(req, timeout=self.timeout)
+            # Never forward API/delegation credentials through ambient proxies
+            # or follow a redirect to another authority.
+            redirect_handler = urllib.request.HTTPRedirectHandler()
+            redirect_handler.redirect_request = lambda *args, **kwargs: None
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), redirect_handler
+            )
+            return opener.open(req, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"cloud_http_{exc.code}:{detail[:500]}") from exc
@@ -2024,42 +2068,21 @@ class NiblitBrain:
                 log.debug("[BRAIN] SECA graph retrieval skipped: %s", _seca_err)
             # ─────────────────────────────────────────────────────────────────
 
-            # ── RAG Pipeline: dense vector retrieval augmentation ─────────────
+            # ── Unified retrieval: passages + authoritative graph facts ───────
+            # One call over modules.retrieval_service replaces the former
+            # RAGPipeline and Graph-RAG blocks, which queried the same stores a
+            # second time.  Tier-1/Tier-2 facts still win: when a fact matched,
+            # the service returns graph_rag's tiered conflict-resolution prompt
+            # instead of a plain list, so the LLM keeps explicit priority rules.
             try:
-                from modules.rag_pipeline import get_rag_pipeline
-                _rag = get_rag_pipeline()
-                _rag_result = _rag.query(user_input, top_k=3, graph_depth=1)
-                _rag_ctx = _rag_result.get("context", "")
-                if _rag_ctx and _rag_ctx not in context:
-                    context = _rag_ctx + context
-            except Exception as _rag_err:
-                log.debug("[BRAIN] RAG pipeline augmentation skipped: %s", _rag_err)
-            # ─────────────────────────────────────────────────────────────────
-
-            # ── Graph-RAG: 3-Tiered deterministic retrieval ───────────────────
-            # Tier 1 (absolute facts) > Tier 2 (stats) > Tier 3 (vector docs).
-            # When any graph tier has relevant hits the structured system prompt
-            # replaces the plain context prefix so the LLM follows explicit
-            # conflict-resolution rules instead of guessing.
-            _graph_rag_prefix = ""
-            try:
-                from modules.graph_rag import get_graph_rag_pipeline
-                _grp = get_graph_rag_pipeline()
-                _gr_result = _grp.query(user_input, top_k=3)
-                _gr_stats = _gr_result.get("retrieval_stats", {})
-                _has_graph_hits = (
-                    _gr_stats.get("tier1", 0) > 0 or _gr_stats.get("tier2", 0) > 0
-                )
-                if _has_graph_hits:
-                    # Use the structured tiered system prompt as the leading context
-                    _graph_rag_prefix = _gr_result.get("system_prompt", "")
-                elif _gr_stats.get("tier3", 0) > 0:
-                    # Only vector hits — use the plain context fallback
-                    _graph_rag_prefix = _gr_result.get("context", "")
-                if _graph_rag_prefix:
-                    context = _graph_rag_prefix + context
-            except Exception as _gr_err:
-                log.debug("[BRAIN] Graph-RAG augmentation skipped: %s", _gr_err)
+                from modules.retrieval_service import get_retrieval_service
+                _svc = get_retrieval_service()
+                _fused = _svc.search(user_input, top_k=3, sources=("passages", "facts"))
+                _retrieved = _fused.get("priority_prompt") or _svc.render(_fused.get("hits", []))
+                if _retrieved and _retrieved not in context:
+                    context = _retrieved + context
+            except Exception as _ret_err:
+                log.debug("[BRAIN] Unified retrieval skipped: %s", _ret_err)
             # ─────────────────────────────────────────────────────────────────
 
             prompt = context + user_input

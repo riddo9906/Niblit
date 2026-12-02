@@ -1,4 +1,5 @@
 from modules.mcp_agent_bridge import get_mcp_agent_bridge
+from pathlib import Path
 
 bridge = get_mcp_agent_bridge()
 schemas = bridge.connect()
@@ -15,7 +16,7 @@ for schema in schemas:
         print("TOOL", fn["name"], "required=", params.get("required"), "properties=", list(params.get("properties", {})))
 result = bridge.dispatch(
     "mcp_desktop_commander_list_directory",
-    {"path": r"C:\Users\Riyaad\Documents\GitHub\Niblit"},
+    {"path": (str(Path(__file__).resolve().parents[1]))},
 )
 print("LIVE_LIST_DIRECTORY_RESULT", str(result)[:1800])
 bridge.close()

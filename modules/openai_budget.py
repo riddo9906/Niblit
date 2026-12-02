@@ -12,7 +12,17 @@ import sqlite3
 from time import time
 from uuid import uuid4
 
-RATES = {'gpt-6-astra': (10., 1., 50., 12.5), 'gpt-4o-mini': (.15, .075, .60, .15)}
+RATES = {'gpt-4o-mini': (.15, .075, .60, .15)}
+
+# Models Riyaad has retired because they spend money. A blocked model is never
+# priced, reserved or sent, even if an environment variable or saved agent
+# definition still names it.
+BLOCKED_MODEL_MARKERS = ('astra',)
+
+
+def model_blocked(model: str) -> bool:
+    name = (model or '').lower()
+    return any(marker in name for marker in BLOCKED_MODEL_MARKERS)
 
 
 class BudgetError(ValueError):
@@ -50,6 +60,10 @@ class OpenAIBudget:
             connection.close()
 
     def preview(self, model, messages, max_tokens):
+        if model_blocked(model):
+            raise BudgetError(
+                f'{model} is retired and blocked: it is an expensive paid model. '
+                'Use a local GGUF model, or gpt-4o-mini if remote inference is explicitly required.')
         if model not in RATES:
             raise BudgetError('No verified price is configured for this model. Use a local model or configure a supported model before spending.')
         limit = int(setting('OPENAI_MAX_OUTPUT_TOKENS', 800))

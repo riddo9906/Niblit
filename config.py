@@ -113,10 +113,15 @@ class Config:
     # the stdio transport (``python -m modules.mcp_server``).
     MCP_ENABLED: bool = os.getenv("MCP_ENABLED", "true").lower() in ("1", "true", "yes")
     # Bearer token that MCP clients must supply in the Authorization header.
-    # Leave blank to disable auth on the MCP endpoint (not recommended in production).
+    # Blank is fail-closed: the HTTP transport refuses every request until a
+    # secret is configured (or MCP_ALLOW_INSECURE_LOCAL is set on loopback).
     MCP_SECRET: str = os.getenv("MCP_SECRET", "")
+    # Explicit opt-in for an unauthenticated loopback-only HTTP transport.
+    MCP_ALLOW_INSECURE_LOCAL: bool = (
+        os.getenv("MCP_ALLOW_INSECURE_LOCAL", "").strip().lower() in ("1", "true", "yes")
+    )
     # Host/port for the optional standalone HTTP MCP server.
-    MCP_HOST: str = os.getenv("MCP_HOST", "0.0.0.0")
+    MCP_HOST: str = os.getenv("MCP_HOST", "127.0.0.1")
     MCP_PORT: int = int(os.getenv("MCP_PORT", "8765"))
 
     # Rate limiting

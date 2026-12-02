@@ -1,0 +1,488 @@
+{
+  "contract": "niblit.external-core-surface/1",
+  "captured_at": "2026-12-01",
+  "source": "R27 live Core capture for the original 15 tools; R28 security-audit schemas were discovered from the installed MCP Python SDK 2.3.0 stdio server and published through an isolated CapabilityRegistry test. Live Core refresh is still required before runtime executability is claimed.",
+  "regenerate": "python -c \"...\" — see tests/test_external_tool_surface_r27.py docstring; capture with an operator token and copy approved+denied",
+  "tools": [
+    {
+      "tool_name": "niblit_analyse_market",
+      "capability_id": "niblit.market.analyse",
+      "version": "1.0.0",
+      "authority": "evidence_only",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,31}$"
+          },
+          "timeframe": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 8,
+            "pattern": "^[0-9]{1,4}[smhdw]$",
+            "default": "5m"
+          },
+          "candles": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": {
+              "type": "object",
+              "properties": {
+                "timestamp": {
+                  "type": "number"
+                },
+                "open": {
+                  "type": "number"
+                },
+                "high": {
+                  "type": "number"
+                },
+                "low": {
+                  "type": "number"
+                },
+                "close": {
+                  "type": "number"
+                },
+                "volume": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "timestamp",
+                "open",
+                "high",
+                "low",
+                "close"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "algorithm_ids": {
+            "type": "array",
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]{1,64}$"
+            }
+          },
+          "max_age_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2592000
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "symbol",
+          "candles"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "tool_name": "niblit_cancel_task",
+      "capability_id": "niblit.tasks.cancel",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "low",
+      "side_effect_level": "mutation",
+      "requires_authorization": false,
+      "approval": "owner",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "tool_name": "niblit_create_task",
+      "capability_id": "niblit.tasks.create",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "low",
+      "side_effect_level": "mutation",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "tool_name": "niblit_get_task",
+      "capability_id": "niblit.tasks.get",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "tool_name": "niblit_inspect_repository",
+      "capability_id": "niblit.repository.inspect",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "properties": {
+          "repository_id": {
+            "title": "Repository Id",
+            "type": "string"
+          },
+          "include_diff_summary": {
+            "default": false,
+            "title": "Include Diff Summary",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "repository_id"
+        ],
+        "type": "object",
+        "title": "inspect_repositoryArguments",
+        "additionalProperties": false
+      }
+    },
+    {
+      "tool_name": "niblit_list_capabilities",
+      "capability_id": "niblit.capabilities.list",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "tool_name": "niblit_list_repositories",
+      "capability_id": "niblit.repository.list",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "properties": {},
+        "type": "object",
+        "title": "list_repositoriesArguments",
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "tool_name": "niblit_list_workspaces",
+      "capability_id": "niblit.workspaces.list",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "tool_name": "niblit_pause_task",
+      "capability_id": "niblit.tasks.pause",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "low",
+      "side_effect_level": "mutation",
+      "requires_authorization": false,
+      "approval": "owner",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "tool_name": "niblit_request_engineering_change",
+      "capability_id": "niblit.engineering.request",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": false,
+      "approval": "operator",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "tool_name": "niblit_search_memory",
+      "capability_id": "niblit.memory.search",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "max entries (default 50)"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "tool_name": "niblit_search_research",
+      "capability_id": "niblit.research.search",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": false,
+      "approval": "operator",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "topic": {
+            "type": "string"
+          },
+          "max_searches": {
+            "type": "integer"
+          },
+          "max_fetches": {
+            "type": "integer"
+          },
+          "max_rounds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "topic"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "tool_name": "niblit_search_skills",
+      "capability_id": "niblit.skills.search",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "tool_name": "niblit_security_status",
+      "capability_id": "niblit.security.status",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "tool_name": "niblit_system_status",
+      "capability_id": "niblit.system.status",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "tool_name": "niblit_security_audit_saml_static_scan",
+      "capability_id": "niblit.security.audit.saml.static_scan",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "properties": {
+          "repository_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Repository Id",
+            "type": "string"
+          },
+          "sub_path": {
+            "default": "",
+            "maxLength": 240,
+            "title": "Sub Path",
+            "type": "string"
+          },
+          "max_files": {
+            "default": 2000,
+            "maximum": 2500,
+            "minimum": 1,
+            "title": "Max Files",
+            "type": "integer"
+          },
+          "max_findings": {
+            "default": 60,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Max Findings",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repository_id"
+        ],
+        "type": "object",
+        "title": "saml_static_scanArguments",
+        "additionalProperties": false
+      }
+    },
+    {
+      "tool_name": "niblit_security_audit_repo_health_scan",
+      "capability_id": "niblit.security.audit.repo_health_scan",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "properties": {
+          "repository_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Repository Id",
+            "type": "string"
+          },
+          "sub_path": {
+            "default": "",
+            "maxLength": 240,
+            "title": "Sub Path",
+            "type": "string"
+          },
+          "max_files": {
+            "default": 2500,
+            "maximum": 2500,
+            "minimum": 1,
+            "title": "Max Files",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repository_id"
+        ],
+        "type": "object",
+        "title": "repo_health_scanArguments",
+        "additionalProperties": false
+      }
+    },
+    {
+      "tool_name": "niblit_security_audit_list_targets",
+      "capability_id": "niblit.security.audit.targets.list",
+      "version": "1.0.0",
+      "authority": "governed",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "executable": true,
+      "state": "executable",
+      "input_schema": {
+        "properties": {},
+        "type": "object",
+        "title": "list_audit_targetsArguments",
+        "required": [],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "provenance": "The three R28 records are expected governed contract records derived from the actual stdio MCP input schemas and first-party manifest, not a fresh GET /v1/external/capabilities capture from the running Core process."
+}

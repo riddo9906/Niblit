@@ -1,0 +1,152 @@
+{
+    "contract":  "niblit.external-principals/1",
+    "description":  "Authoritative external identity policy. A token can never grant more than the maximum scopes recorded here; identity always comes from a verified credential, never from tool arguments.",
+    "issuer":  "http://127.0.0.1:8794",
+    "audience":  "niblit-mcp-gateway",
+    "max_token_lifetime_seconds":  3600,
+    "principals":  {
+                       "human.operator":  {
+                                              "role":  "niblit.operator",
+                                              "client_id":  "niblit.desktop",
+                                              "description":  "The human operator. Sole authority for approvals and connector enablement.",
+                                              "enabled":  true,
+                                              "limits":  {
+                                                             "requests_per_minute":  240,
+                                                             "requests_per_day":  20000
+                                                         },
+                                              "scopes":  [
+                                                             "niblit.read",
+                                                             "niblit.tasks.write",
+                                                             "niblit.approve",
+                                                             "niblit.engineering",
+                                                             "niblit.research.write"
+                                                         ],
+                                              "workspaces":  [
+                                                                 "chat",
+                                                                 "command",
+                                                                 "market",
+                                                                 "research",
+                                                                 "code",
+                                                                 "architecture",
+                                                                 "planning",
+                                                                 "control",
+                                                                 "execution"
+                                                             ]
+                                          },
+                       "freebuff.agent":  {
+                                              "role":  "niblit.external_agent",
+                                              "client_id":  "freebuff",
+                                              "description":  "Freebuff ordinary agent: read Niblit state and create task proposals. No engineering or approval authority.",
+                                              "enabled":  true,
+                                              "limits":  {
+                                                             "requests_per_minute":  120,
+                                                             "requests_per_day":  5000
+                                                         },
+                                              "scopes":  [
+                                                             "niblit.read",
+                                                             "niblit.tasks.write"
+                                                         ],
+                                              "workspaces":  [
+                                                                 "chat",
+                                                                 "command",
+                                                                 "research",
+                                                                 "market",
+                                                                 "planning"
+                                                             ]
+                                          },
+                       "freebuff.engineering_operator":  {
+                                                             "role":  "niblit.engineering_operator",
+                                                             "client_id":  "freebuff",
+                                                             "description":  "Freebuff engineering operator: repository inspection and engineering task proposals. Cannot approve its own work and cannot use the operator-only routes.",
+                                                             "enabled":  true,
+                                                             "limits":  {
+                                                                            "requests_per_minute":  120,
+                                                                            "requests_per_day":  5000
+                                                                        },
+                                                             "scopes":  [
+                                                                            "niblit.read",
+                                                                            "niblit.tasks.write",
+                                                                            "niblit.engineering",
+                                                                            "niblit.research.write"
+                                                                        ],
+                                                             "workspaces":  [
+                                                                                "chat",
+                                                                                "command",
+                                                                                "code",
+                                                                                "architecture",
+                                                                                "planning",
+                                                                                "research"
+                                                                            ]
+                                                         },
+                       "chatgpt.user":  {
+                                            "role":  "niblit.external_agent",
+                                            "client_id":  "chatgpt",
+                                            "description":  "ChatGPT connector identity. Independent scopes; never inherits Freebuff privileges.",
+                                            "enabled":  true,
+                                            "limits":  {
+                                                           "requests_per_minute":  60,
+                                                           "requests_per_day":  2000
+                                                       },
+                                            "scopes":  [
+                                                           "niblit.read"
+                                                       ],
+                                            "workspaces":  [
+                                                               "chat",
+                                                               "research",
+                                                               "market"
+                                                           ]
+                                        },
+                       "gemini.collaborator":  {
+                                                   "role":  "niblit.engineering_operator",
+                                                   "client_id":  "gemini",
+                                                   "description":  "Gemini Apps Developer Mode collaborator. Read access plus governed task, research and engineering proposal writes. No approval authority, arbitrary desktop execution, unrestricted file mutation, deployment or trading authority.",
+                                                   "enabled":  true,
+                                                   "limits":  {
+                                                                  "requests_per_minute":  90,
+                                                                  "requests_per_day":  2500
+                                                              },
+                                                   "scopes":  [
+                                                                  "niblit.read",
+                                                                  "niblit.tasks.write",
+                                                                  "niblit.engineering",
+                                                                  "niblit.research.write"
+                                                              ],
+                                                   "workspaces":  [
+                                                                      "chat",
+                                                                      "command",
+                                                                      "research",
+                                                                      "market",
+                                                                      "planning",
+                                                                      "code",
+                                                                      "architecture"
+                                                                  ]
+                                               },
+                       "localmodel.agent":  {
+                                                "role":  "niblit.engineering_operator",
+                                                "client_id":  "localmodel",
+                                                "description":  "Local Ollama and llama.cpp coding agents. Read, task/research/engineering proposals and Core-approved workspace file mutations. No approval, shell, deployment, admin or trading authority.",
+                                                "enabled":  true,
+                                                "limits":  {
+                                                               "requests_per_minute":  120,
+                                                               "requests_per_day":  5000
+                                                           },
+                                                "scopes":  [
+                                                               "niblit.read",
+                                                               "niblit.tasks.write",
+                                                               "niblit.engineering",
+                                                               "niblit.research.write"
+                                                           ],
+                                                "workspaces":  [
+                                                                   "chat",
+                                                                   "code",
+                                                                   "ui",
+                                                                   "integrations",
+                                                                   "bountyforge",
+                                                                   "architecture",
+                                                                   "planning",
+                                                                   "research",
+                                                                   "command"
+                                                               ]
+                                            }
+                   }
+}

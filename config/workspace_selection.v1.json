@@ -1,0 +1,176 @@
+{
+    "contract":  "niblit.workspace-selection/1",
+    "version":  1,
+    "default_workspace":  "code",
+    "active_root_id":  "niblit-core",
+    "pinned_root_ids":  [
+                            "niblit-core",
+                            "niblit-cloud",
+                            "niblit-lean",
+                            "niblit-gemini",
+                            "niblit-ui",
+                            "niblit-integrations",
+                            "bountyforge"
+                        ],
+    "allowed_root_ids":  [
+                             "niblit-core",
+                             "niblit-cloud",
+                             "niblit-lean",
+                             "niblit-gemini",
+                             "niblit-ui",
+                             "niblit-integrations",
+                             "bountyforge"
+                         ],
+    "selection_precedence":  [
+                                 "explicit_step_or_tool",
+                                 "session_default",
+                                 "client_profile_default",
+                                 "persisted_default",
+                                 "governed_fallback"
+                             ],
+    "workspace_roots":  {
+                            "code":  "niblit-core",
+                            "architecture":  "niblit-core",
+                            "research":  "niblit-cloud",
+                            "planning":  "niblit-core",
+                            "market":  "niblit-lean",
+                            "command":  "niblit-core",
+                            "chat":  "niblit-core",
+                            "learning":  "niblit-core",
+                            "business":  "niblit-core",
+                            "construction":  "niblit-core",
+                            "creativity":  "niblit-core",
+                            "ui":  "niblit-ui",
+                            "integrations":  "niblit-integrations",
+                            "bountyforge":  "bountyforge"
+                        },
+    "limits":  {
+                   "max_read_lines":  1000,
+                   "max_read_bytes":  1048576,
+                   "max_directory_entries":  500,
+                   "max_command_timeout_seconds":  120,
+                   "max_command_output_chars":  40000,
+                   "max_command_args":  32
+               },
+    "allowed_command_profiles_by_workspace":  {
+                                                  "code":  [
+                                                               "git_status",
+                                                               "git_diff",
+                                                               "git_log",
+                                                               "pytest",
+                                                               "pytest_collect",
+                                                               "python_version",
+                                                               "python_script",
+                                                               "node_version",
+                                                               "cargo_check",
+                                                               "go_version",
+                                                               "rg"
+                                                           ],
+                                                  "architecture":  [
+                                                                       "git_status",
+                                                                       "git_diff",
+                                                                       "git_log",
+                                                                       "pytest_collect",
+                                                                       "python_version",
+                                                                       "rg"
+                                                                   ],
+                                                  "research":  [
+                                                                   "rg"
+                                                               ],
+                                                  "planning":  [
+
+                                                               ],
+                                                  "market":  [
+
+                                                             ],
+                                                  "command":  [
+                                                                  "git_status",
+                                                                  "git_diff",
+                                                                  "git_log",
+                                                                  "pytest",
+                                                                  "pytest_collect",
+                                                                  "python_version",
+                                                                  "python_script",
+                                                                  "node_version",
+                                                                  "cargo_check",
+                                                                  "go_version",
+                                                                  "rg"
+                                                              ],
+                                                  "chat":  [
+
+                                                           ],
+                                                  "learning":  [
+
+                                                               ],
+                                                  "business":  [
+
+                                                               ],
+                                                  "construction":  [
+
+                                                                   ],
+                                                  "creativity":  [
+
+                                                                 ],
+                                                  "ui":  [
+                                                             "git_status",
+                                                             "git_diff",
+                                                             "git_log",
+                                                             "pytest_collect",
+                                                             "python_version",
+                                                             "rg"
+                                                         ],
+                                                  "integrations":  [
+                                                                       "git_status",
+                                                                       "git_diff",
+                                                                       "git_log",
+                                                                       "pytest_collect",
+                                                                       "python_version",
+                                                                       "rg"
+                                                                   ],
+                                                  "bountyforge":  [
+
+                                                                  ]
+                                              },
+    "allowed_command_profiles_by_role":  {
+                                             "niblit.operator":  [
+                                                                     "git_status",
+                                                                     "git_diff",
+                                                                     "git_log",
+                                                                     "pytest",
+                                                                     "pytest_collect",
+                                                                     "python_version",
+                                                                     "python_script",
+                                                                     "node_version",
+                                                                     "cargo_check",
+                                                                     "go_version",
+                                                                     "rg"
+                                                                 ],
+                                             "niblit.engineering_operator":  [
+                                                                                 "git_status",
+                                                                                 "git_diff",
+                                                                                 "git_log",
+                                                                                 "pytest",
+                                                                                 "pytest_collect",
+                                                                                 "python_version",
+                                                                                 "python_script",
+                                                                                 "node_version",
+                                                                                 "cargo_check",
+                                                                                 "go_version",
+                                                                                 "rg"
+                                                                             ],
+                                             "niblit.external_agent":  [
+
+                                                                       ]
+                                         },
+    "dirty_tree_policy":  {
+                              "preserve_uncommitted":  true,
+                              "preserve_untracked":  true,
+                              "forbid_reset_clean_stash_checkout":  true,
+                              "forbid_stage_commit_without_operator_authorization":  true
+                          },
+    "approval_binding":  {
+                             "observed_current_binding":  "tool_name_ttl_single_use",
+                             "target_and_argument_digest_binding":  "not_implemented",
+                             "required_before_mutation_enablement":  true
+                         }
+}

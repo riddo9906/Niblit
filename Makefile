@@ -2,7 +2,7 @@
 # Provides shortcuts for common development tasks.
 # Usage: make <target>
 
-.PHONY: help install install-dev test test-coverage lint format typecheck clean run pre-commit
+.PHONY: help install install-dev test test-coverage test-retrieval lint format typecheck clean run pre-commit
 
 # ── Variables ──────────────────────────────────────────────────────────────────
 PYTHON   ?= python3
@@ -58,6 +58,10 @@ test-router:
 ## test-brain: Run niblit_brain tests only
 test-brain:
 	$(PYTEST) test_niblit_brain.py -v
+
+## test-retrieval: Retrieval regression gate (fused service, legacy stacks, agent tools)
+test-retrieval:
+	$(PYTEST) tests/test_retrieval_service.py test_rag_pipeline.py test_chat_completions.py test_graph_rag.py test_graph_rag_bridge.py test_tool_registry.py test_builtin_tools.py tests/test_web_retrieval.py -q
 
 # ── Linting / Formatting ───────────────────────────────────────────────────────
 

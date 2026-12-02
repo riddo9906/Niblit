@@ -18,7 +18,7 @@ mcp = FastMCP("niblit-core-mcp")
 # GLOBAL CONFIG
 # =========================================================
 
-REPO_ROOT = r"C:\Users\Riyaad\Documents\GitHub\Niblit"
+REPO_ROOT = r"D:\NiblitAIOS\repositories\Niblit"
 
 MEMORY_FILE = os.path.join(
     os.path.dirname(__file__),

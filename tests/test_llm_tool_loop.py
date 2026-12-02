@@ -105,11 +105,14 @@ def test_single_tool_turn_executes_and_continuation_receives_observation():
     final_resp = {"choices": [{"message": {"role": "assistant",
                              "content": "Runtime is operational."}}]}
     loop = FakeLoop([_plan_tool("runtime_status"), tool_resp,
-                      _plan_final("Runtime is operational.")])
+                      _plan_final("Runtime is operational."), final_resp])
     out = loop.chat([{"role": "user", "content": "What is the runtime status?"}],
                      tools=[make_runtime_status_tool()])
-    assert out["text"] == "Runtime is operational."
-    assert out["stopped"] == "final_answer"
+    # Once a tool observation exists the answer is generated in a dedicated
+    # grounded turn, and Core appends its own execution receipts verbatim.
+    assert out["text"].startswith("Runtime is operational.")
+    assert "Verified tool receipts" in out["text"]
+    assert out["stopped"] == "grounded_final_answer"
     assert loop.executor.status_calls == 1
     assert len(out["trace"]) == 1
     t = out["trace"][0]
@@ -140,10 +143,11 @@ def test_initial_required_tool_choice_is_released_after_observation():
         "tool_calls": [_tc("runtime_status", {}, "call_rt")]}}]}
     final_resp = {"choices": [{"message": {"role": "assistant",
         "content": "Runtime is operational."}}]}
-    loop = FakeLoop([tool_resp, _plan_final("Runtime is operational.")])
+    loop = FakeLoop([tool_resp, _plan_final("Runtime is operational."), final_resp])
     loop.chat([{"role": "user", "content": "What is the runtime status?"}],
               tools=[make_runtime_status_tool()], tool_choice="required")
-    assert len(loop.requests) == 2
+    # 1 argument turn, 1 post-tool planner turn, 1 grounded answer turn.
+    assert len(loop.requests) == 3
     assert loop.requests[0]["tool_choice"] == {
         "type": "function", "function": {"name": "runtime_status"}}
     assert loop.requests[0]["tools"] == [make_runtime_status_tool()]
@@ -201,8 +205,10 @@ def test_llm_tool_loop_enforces_mutation_permission(monkeypatch, tmp_path):
     tool_resp = {"choices": [{"message": {"role": "assistant", "content": "",
         "tool_calls": [_tc("workspace_write", {
             "path": "note.txt", "content": "unapproved"})]}}]}
+    final_resp = {"choices": [{"message": {"role": "assistant",
+                             "content": "The write was not authorized."}}]}
     loop = FakeLoop([_plan_tool("workspace_write"), tool_resp,
-                     _plan_final("The write was not authorized.")])
+                     _plan_final("The write was not authorized."), final_resp])
     loop.register_capability("workspace_write", lambda **args: writes.append(args),
                              write_schema)
 
@@ -227,7 +233,7 @@ def test_continuation_preserves_assistant_tool_calls_not_flattened():
                           "tool_calls": [_tc("runtime_status", {}, "call_2")]}}]}
     final_resp = {"choices": [{"message": {"role": "assistant", "content": "OK"}}]}
     loop = FakeLoop([_plan_tool("runtime_status"), tool_resp,
-                     _plan_final("OK")])
+                     _plan_final("OK"), final_resp])
     loop.chat([{"role": "user", "content": "go"}], tools=[make_runtime_status_tool()])
     assistant_msgs = [m for m in loop.requests[2]["messages"] if m["role"] == "assistant"]
     assert assistant_msgs and "tool_calls" in assistant_msgs[0]
@@ -274,13 +280,17 @@ def test_no_fallback_when_cloud_succeeds():
     assert router.last_fallback is None
 
 
-def test_tool_calls_above_limit_rejected():
+def test_multi_call_response_is_rejected_before_dispatch():
+    """A turn must emit exactly one structured call, so a 20-call response is
+    rejected before any capability runs (both bounded argument attempts are
+    consumed, then the contract error surfaces)."""
     calls = [_tc("runtime_status", {}, f"call_{i}") for i in range(20)]
-    resp_single = {"choices": [{"message": {"role": "assistant",
+    resp_multi = {"choices": [{"message": {"role": "assistant",
                              "content": "", "tool_calls": calls}}]}
-    loop = FakeLoop([_plan_tool("runtime_status"), resp_single])
-    with pytest.raises(ToolCallError):
+    loop = FakeLoop([_plan_tool("runtime_status"), resp_multi, resp_multi])
+    with pytest.raises(ToolCallError, match="exactly one structured tool call"):
         loop.chat([{"role": "user", "content": "go"}], tools=[make_runtime_status_tool()])
+    assert loop.executor.status_calls == 0
 
 
 def test_identical_call_repetition_triggers_guard_and_forces_answer():
@@ -304,7 +314,7 @@ def test_identical_call_repetition_triggers_guard_and_forces_answer():
     ])
     out = loop.chat([{"role": "user", "content": "status?"}],
                     tools=[make_runtime_status_tool()])
-    assert out["text"] == "Core status: Ready."
+    assert out["text"].startswith("Core status: Ready.")
     assert out["stopped"] == "repetition_guard"
     # read-only calls were truthfully executed (not faked away)
     assert loop.executor.status_calls == 3
@@ -347,7 +357,7 @@ def test_budget_exhausted_forces_one_final_no_tools_turn():
     loop.register_capability("echo_tool", lambda **kw: {"echo": kw.get("q", "")},
                              echo_schema)
     out = loop.chat([{"role": "user", "content": "go"}])
-    assert out["text"] == "Answer from observations."
+    assert out["text"].startswith("Answer from observations.")
     assert out["stopped"] == "forced_final_answer"
     assert loop.requests[-1]["tools"] is None
     statuses = [t["status"] for t in out["trace"]]
@@ -377,13 +387,13 @@ def test_distinct_calls_do_not_trip_repetition_guard():
         _plan_tool("echo_tool"), ra,
         _plan_tool("echo_tool"), rb,
         _plan_tool("echo_tool"), ra,
-        _plan_final("ok"),
+        _plan_final("ok"), final_resp,
     ])
     loop.register_capability("echo_tool", lambda **kw: {"echo": kw.get("q", "")},
                              echo_schema)
     out = loop.chat([{"role": "user", "content": "go"}])
-    assert out["text"] == "ok"
-    assert out["stopped"] == "final_answer"
+    assert out["text"].startswith("ok")
+    assert out["stopped"] == "grounded_final_answer"
     assert all(t["status"] == "success" for t in out["trace"])
 
 def test_invoke_reports_structured_capability_errors_as_errors():
@@ -439,3 +449,35 @@ def test_one_time_permission_grant_executes_without_persisting_authority():
             core_tool_runtime.COMMAND_PERMISSION_ACTIONS.pop(name, None)
         else:
             core_tool_runtime.COMMAND_PERMISSION_ACTIONS[name] = old_action
+
+
+def test_planner_final_without_answer_completes_in_a_no_tool_turn():
+    """R26: a 'final' plan carrying no prose means 'no tool needed'.
+
+    The planner is a selector, not the answerer. Returning an empty
+    final_answer must produce a normal no-tool answer turn, never the
+    ``final planner action did not include an answer`` 502.
+    """
+    final_resp = {"choices": [{"message": {"role": "assistant",
+                                          "content": "Hello. I can help with that."}}]}
+    loop = FakeLoop([_plan_final(None), final_resp])
+    out = loop.chat([{"role": "user", "content": "What is the runtime status?"}],
+                    tools=[make_runtime_status_tool()])
+    assert out["text"] == "Hello. I can help with that."
+    assert out["stopped"] == "final_answer"
+    assert out["trace"] == []
+    assert loop.executor.status_calls == 0
+    # The completing turn is a real no-tools, unconstrained chat completion.
+    assert len(loop.requests) == 2
+    assert loop.requests[-1]["tools"] is None
+    assert loop.requests[-1]["response_format"] is None
+
+
+def test_planner_final_with_empty_string_also_completes_in_a_no_tool_turn():
+    final_resp = {"choices": [{"message": {"role": "assistant",
+                                          "content": "Direct answer."}}]}
+    loop = FakeLoop([_plan_final("   "), final_resp])
+    out = loop.chat([{"role": "user", "content": "What is the runtime status?"}],
+                    tools=[make_runtime_status_tool()])
+    assert out["text"] == "Direct answer."
+    assert out["stopped"] == "final_answer"

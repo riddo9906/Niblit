@@ -3,7 +3,7 @@
 import re
 
 # Read the file
-with open(r'c:/Users/Riyaad/Documents/GitHub/Niblit/main.py', 'r', encoding='utf-8') as f:
+with open(r'D:/NiblitAIOS/repositories/Niblit/main.py', 'r', encoding='utf-8') as f:
     content = f.read()
 
 # Define the instrumentation to add after print_boot_status_report
@@ -61,7 +61,7 @@ if shell_marker in content:
     content = content.replace(shell_marker, instrumentation_shell)
 
 # Write back
-with open(r'c:/Users/Riyaad/Documents/GitHub/Niblit/main.py', 'w', encoding='utf-8') as f:
+with open(r'D:/NiblitAIOS/repositories/Niblit/main.py', 'w', encoding='utf-8') as f:
     f.write(content)
 
 print("Instrumentation applied successfully!")

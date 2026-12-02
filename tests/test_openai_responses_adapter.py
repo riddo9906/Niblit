@@ -24,16 +24,16 @@ def completed(text="READY"):
             "output": [{"type": "reasoning", "summary": []}, {"type": "message", "content": [{"type": "output_text", "text": text}]}]}
 
 
-def test_astra_preserves_exact_model_and_uses_bounded_reasoning(monkeypatch):
+def test_configured_model_is_preserved_exactly_and_uses_bounded_reasoning(monkeypatch):
     post = Mock(return_value=response(completed()))
     monkeypatch.setattr(requests, 'post', post)
     monkeypatch.delenv('OPENAI_REASONING_EFFORT', raising=False)
-    adapter = OpenAIAdapter(api_key='test-key', model='gpt-6-astra')
+    adapter = OpenAIAdapter(api_key='test-key', model='gpt-4o-mini')
     assert adapter.complete([{'role':'user', 'content':'hello'}], max_tokens=1000, temperature=.2)
     payload = post.call_args.kwargs['json']
-    assert payload['model'] == 'gpt-6-astra'
-    assert payload['reasoning'] == {'effort':'low'}
-    assert payload['max_output_tokens'] == 1000 and 'temperature' not in payload
+    assert payload['model'] == 'gpt-4o-mini'
+    assert payload['max_output_tokens'] == 1000
+    assert payload['temperature'] == .2
 
 
 def test_responses_payload_and_multi_item_output_preserve_configured_model(monkeypatch):

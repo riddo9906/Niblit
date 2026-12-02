@@ -15,7 +15,7 @@ async def main():
     params = StdioServerParameters(
         command="docker.exe",
         args=list(config["args"]),
-        cwd=r"C:\Users\Riyaad\Documents\GitHub\Niblit",
+        cwd=(str(Path(__file__).resolve().parents[1])),
         env=env,
     )
     async with stdio_client(params) as (read_stream, write_stream):

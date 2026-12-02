@@ -56,7 +56,10 @@ googlesearch-python>=1.2.3
 google-search-results>=2.4.2
 
 # ── MCP (Model Context Protocol) ─────────────────────────────────────────────
-mcp>=1.0.0
+# Official Python SDK. R23 verified against 2.3.0 (v2 API: `MCPServer`, and
+# `ClientSession.list_tools(params=...)` instead of the v1 `cursor=` keyword).
+# Pin the major version: v1's FastMCP was renamed in v2.
+mcp>=2.0.0,<3.0.0
 
 # ── Trading Brain / Market Data ──────────────────────────────────────────────
 python-binance>=1.0.17
@@ -164,6 +167,12 @@ pre-commit>=3.5.0
 # ── Game Engine (optional — headless by default, display requires NIBLIT_GAME_DISPLAY=1) ───
 # pygame>=2.5.0        # no display server on fly.io / headless servers; enable locally
 
+# ── Windows UI Automation — read-only desktop observation (Windows only) ─────
+# Desktop Commander's list_windows / inspect_window import this lazily and
+# report uia_unavailable when it is missing.
+uiautomation>=2.0.29
+comtypes>=1.5.0
+
 # ── Universal File Manager — optional format support ─────────────────────────
 # Install whichever formats you need; Niblit degrades gracefully if absent.
 pypdf>=4.2.0
@@ -176,3 +185,5 @@ soundfile>=0.12.0
 pycdlib>=1.14.0
 pygments>=2.17.0
 PyYAML>=6.0.0
+httpx==0.28.1
+jsonschema==4.26.0

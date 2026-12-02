@@ -2,8 +2,8 @@
 # It never runs trading activation or sends broker orders.
 param([switch]$Once)
 $ErrorActionPreference='Stop'
-$root='C:\Users\Riyaad\Documents\GitHub\Niblit'
-$python=Join-Path $root 'niblit-env\Scripts\python.exe'
+$root = if ($env:NIBLIT_REPO_ROOT) { $env:NIBLIT_REPO_ROOT } else { Split-Path -Parent $PSScriptRoot }
+$python = if ($env:NIBLIT_PYTHON) { $env:NIBLIT_PYTHON } elseif (Test-Path (Join-Path $root 'niblit-env\Scripts\python.exe')) { Join-Path $root 'niblit-env\Scripts\python.exe' } else { Get-ChildItem 'D:\NiblitAIOS\build-envs\niblit-core-*\Scripts\python.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName }
 $script=Join-Path $root 'scripts\mt5_handover_observer.py'
 $out='D:\NiblitAIOS\data\r13-observe-20261121\mt5-handover-latest.json'
 if(-not (Test-Path $python) -or -not (Test-Path $script)){

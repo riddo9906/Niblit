@@ -1,0 +1,58 @@
+{
+  "handoff_version": "1.0.0",
+  "task_id": "bf-fixture-review-001",
+  "parent_task_id": null,
+  "trace_id": null,
+  "track": "bountyforge",
+  "source_executor": "gemini",
+  "target_executor": "freebuff",
+  "objective": "Verify BountyForge scanner fixture provenance and CLI regression tests without changing Phase 2/3 modules.",
+  "workspace_id": "code",
+  "read_only": true,
+  "approval_required": false,
+  "approval_id": null,
+  "scope": {
+    "roots": [
+      "D:\\BountyForge\\bountyforge-0.2.0-windows"
+    ],
+    "allowed_paths": [
+      "tests/fixtures/saml-audit",
+      "tests/fixtures/repo-health",
+      "plugins/saml-audit",
+      "plugins/repo-health",
+      "docs"
+    ],
+    "denied_paths": [
+      ".env*",
+      "*.pem",
+      "*.key",
+      "secrets/",
+      "credentials/"
+    ],
+    "preserve_uncommitted": true
+  },
+  "guardrails": {
+    "no_secret_exposure": true,
+    "governed_authority_only": true,
+    "live_actions_gated": true,
+    "no_destructive_git": true,
+    "default_approved_for_push": false,
+    "max_timeout_seconds": 120
+  },
+  "handoff_payload": {
+    "summary": "Compare scanner fixture content with trusted provenance, run focused scanner and separately scoped Phase 2/3 tests, and report the existing no-Git limitation.",
+    "files_touched": [],
+    "commands_run": [],
+    "verification": {
+      "status": "pending",
+      "pass_count": null,
+      "fail_count": null,
+      "notes": "BountyForge installation has no Git metadata; fixture parity requires an authoritative original."
+    },
+    "risks_or_watchouts": [
+      "Do not edit Phase 2/3 workspace, verify, package, submission, ledger or CLI files.",
+      "Do not claim fixture parity without a trusted original."
+    ],
+    "next_step": "Record file inventory and hashes, locate authoritative fixture backup if available, then run focused tests."
+  }
+}

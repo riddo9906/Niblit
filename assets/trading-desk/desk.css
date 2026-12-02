@@ -92,6 +92,10 @@ input[type=number]{width:125px}
 .guide-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:15px}.guide-heading h2{font-size:21px;margin:6px 0}.guide-heading small{font-size:11px;color:var(--cyan);letter-spacing:.12em;font-weight:800}
 .desk-chip{padding:7px 12px;border-radius:20px;background:#1a3642;color:#abd4dd;font-size:12px;white-space:nowrap}
 .desk-chip.active{background:#155040;color:#6df1ce}
+.desk-chip.tripped{background:rgba(214,69,69,.22);color:#ff9e9e;border:1px solid rgba(255,158,158,.4)}
+.live-execution-bar{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:14px;padding:12px 14px;border-radius:12px;background:rgba(7,23,35,.68);border:1px solid rgba(103,185,191,.18)}
+.live-execution-bar input[type=text]{min-width:220px;flex:1 1 220px}
+.live-detail{font-size:12px;color:#9eb9c3;overflow-wrap:anywhere}
 .demo-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;list-style:none;margin:12px 0;padding:0}
 .demo-steps li{border:1px solid rgba(128,186,202,.15);background:rgba(3,17,29,.32);border-radius:12px;padding:15px;min-width:0}
 .demo-steps strong{display:block;font-size:13px;color:#e0f9f5;margin-bottom:8px}

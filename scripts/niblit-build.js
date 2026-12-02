@@ -39,6 +39,7 @@
 const { spawnSync } = require("child_process");
 const path = require("path");
 const fs = require("fs");
+const crypto = require("crypto");
 
 const tauriMode = process.argv.includes("--tauri");
 const repoRoot = path.resolve(__dirname, "..");
@@ -52,6 +53,13 @@ Object.assign(process.env, buildEnvironment(paths));
 if (process.argv.includes('--plan')) {
   console.log(JSON.stringify({ ...paths, servicesStarted: false, filesWritten: false }, null, 2));
   process.exit(0);
+}
+// Scoped builds redirect TEMP/TMP to a per-build directory on the selected
+// build volume. Create every scoped working directory before launching native
+// toolchains: MSVC link.exe must be able to create its lnk{GUID}.tmp files
+// there. Previously the path was exported but never created, causing LNK1104.
+for (const directory of [paths.work, paths.staged, paths.temp, paths.cache, paths.frontend, paths.tsInfo]) {
+  if (directory) fs.mkdirSync(directory, { recursive: true });
 }
 const skipUiBuild = process.env.NIBLIT_SKIP_UI_BUILD === "1";
 
@@ -314,10 +322,10 @@ if (skipUiBuild) {
   }
 
   const buildEnv = applyLeanEnv({ ...process.env, NIBLIT_CLOUD_AUTOSTART: "1", VITE_NIBLIT_USE_DEMO: "0" }, leanRoot);
-  // A developer .env may point at the old 8080 bridge. The packaged launcher
-  // starts the authoritative Core on 5000; never bake that stale URL into it.
+  // A developer .env may point at an old bridge. The R27 packaged test
+  // launcher owns Core on 5010; never bake a stale development URL into UI.
   if (tauriMode) {
-    const address = process.env.NIBLIT_PACKAGED_API_URL || "http://127.0.0.1:5000";
+    const address = process.env.NIBLIT_PACKAGED_API_URL || "http://127.0.0.1:5010";
     const parsed = new URL(address);
     if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1' || !parsed.port ||
         parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== '/') {
@@ -329,6 +337,32 @@ if (skipUiBuild) {
   run(buildCmd, { cwd: uiRoot, env: buildEnv });
   console.log(`[niblit-build] ✅ niblit-ui ${label} complete.`);
 }
+
+// Release gate: do not ship a Tauri executable whose embedded web assets omit
+// the animated startup mark or the View boot log control.
+const uiAssetRoot = paths.frontend;
+if (!fs.existsSync(uiAssetRoot)) {
+  throw new Error(`UI asset output directory missing: ${uiAssetRoot}`);
+}
+const uiAssetFiles = [];
+function collectUiAssets(directory) {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const full = path.join(directory, entry.name);
+    if (entry.isDirectory()) collectUiAssets(full);
+    else if (/\.(?:html|js|css)$/i.test(entry.name)) uiAssetFiles.push(full);
+  }
+}
+collectUiAssets(uiAssetRoot);
+const uiAssetText = uiAssetFiles.map(file => fs.readFileSync(file, "utf8")).join("\n");
+for (const marker of ["View boot log", "boot-logo", "boot-overlay"]) {
+  if (!uiAssetText.includes(marker)) {
+    throw new Error(`Packaged UI boot experience is incomplete; missing marker: ${marker}`);
+  }
+}
+if (!/(?:@keyframes|animation:)/i.test(uiAssetText)) {
+  throw new Error("Packaged UI boot animation CSS was not found.");
+}
+console.log("[niblit-build] ✅ UI boot logo, animation and View boot log assets verified.");
 
 // ── Steps 4–6: Full packaging (tauri mode only) ───────────────────────────────
 
@@ -431,6 +465,28 @@ if (!fs.existsSync(leanExe)) {
 }
 console.log(`[niblit-build] ✅ niblit-lean-algos staged: ${stagedLeanDir}`);
 
+// Build the evidence-only Lean analysis API as its own supervised sidecar.
+// It is distinct from the Lean paper/trading runtime and has no broker path.
+console.log("\n[niblit-build] Step 5b — Bundling Lean analysis API…");
+const leanAnalysisSpec = path.join(leanRootFinal, "niblit-lean-analysis.spec");
+if (!fs.existsSync(leanAnalysisSpec)) {
+  throw new Error("Lean analysis spec not found: " + leanAnalysisSpec);
+}
+const leanAnalysisPyinstallerCmd = [
+  leanPython, "-m", "PyInstaller", "--noconfirm",
+  "--distpath", stagedDir,
+  "--workpath", path.join(buildWorkDir, "_pyinstaller_lean_analysis"),
+  leanAnalysisSpec,
+].map(quoteArg).join(" ");
+run(leanAnalysisPyinstallerCmd, { cwd: leanRootFinal });
+const stagedLeanAnalysisDir = path.join(stagedDir, "lean-analysis");
+const leanAnalysisExe = path.join(stagedLeanAnalysisDir,
+  process.platform === "win32" ? "niblit-lean-analysis.exe" : "niblit-lean-analysis");
+if (!fs.existsSync(leanAnalysisExe)) {
+  throw new Error("Packaged Lean analysis executable missing: " + leanAnalysisExe);
+}
+console.log(`[niblit-build] ✅ Lean analysis sidecar: ${leanAnalysisExe}`);
+
 // The strategy worker owns the Freqtrade dependencies and recorded data.
 const freqtradeRoot = path.resolve(process.env.NIBLIT_FREQTRADE_ROOT || path.join(repoRoot, "..", "freqtrade"));
 if (!fs.existsSync(path.join(freqtradeRoot, "freqtrade", "strategy", "interface.py"))) {
@@ -459,6 +515,24 @@ if (!tauriExeSrc) {
 const tauriExeDest = path.join(stagedDir, "niblit-ui.exe");
 fs.copyFileSync(tauriExeSrc, tauriExeDest);
 console.log(`[niblit-build] ✅ Staged Tauri exe: ${tauriExeDest}`);
+
+// ── Step 6b: Build the inbound MCP transport sidecar ─────────────────────────
+// The gateway is a separate transport process, but every tool call still
+// forwards through the packaged Core's governed /v1/external facade.
+console.log("\n[niblit-build] Step 6b — Bundling Niblit MCP gateway…");
+const mcpSpec = path.join(repoRoot, "niblit-mcp-gateway.spec");
+if (!fs.existsSync(mcpSpec)) throw new Error("Niblit MCP gateway spec missing: " + mcpSpec);
+const mcpPyinstallerCmd = [
+  pythonBin, "-m", "PyInstaller", "--noconfirm",
+  "--distpath", stagedDir,
+  "--workpath", path.join(buildWorkDir, "_pyinstaller_mcp"),
+  mcpSpec,
+].map(quoteArg).join(" ");
+run(mcpPyinstallerCmd, { cwd: repoRoot });
+const mcpGatewayExe = path.join(stagedDir, "niblit-mcp-gateway",
+  process.platform === "win32" ? "niblit-mcp-gateway.exe" : "niblit-mcp-gateway");
+if (!fs.existsSync(mcpGatewayExe)) throw new Error("Packaged MCP gateway executable missing: " + mcpGatewayExe);
+console.log(`[niblit-build] ✅ MCP gateway sidecar: ${mcpGatewayExe}`);
 
 // ── Step 7: Bundle niblit core via PyInstaller ────────────────────────────────
 
@@ -495,8 +569,14 @@ for (const relative of [
   "niblit_core.py",
   "niblit_learning.py",
   path.join("cloud", process.platform === "win32" ? "niblit-cloud.exe" : "niblit-cloud"),
+  path.join("cloud", "_internal", "llama-runtime", process.platform === "win32" ? "llama-server.exe" : "llama-server"),
   path.join("lean-algos", process.platform === "win32" ? "niblit-lean-algos.exe" : "niblit-lean-algos"),
+  path.join("lean-analysis", process.platform === "win32" ? "niblit-lean-analysis.exe" : "niblit-lean-analysis"),
   path.join("freqtrade", process.platform === "win32" ? "niblit-freqtrade-worker.exe" : "niblit-freqtrade-worker"),
+  path.join("mcp-gateway", process.platform === "win32" ? "niblit-mcp-gateway.exe" : "niblit-mcp-gateway"),
+  path.join("config", "external_principals.json"),
+  path.join("config", "external_exposure.json"),
+  path.join("config", "repositories.json"),
 ]) {
   const required = path.join(path.dirname(finalExe), relative);
   if (!fs.existsSync(required)) {
@@ -523,28 +603,30 @@ for (const name of ["strategy_manager.py","position_exit_policy.py"]) {
 }
 fs.copyFileSync(path.join(repoRoot,"modules","freqtrade_chart_adapter.py"),path.join(nativeStrategyDir,"niblit_chart_plot.py"));
 
-for (const launcher of ["Start-Niblit-Autotrading.ps1", "Start-Niblit-Autotrading.cmd", "Open-Niblit-Trading.cmd", "Open-Niblit-Trading.ps1"]) {
-  fs.copyFileSync(path.join(repoRoot,"scripts",launcher),path.join(finalBundleDir,launcher));
+// Do not ship manual/live-trading launchers in the paper-only R27 test candidate.
+for (const launcher of ["Start-Niblit-R27-Testing.ps1", "Start-Niblit-R27-Testing.cmd", "Stop-Niblit-R27-Testing.ps1", "New-Niblit-R27-TestToken.ps1"]) {
+  const source = path.join(repoRoot, "scripts", launcher);
+  if (!fs.existsSync(source)) throw new Error("Required R27 test launcher source missing: " + source);
+  fs.copyFileSync(source, path.join(finalBundleDir, launcher));
 }
-fs.copyFileSync(path.join(repoRoot, "scripts", "Start-Niblit-Testing.ps1"), path.join(finalBundleDir, "Start-Niblit-Testing.ps1"));
-fs.copyFileSync(path.join(repoRoot, "scripts", "Start-Niblit-Freqtrade.ps1"), path.join(finalBundleDir, "Start-Niblit-Freqtrade.ps1"));
-for (const launcher of ["Start-Niblit-Freqtrade.cmd", "Start-Niblit-Live.cmd"]) {
-  fs.copyFileSync(path.join(repoRoot, "scripts", launcher), path.join(finalBundleDir, launcher));
+for (const launcher of ["Start-Niblit-R27-Testing.ps1", "Start-Niblit-R27-Testing.cmd", "Stop-Niblit-R27-Testing.ps1", "New-Niblit-R27-TestToken.ps1"]) {
+  const packaged = path.join(finalBundleDir, launcher);
+  if (!fs.existsSync(packaged)) throw new Error("Required R27 test launcher was not packaged: " + packaged);
 }
+// Deliberately omit legacy/manual trading launchers from this paper-only test candidate.
 fs.copyFileSync(path.join(repoRoot, "docs", "FREQTRADE_DESKTOP_PROFILES.md"), path.join(finalBundleDir, "FREQTRADE_DESKTOP_PROFILES.md"));
 fs.copyFileSync(path.join(repoRoot, "docs", "NIBLIT_TESTING_GUIDE.md"), path.join(finalBundleDir, "NIBLIT_TESTING_GUIDE.md"));
-fs.writeFileSync(path.join(finalBundleDir, "Start-Niblit-Testing.cmd"),
-  '@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Niblit-Testing.ps1"\r\n');
-fs.writeFileSync(path.join(finalBundleDir, "Enable-Memory-And-Start.cmd"),
-  '@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Niblit-Testing.ps1" -GrantMemoryAccess\r\n');
-fs.mkdirSync(path.join(finalBundleDir, "scripts"), { recursive: true });
-fs.mkdirSync(path.join(finalBundleDir, "deploy"), { recursive: true });
-fs.copyFileSync(path.join(repoRoot, "scripts", "Start-Memory-Laboratory.ps1"), path.join(finalBundleDir, "scripts", "Start-Memory-Laboratory.ps1"));
-fs.copyFileSync(path.join(repoRoot, "deploy", "memory-laboratory.compose.yml"), path.join(finalBundleDir, "deploy", "memory-laboratory.compose.yml"));
-for (const doc of ["MEMORY_LABORATORY.md", "PHASE6_MEMORY_INVENTORY.md", "COMMAND_TAB_RESTORATION.md"]) {
-  fs.copyFileSync(path.join(repoRoot, "docs", doc), path.join(finalBundleDir, doc));
+for (const doc of ["R27_PACKAGED_TESTING.md", "R27_FINAL_REPORT.md", "R27_RUNTIME_OPERATIONS.md",
+  "R27_TEST_AND_ACCEPTANCE_MATRIX.md", "R27_EXTERNAL_INTEGRATION_ARCHITECTURE.md",
+  "R27_EXTERNAL_INTEGRATION_SECURITY_MODEL.md", "R27_MCP_API_CONTRACT.md",
+  "R27_REST_OPENAPI_CONTRACT.md", "R27_FREEBUFF_INTEGRATION_GUIDE.md",
+  "R27_CHATGPT_CONNECTION_GUIDE.md", "R27_PACKAGE_REPORT_20261129.md"]) {
+  const source = path.join(repoRoot, "docs", doc);
+  if (fs.existsSync(source)) fs.copyFileSync(source, path.join(finalBundleDir, doc));
 }
-
+fs.writeFileSync(path.join(finalBundleDir, "Start-Niblit-Testing.cmd"),
+  '@echo off\r\ncall "%~dp0Start-Niblit-R27-Testing.cmd" %*\r\n');
+// Memory Laboratory remains disabled in this candidate; no enable/start shortcut is packaged.
 // Execute the frozen archive's offline gate; never boot services during packaging.
 const preflight = spawnSync(finalExe, ["--release-preflight"], {
   cwd: finalBundleDir, encoding: "utf8", windowsHide: true, timeout: 60000,
@@ -572,8 +654,102 @@ if (operatorManifest) {
   console.log('[niblit-build] Verified release runtime binding:', bound.anchorPath);
 }
 
+// Record exact source provenance and hashes for the executable deliverables.
+// Dirty worktrees are expected here: the report fingerprints their status
+// rather than pretending that uncommitted source equals the last Git commit.
+function gitSnapshot(repositoryPath) {
+  if (!repositoryPath || !fs.existsSync(repositoryPath)) return null;
+  const git = (args) => {
+    const result = spawnSync("git", ["-C", repositoryPath, ...args], { encoding: "utf8", windowsHide: true });
+    return result.status === 0 ? (result.stdout || "").trim() : null;
+  };
+  const status = git(["status", "--porcelain=v1", "--untracked-files=all"]) || "";
+  return {
+    path: repositoryPath,
+    branch: git(["branch", "--show-current"]),
+    head: git(["rev-parse", "HEAD"]),
+    dirty: status.length > 0,
+    dirty_entries: status ? status.split(/\r?\n/).filter(Boolean).length : 0,
+    dirty_status_sha256: crypto.createHash("sha256").update(status, "utf8").digest("hex"),
+  };
+}
+function sha256File(filePath) {
+  const hash = crypto.createHash("sha256");
+  const fd = fs.openSync(filePath, "r");
+  const buffer = Buffer.alloc(4 * 1024 * 1024);
+  try {
+    let count;
+    while ((count = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(buffer.subarray(0, count));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+const artifactPaths = [
+  "niblit.exe",
+  "niblit-ui.exe",
+  "cloud/niblit-cloud.exe",
+  "cloud/_internal/llama-runtime/llama-server.exe",
+  "lean-algos/niblit-lean-algos.exe",
+  "lean-analysis/niblit-lean-analysis.exe",
+  "freqtrade/niblit-freqtrade-worker.exe",
+  "mcp-gateway/niblit-mcp-gateway.exe",
+  "release-preflight.json",
+];
+const artifactHashes = artifactPaths.map(relative => {
+  const absolute = path.join(finalBundleDir, relative);
+  if (!fs.existsSync(absolute)) throw new Error("Cannot fingerprint missing release artifact: " + absolute);
+  return {
+    path: relative.replace(/\\\\/g, "/"),
+    size_bytes: fs.statSync(absolute).size,
+    sha256: sha256File(absolute),
+  };
+});
+const releaseManifest = {
+  schema_version: 1,
+  build_id: paths.id,
+  created_at: new Date().toISOString(),
+  candidate_type: operatorManifest ? "installation-bound" : "unbound-local-test-candidate",
+  installation_bound: Boolean(operatorManifest),
+  bundle_root: finalBundleDir,
+  source_repositories: [
+    ["core", repoRoot],
+    ["cloud", cloudRoot],
+    ["ui", uiRoot],
+    ["lean_algorithms", leanRootFinal],
+    ["freqtrade", freqtradeRoot],
+    ["llama_cpp", nativeLlamaRoot],
+  ].map(([name, repositoryPath]) => ({ name, ...gitSnapshot(repositoryPath) })),
+  runtime_profile: {
+    core_port: 5010,
+    cloud_port: 8795,
+    lean_analysis_port: 8796,
+    trading_api_port: 8111,
+    strategy_api_port: 8151,
+    mcp_gateway_port: 8895,
+    cloud_backend: "llama_server",
+    default_model_id: "qwen2.5-coder-3b",
+    model_directory: process.env.NIBLIT_GGUF_MODEL_DIR || "D:\\models",
+    trading_mode: "observe",
+    trading_backend: "paper",
+    execution_enabled: false,
+    mt5_enabled: false,
+    qdrant_read_only: true,
+    memory_lab_enabled: false,
+  },
+  build_tools: {
+    python: pythonBin,
+    node: process.version,
+    llama_cpp_root: nativeLlamaRoot,
+  },
+  artifacts: artifactHashes,
+};
+fs.writeFileSync(path.join(finalBundleDir, "release-manifest.json"), JSON.stringify(releaseManifest, null, 2));
+
 console.log("\n[niblit-build] ════════════════════════════════════════");
 console.log("[niblit-build]  ✅ Niblit build complete!");
 console.log(`[niblit-build]     Executable : ${finalExe}`);
-console.log("[niblit-build]     Run niblit.exe to start the complete system.");
+console.log("[niblit-build]     Run Start-Niblit-R27-Testing.cmd for the isolated paper/replay test profile.");
 console.log("[niblit-build] ════════════════════════════════════════");

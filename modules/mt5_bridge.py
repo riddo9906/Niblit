@@ -118,6 +118,93 @@ class MT5Bridge:
                 'raw_clock_difference_seconds':timestamp-time.time(),
                 'freshness_basis':'locally observed tick advancement; absolute UTC age is not verified'}
 
+    def market_bars(self, symbol, *, timeframe="5m", bars=300):
+        """Read closed OHLCV bars only; never enumerate positions, orders or history."""
+        if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 80:
+            raise ValueError("A valid visible MT5 symbol is required")
+        if isinstance(bars, bool) or not isinstance(bars, int) or not 1 <= bars <= 5000:
+            raise ValueError("bars must be an integer between 1 and 5000")
+        frames = {"1m": "M1", "5m": "M5", "15m": "M15", "30m": "M30",
+                  "1h": "H1", "4h": "H4", "1d": "D1"}
+        frame_name = frames.get(str(timeframe).strip().lower())
+        if frame_name is None:
+            raise ValueError("Unsupported MT5 timeframe")
+        with LOCK:
+            api, _account, terminal = self.connect()
+            if not terminal.connected:
+                raise MT5Unavailable("MT5 terminal is disconnected")
+            info = api.symbol_info(symbol)
+            if info is None or not getattr(info, "visible", False):
+                raise ValueError("Choose a visible broker symbol")
+            native_frame = getattr(api, "TIMEFRAME_" + frame_name, None)
+            if native_frame is None:
+                raise MT5Unavailable("MT5 timeframe is unavailable")
+            # Position 1 starts at the previous completed bar. No broker
+            # position/order/history query is made anywhere in this method.
+            rates = api.copy_rates_from_pos(symbol, native_frame, 1, bars)
+            if rates is None:
+                raise MT5Unavailable("MT5 returned no closed market bars")
+
+            def field(row, name, default=0):
+                try:
+                    return row[name]
+                except (KeyError, IndexError, TypeError):
+                    return default
+
+            return [{
+                "timestamp": int(field(row, "time")),
+                "open": float(field(row, "open")),
+                "high": float(field(row, "high")),
+                "low": float(field(row, "low")),
+                "close": float(field(row, "close")),
+                "volume": int(field(row, "tick_volume", 0) or 0),
+            } for row in rates]
+
+    def account_projection(self):
+        """Return sanitized account/terminal telemetry without reading positions or orders."""
+        with LOCK:
+            api, account, terminal = self.connect()
+
+            def metric(name):
+                value = getattr(account, name, None)
+                try:
+                    result = float(value)
+                except (TypeError, ValueError, OverflowError):
+                    return None
+                return result if math.isfinite(result) else None
+
+            trade_modes = (
+                ("ACCOUNT_TRADE_MODE_DEMO", "demo"),
+                ("ACCOUNT_TRADE_MODE_REAL", "live"),
+                ("ACCOUNT_TRADE_MODE_CONTEST", "contest"),
+            )
+            mode = next(
+                (label for constant, label in trade_modes
+                 if getattr(api, constant, object()) == getattr(account, "trade_mode", None)),
+                "unknown",
+            )
+            return {
+                "connected": bool(getattr(terminal, "connected", False)),
+                "available": True,
+                "mode": mode,
+                "currency": str(getattr(account, "currency", "") or ""),
+                "balance": metric("balance"),
+                "equity": metric("equity"),
+                "margin": metric("margin"),
+                "free_margin": metric("margin_free"),
+                "leverage": int(getattr(account, "leverage", 0) or 0) or None,
+                "trade_allowed": bool(
+                    getattr(account, "trade_allowed", False)
+                    and getattr(terminal, "trade_allowed", False)
+                    and not getattr(terminal, "tradeapi_disabled", False)
+                ),
+                "terminal_build": int(getattr(terminal, "build", 0) or 0) or None,
+                "positions_available": False,
+                "positions_reason": "disabled_by_protected_position_boundary",
+                "source": "mt5.account_info+terminal_info",
+                "observed_at": time.time(),
+            }
+
     def snapshot(self, symbol=None, *, allow_symbol_fallback=False, include_context=False):
         with LOCK:
             api, account, terminal = self.connect()

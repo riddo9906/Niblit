@@ -1,0 +1,29 @@
+{
+  "skill_id": "niblit.skill.repository_inspection",
+  "name": "Repository Inspection",
+  "version": "1.0.0",
+  "description": "Inspect a registered repository without modifying its working tree.",
+  "domain": "software_engineering",
+  "instructions": "SKILL.md",
+  "trust_state": "first_party",
+  "enabled": true,
+  "allowed_workspaces": ["chat", "command", "code", "architecture", "research", "planning"],
+  "required_capabilities": [],
+  "optional_capabilities": [
+    "mcp_repository_inspect_repository",
+    "mcp_repository_list_repositories",
+    "desktop_inspect_repository"
+  ],
+  "permissions": ["repository.read"],
+  "constraints": [
+    "Do not modify repository files",
+    "Do not stage, commit, reset, clean or stash changes",
+    "Resolve repositories by registered id, never by arbitrary path"
+  ],
+  "success_criteria": [
+    "Branch identified",
+    "HEAD identified",
+    "Working-tree state identified",
+    "No repository modifications"
+  ]
+}

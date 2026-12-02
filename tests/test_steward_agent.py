@@ -7,10 +7,16 @@ from modules.environment_navigator import NAME
 def test_agent_schema_is_distinct_from_responses_and_no_nested_credentials(monkeypatch):
     monkeypatch.delenv('OPENAI_AGENT_MODEL', raising=False)
     config = configuration()
-    assert config['model'] == 'gpt-6-astra'
+    assert config['model'] == 'gpt-4o-mini'
     assert config['tools'][0]['name'] == NAME
     assert 'strict' not in config['tools'][0]
     assert config['multi_agent']['enabled'] is False
+
+
+def test_retired_astra_configuration_is_refused(monkeypatch):
+    monkeypatch.setenv('OPENAI_AGENT_MODEL', 'gpt-6-astra')
+    with pytest.raises(RuntimeError, match='retired and blocked'):
+        configuration()
 
 
 def test_pending_batch_is_validated_before_any_tool_executes(monkeypatch):

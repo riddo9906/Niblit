@@ -102,6 +102,33 @@ RUN_LEARNING_SCHEMA = {'type':'function','function':{
 
 
 _LEARNING_JOB = contextvars.ContextVar('niblit_learning_job', default=None)
+
+# The actor and workspace that asked for a governed command. Context-local, so
+# one request cannot inherit another request's identity, and never persisted.
+COMMAND_SCOPE: contextvars.ContextVar[Dict[str, str]] = contextvars.ContextVar(
+    'niblit_command_scope', default={})
+
+
+@contextmanager
+def command_scope(*, workspace_id: str = "", actor_id: str = "",
+                  request_id: str = ""):
+    """Bind the calling workspace/actor for the duration of one dispatch."""
+    token = COMMAND_SCOPE.set({
+        "workspace_id": str(workspace_id or "").strip(),
+        "actor_id": str(actor_id or "").strip(),
+        "request_id": str(request_id or "").strip(),
+    })
+    try:
+        yield
+    finally:
+        COMMAND_SCOPE.reset(token)
+
+
+def current_command_scope() -> Dict[str, str]:
+    """The active command scope, or an empty mapping outside a dispatch."""
+    return dict(COMMAND_SCOPE.get() or {})
+
+
 _LEARNING_JOBS = {}
 _LEARNING_JOBS_LOCK = threading.RLock()
 
@@ -1153,6 +1180,126 @@ def register_original_readonly_tools(loop: LlmToolLoop,
     return registered
 
 
+#: Loop tool name -> canonical Desktop Commander gateway tool.
+DESKTOP_COMMANDER_TOOLS: Dict[str, str] = {
+    "desktop_get_overview": "desktop.get_overview",
+    "desktop_list_files": "desktop.list_files",
+    "desktop_read_file": "desktop.read_file",
+    "desktop_file_metadata": "desktop.file_metadata",
+    "desktop_search_files": "desktop.search_files",
+    "desktop_inspect_repository": "desktop.inspect_repository",
+    "desktop_list_processes": "desktop.list_processes",
+    "desktop_list_windows": "desktop.list_windows",
+    "desktop_inspect_window": "desktop.inspect_window",
+    "desktop_verify_output": "desktop.verify_output",
+    "desktop_write_file": "desktop.write_file",
+    "desktop_edit_file": "desktop.edit_file",
+    "desktop_create_directory": "desktop.create_directory",
+    "desktop_run_command": "desktop.run_command",
+}
+
+
+def register_desktop_commander(loop: LlmToolLoop) -> list[str]:
+    """Register the R22 Desktop Commander capabilities on Core's governed loop.
+
+    The schemas come from the gateway's own catalogue, so the model, the Command
+    workspace and the UI all see exactly the contract that is enforced. Write and
+    process tools keep `requires_authorization` in their metadata, which means
+    the existing approval machinery gates them; the gateway additionally refuses
+    an unapproved call at execution time.
+    """
+    from modules import desktop_commander as dc
+
+    registered: list[str] = []
+    for name, canonical in DESKTOP_COMMANDER_TOOLS.items():
+        specification = dc.TOOLS.get(canonical)
+        if specification is None:
+            continue
+        def _invoke(_canonical: str = canonical,
+                    _operation: str = specification["operation"],
+                    **arguments: Any) -> Dict[str, Any]:
+            approved = _operation in ("write", "process")
+            outcome = dc.execute(_canonical, arguments, approved=approved,
+                                 actor="agent")
+            if outcome.get("status") == "ok":
+                return {"status": "ok", "tool": _canonical, **outcome["result"]}
+            return {key: value for key, value in outcome.items() if key != "result"}
+
+        loop.register_capability(
+            name, _invoke,
+            {"type": "function", "function": {
+                "name": name, "description": specification["description"],
+                "parameters": specification["parameters"]}},
+        )
+        registered.append(name)
+    return registered
+
+
+def register_mcp_desktop_tools(loop: LlmToolLoop) -> list[str]:
+    """Register the narrow MCP desktop surface on the same governed loop.
+
+    ``modules.mcp_desktop_tools`` confines every path to the configured MCP
+    jail (``NIBLIT_MCP_DESKTOP_ROOTS``) and requires a one-time operator
+    ``approval_id`` for mutations. Read-only tools remain automatic.
+    """
+    from modules import mcp_desktop_tools as mdt
+
+    # Canonical capability ids are namespaced: the MCP tool names
+    # (desktop_list_dir, ...) are transport labels, while the loop names must
+    # not collide with the broader R22 Desktop Commander capabilities.
+    handlers = {
+        "mcp_desktop_list_dir": (mdt.desktop_list_dir, "desktop_list_dir"),
+        "mcp_desktop_read_file": (mdt.desktop_read_file, "desktop_read_file"),
+        "mcp_desktop_write_file": (mdt.desktop_write_file, "desktop_write_file"),
+        "mcp_desktop_run_bounded_command": (mdt.desktop_run_bounded_command,
+                                            "desktop_run_bounded_command"),
+    }
+    registered: list[str] = []
+    for name, (handler, tool_name) in handlers.items():
+        spec = mdt.TOOL_SCHEMAS[tool_name]
+        loop.register_capability(
+            name, handler,
+            {"type": "function", "function": {
+                "name": name, "description": spec["description"],
+                "parameters": spec["parameters"]}},
+        )
+        registered.append(name)
+    return registered
+
+
+def register_bountyforge_tools(loop: LlmToolLoop) -> list[str]:
+    """Register the governed BountyForge surface on the same loop.
+
+    ``modules.bountyforge_tools`` invokes the real ``bfg`` CLI with a fixed,
+    server-defined argv inside the canonical BountyForge tree. ``doctor`` and
+    the ledger summary are read-only; workspace cleanup, packaging and
+    submission require a one-time operator ``approval_id`` and can never set
+    ``approvedForPush``.
+    """
+    from modules import bountyforge_tools as bft
+
+    handlers = {
+        "mcp_bountyforge_doctor": (bft.bountyforge_doctor, "bountyforge_doctor"),
+        "mcp_bountyforge_ledger_status": (bft.bountyforge_ledger_status,
+                                          "bountyforge_ledger_status"),
+        "mcp_bountyforge_workspace_clean": (bft.bountyforge_workspace_clean,
+                                            "bountyforge_workspace_clean"),
+        "mcp_bountyforge_package": (bft.bountyforge_package, "bountyforge_package"),
+        "mcp_bountyforge_submit": (bft.bountyforge_submit, "bountyforge_submit"),
+    }
+    registered: list[str] = []
+    for name, (handler, tool_name) in handlers.items():
+        spec = bft.TOOL_SCHEMAS[tool_name]
+        loop.register_capability(
+            name, handler,
+            {"type": "function", "function": {
+                "name": name, "description": spec["description"],
+                "parameters": spec["parameters"]}},
+        )
+        registered.append(name)
+    return registered
+
+
 def build_governed_tool_loop(core_getter: Callable) -> LlmToolLoop:
     """Compose the governed loop: existing loop + existing capabilities."""
     from modules.niblit_tool_executor import NiblitToolExecutor
@@ -1176,8 +1323,48 @@ def build_governed_tool_loop(core_getter: Callable) -> LlmToolLoop:
     # Phase 5D: governed workspace surface (list/search/read/write/edit)
     # and the bounded test runner — same file authority as the UI.
     register_workspace_tools(loop)
+    # R22: Desktop Commander. Read broadly, write only inside the verified
+    # workspace root. Registered on the SAME loop: one registry, one policy,
+    # one audit trail for Chat, Command and the domain workspaces.
+    register_desktop_commander(loop)
+    # MCP-facing desktop surface: same loop, stricter jail, one-time approvals.
+    try:
+        registered_mcp_desktop = register_mcp_desktop_tools(loop)
+        if registered_mcp_desktop:
+            log.info("Registered %d MCP desktop capabilities", len(registered_mcp_desktop))
+    except Exception as exc:
+        log.warning("MCP desktop capability registration failed: %s", type(exc).__name__)
+    # BountyForge: the real `bfg` CLI as governed capabilities (doctor first).
+    try:
+        registered_bountyforge = register_bountyforge_tools(loop)
+        if registered_bountyforge:
+            log.info("Registered %d BountyForge capabilities",
+                     len(registered_bountyforge))
+    except Exception as exc:
+        log.warning("BountyForge capability registration failed: %s", type(exc).__name__)
     # Phase 5F: restored original knowledge commands (niblit_core.py).
     register_knowledge_tools(loop, core_getter)
+    # R25: publish the EXISTING multi-venue desk (MT5 DEMO, Binance Testnet,
+    # Freqtrade dry-run) as governed capabilities on this SAME loop. R24 exposed
+    # the venue gateway only through its own router, so a GGUF model could not
+    # discover or invoke it; registering here means the registry snapshot, the
+    # schema validator, the permission check and the audit trail are the same
+    # ones every other capability uses. Registered before the registry publish
+    # below so the capabilities are recorded as first-class tools.
+    try:
+        from modules.venue_capabilities import register_venue_tools
+        registered_venues = register_venue_tools(loop)
+        if registered_venues:
+            log.info("Registered %d governed venue capabilities", len(registered_venues))
+    except Exception as exc:
+        log.warning("Optional venue capability registration failed: %s", type(exc).__name__)
+    # Core-mediated text inference reuses RuntimeRouterV2 -> LocalBrain -> CloudRuntime.
+    # It is a single inference-only operation; it cannot invoke tools or mutate state.
+    try:
+        from modules.governed_gguf_inference import register_gguf_inference
+        register_gguf_inference(loop)
+    except Exception as exc:
+        log.warning("Governed GGUF inference registration failed: %s", type(exc).__name__)
     from modules.paper_trading import get_paper_trading_controller
     if __import__('os').getenv('NIBLIT_PAPER_REPLAY_MANIFEST'):
         from modules.trading_read_tools import read_trading_readiness
@@ -1213,6 +1400,15 @@ def build_governed_tool_loop(core_getter: Callable) -> LlmToolLoop:
         'name':'recall_learning','description':'Read scoped canonical source observations for an exact learned subject.',
         'parameters':{'type':'object','properties':{'subject':{'type':'string','minLength':3,'maxLength':120}},
                       'required':['subject'],'additionalProperties':False}}})
+    # B13: Lean quantitative analysis as one governed capability. The existing
+    # client and contract do the work; this only publishes them with a schema,
+    # a workspace boundary and an audit record on the SAME loop.
+    try:
+        from modules.lean_analysis_capability import register as register_lean_analysis
+
+        register_lean_analysis(loop)
+    except Exception as exc:
+        log.warning("Lean analysis capability registration failed: %s", type(exc).__name__)
     # Phase 5G-F: evidence-traced ORIGINAL read-only commands. Registered on the
     # SAME loop through the SAME register_capability path - no second executor.
     register_original_readonly_tools(loop, core_getter)
@@ -1244,6 +1440,18 @@ def build_governed_tool_loop(core_getter: Callable) -> LlmToolLoop:
             log.info("Registered %d on-demand skill tools", len(registered_skills))
     except Exception as exc:
         log.warning("Optional skill registry registration failed: %s", type(exc).__name__)
+    # R23: unified capability registry. MCP servers declared in
+    # config/mcp_servers/ publish their approved tools onto this SAME loop, so
+    # Chat, Command and every workspace share one registry and one execution
+    # path. An unreachable optional server must not break native capabilities.
+    try:
+        from modules.capability_registry import get_capability_registry
+        registry = get_capability_registry()
+        registry.publish_all(loop)
+        registry.record_loop_tools(loop)
+        registry.sync_skills()
+    except Exception as exc:
+        log.warning("Capability registry initialisation failed: %s", type(exc).__name__)
     return loop
 
 
@@ -1296,12 +1504,67 @@ COMMAND_PERMISSION_ACTIONS: Dict[str, str] = {
     "workspace_write": "command.workspace_write",
     "workspace_edit": "command.workspace_edit",
     "run_tests": "command.run_tests",
+    "desktop_write_file": "command.desktop_write",
+    "desktop_edit_file": "command.desktop_write",
+    "desktop_create_directory": "command.desktop_write",
+    "desktop_run_command": "command.desktop_execute",
+    # MCP-confined desktop surface (namespaced; the R22 names above are unchanged).
+    "mcp_desktop_write_file": "command.desktop_write",
+    "mcp_desktop_run_bounded_command": "command.desktop_execute",
+    # BountyForge workflow mutations: separate grants per operation, never a
+    # single blanket "bountyforge" authority.
+    "mcp_bountyforge_workspace_clean": "command.bountyforge_workspace",
+    "mcp_bountyforge_package": "command.bountyforge_package",
+    "mcp_bountyforge_submit": "command.bountyforge_submit",
+    # R25: proposing a venue trade intent is a state mutation and needs the
+    # operator grant. Execution itself has no capability at all.
+    "mt5_propose_trade_intent": "command.venue_propose_intent",
 }
 
 # Availability: callable(core) -> bool. A False result means a required
 # runtime dependency is currently missing (state UNAVAILABLE); the command
 # stays listed but is never dispatched while unavailable.
 GOVERNED_COMMAND_METADATA: Dict[str, Dict[str, Any]] = {
+    # R25 venue capabilities. Reads are safe by construction (the venue desk
+    # cannot submit from a read path). The one mutating capability only creates
+    # an AWAITING_APPROVAL proposal; no capability on this loop can approve or
+    # execute an order, so model authority ends at "propose".
+    'venue_overview': {'category': 'Trading Venues', 'risk_class': 'none',
+        'side_effect_level': 'read_only', 'requires_authorization': False,
+        'availability': lambda core: True},
+    'mt5_demo_account_status': {'category': 'MT5', 'risk_class': 'none',
+        'side_effect_level': 'read_only', 'requires_authorization': False,
+        'availability': lambda core: True},
+    'niblit_gguf_inference': {'category': 'Inference', 'risk_class': 'none',
+        'side_effect_level': 'read_only', 'requires_authorization': False,
+        'availability': lambda core: core is not None},
+    'mt5_terminal_status': {'category': 'MT5', 'risk_class': 'none',
+        'side_effect_level': 'read_only', 'requires_authorization': False,
+        'availability': lambda core: True},
+    'mt5_symbol_metadata': {'category': 'MT5', 'risk_class': 'none',
+        'side_effect_level': 'read_only', 'requires_authorization': False,
+        'availability': lambda core: True},
+    'mt5_market_snapshot': {'category': 'MT5', 'risk_class': 'none',
+        'side_effect_level': 'read_only', 'requires_authorization': False,
+        'availability': lambda core: True},
+    'mt5_open_positions': {'category': 'MT5', 'risk_class': 'none',
+        'side_effect_level': 'read_only', 'requires_authorization': False,
+        'availability': lambda core: True},
+    'mt5_trade_history': {'category': 'MT5', 'risk_class': 'none',
+        'side_effect_level': 'read_only', 'requires_authorization': False,
+        'availability': lambda core: True},
+    'binance_testnet_market_snapshot': {'category': 'Binance', 'risk_class': 'none',
+        'side_effect_level': 'read_only', 'requires_authorization': False,
+        'availability': lambda core: True},
+    'freqtrade_runtime_status': {'category': 'Freqtrade', 'risk_class': 'none',
+        'side_effect_level': 'read_only', 'requires_authorization': False,
+        'availability': lambda core: True},
+    'venue_trade_intents': {'category': 'Trading Governance', 'risk_class': 'low',
+        'side_effect_level': 'read_only', 'requires_authorization': False,
+        'availability': lambda core: True},
+    'mt5_propose_trade_intent': {'category': 'MT5', 'risk_class': 'medium',
+        'side_effect_level': 'mutation', 'requires_authorization': True,
+        'availability': lambda core: True},
     'run_execution_rehearsal':{'category':'Trading','risk_class':'low','side_effect_level':'mutation',
         'requires_authorization':True,'availability':lambda core: bool(__import__('os').getenv('NIBLIT_OBSERVATION_PROFILE'))},
     'recall_environment_preparation':{'category':'Trading','risk_class':'none','side_effect_level':'read_only', 'requires_authorization':False,'availability':lambda core: bool(__import__('os').getenv('NIBLIT_OBSERVATION_PROFILE'))},
@@ -1323,6 +1586,117 @@ GOVERNED_COMMAND_METADATA: Dict[str, Dict[str, Any]] = {
         'requires_authorization':False,'availability':lambda core: bool(getattr(core,'db',None))},
     'run_learning': {'category':'Research','risk_class':'medium','side_effect_level':'mutation',
         'requires_authorization':True,'availability':lambda core: bool(getattr(core,'db',None))},
+    "desktop_get_overview": {
+        "category": "Desktop Commander", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "desktop_list_files": {
+        "category": "Desktop Commander", "risk_class": "low",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "desktop_read_file": {
+        "category": "Desktop Commander", "risk_class": "low",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "desktop_file_metadata": {
+        "category": "Desktop Commander", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "desktop_search_files": {
+        "category": "Desktop Commander", "risk_class": "low",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "desktop_inspect_repository": {
+        "category": "Desktop Commander", "risk_class": "low",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "desktop_list_processes": {
+        "category": "Desktop Commander", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "desktop_verify_output": {
+        "category": "Desktop Commander", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "desktop_write_file": {
+        "category": "Desktop Commander", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "desktop_edit_file": {
+        "category": "Desktop Commander", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "desktop_create_directory": {
+        "category": "Desktop Commander", "risk_class": "low",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "desktop_run_command": {
+        "category": "Desktop Commander", "risk_class": "high",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    # MCP-confined desktop surface. Reads are automatic and inside the jail;
+    # mutations need both the governed permission grant and a one-time
+    # operator approval_id consumed by modules.mcp_desktop_tools.
+    "mcp_desktop_list_dir": {
+        "category": "MCP Desktop", "risk_class": "low",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "mcp_desktop_read_file": {
+        "category": "MCP Desktop", "risk_class": "low",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "mcp_desktop_write_file": {
+        "category": "MCP Desktop", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "mcp_desktop_run_bounded_command": {
+        "category": "MCP Desktop", "risk_class": "high",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    # BountyForge. `doctor` and the ledger summary are diagnostics only. The
+    # workflow tools mutate the BountyForge tree and therefore need both the
+    # governed permission grant and a one-time operator approval_id.
+    "mcp_bountyforge_doctor": {
+        "category": "BountyForge", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "mcp_bountyforge_ledger_status": {
+        "category": "BountyForge", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "mcp_bountyforge_workspace_clean": {
+        "category": "BountyForge", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "mcp_bountyforge_package": {
+        "category": "BountyForge", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "mcp_bountyforge_submit": {
+        "category": "BountyForge", "risk_class": "high",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
     "navigate_and_describe_environment": {
         "category": "Environment", "risk_class": "low",
         "side_effect_level": "read_only", "requires_authorization": False,
@@ -1699,7 +2073,9 @@ def list_original_command_surface(core_getter: Optional[Callable] = None,
 def execute_governed_command(core_getter: Optional[Callable] = None,
                              name: str = "",
                              arguments: Optional[Dict[str, Any]] = None,
-                             request_id: str = "") -> Dict[str, Any]:
+                             request_id: str = "",
+                             workspace_id: str = "",
+                             actor_id: str = "") -> Dict[str, Any]:
     """Validation chain -> governed dispatch -> real result -> EventBus.
 
     Never turns failure into success and never silently substitutes another
@@ -1770,8 +2146,13 @@ def execute_governed_command(core_getter: Optional[Callable] = None,
 
     # 4) governed dispatch (same path as the LLM: schema validation +
     #    _tool_map dispatch inside LlmToolLoop.invoke).
-    _emit_command_event("command.execution.started", {**base})
-    outcome = loop.invoke(command_name, arguments or {})
+    _emit_command_event("command.execution.started", {
+        **base, "workspace_id": workspace_id, "actor_id": actor_id})
+    # The capability receives the caller's identity from this context, never
+    # from model-supplied arguments.
+    with command_scope(workspace_id=workspace_id, actor_id=actor_id,
+                       request_id=str(base.get("request_id") or "")):
+        outcome = loop.invoke(command_name, arguments or {})
     status = outcome.get("status", "error")
     _emit_command_event("command.execution.completed", {
         **base, "status": status,
@@ -1802,6 +2183,8 @@ def execute_governed_command(core_getter: Optional[Callable] = None,
         "governance": {
             "schema_validated": True,
             "permission_action": action,
+            "workspace_id": workspace_id,
+            "actor_id": actor_id,
             "executor": "core_tool_runtime.LlmToolLoop.invoke",
             "dispatch_path": "identical to the LLM tool loop",
         },

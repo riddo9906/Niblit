@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://niblit.local/contracts/niblit.browser-workspace/1",
+  "title": "Niblit Browser Workspace contract",
+  "description": "Session, tab, inspection and event records exchanged between the Niblit Desktop browser host and Core. The renderer is Desktop-owned; Core owns the authoritative record and the privileged research/memory operations.",
+  "type": "object",
+  "$defs": {
+    "tabState": {
+      "enum": ["creating", "loading", "ready", "error", "closed"]
+    },
+    "eventType": {
+      "enum": [
+        "browser.tab.created",
+        "browser.tab.activated",
+        "browser.tab.closed",
+        "browser.navigation.started",
+        "browser.navigation.redirected",
+        "browser.navigation.committed",
+        "browser.navigation.failed",
+        "browser.page.dom_ready",
+        "browser.page.loaded",
+        "browser.inspection.requested",
+        "browser.inspection.completed",
+        "browser.research.requested",
+        "browser.research.accepted",
+        "browser.memory.proposed",
+        "browser.memory.admitted",
+        "browser.popup.routed",
+        "browser.download.blocked",
+        "browser.permission.denied"
+      ]
+    },
+    "tab": {
+      "type": "object",
+      "required": ["tab_id", "session_id", "title", "url", "state", "active", "created_at"],
+      "additionalProperties": false,
+      "properties": {
+        "tab_id": { "type": "string", "pattern": "^tab-[0-9a-f]+-[0-9a-f]+$" },
+        "session_id": { "type": "string", "pattern": "^session-[0-9a-f]+-[0-9a-f]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "url": { "type": "string", "maxLength": 2048 },
+        "requested_url": { "type": "string", "maxLength": 2048 },
+        "state": { "$ref": "#/$defs/tabState" },
+        "active": { "type": "boolean" },
+        "secure": { "type": "boolean" },
+        "loading": { "type": "boolean" },
+        "error": { "type": ["string", "null"], "maxLength": 500 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "history": { "type": "array", "items": { "type": "string" }, "maxItems": 50 }
+      }
+    },
+    "session": {
+      "type": "object",
+      "required": ["contract", "session_id", "profile", "created_at", "tabs", "active_tab_id"],
+      "properties": {
+        "contract": { "const": "niblit.browser-workspace/1" },
+        "session_id": { "type": "string" },
+        "profile": { "type": "string", "maxLength": 32 },
+        "label": { "type": "string", "maxLength": 120 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "active_tab_id": { "type": ["string", "null"] },
+        "tab_count": { "type": "integer", "minimum": 0 },
+        "tabs": { "type": "array", "items": { "$ref": "#/$defs/tab" } },
+        "persistence": {
+          "type": "object",
+          "required": ["mode", "note"],
+          "properties": {
+            "mode": { "const": "desktop_owned" },
+            "note": { "type": "string" }
+          }
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": ["contract", "event", "session_id", "at", "sequence"],
+      "properties": {
+        "contract": { "const": "niblit.browser-workspace/1" },
+        "event": { "$ref": "#/$defs/eventType" },
+        "session_id": { "type": "string" },
+        "at": { "type": "string", "format": "date-time" },
+        "sequence": { "type": "integer", "minimum": 1 },
+        "data": { "type": "object" }
+      }
+    },
+    "inspection": {
+      "type": "object",
+      "required": ["contract", "request_id", "session_id", "tab_id", "title", "captured_at", "trust"],
+      "properties": {
+        "contract": { "const": "niblit.browser-workspace/1" },
+        "request_id": { "type": "string" },
+        "session_id": { "type": "string" },
+        "tab_id": { "type": "string" },
+        "url": { "type": "string", "maxLength": 2048 },
+        "title": { "type": "string", "maxLength": 200 },
+        "ready_state": { "type": "string", "maxLength": 32 },
+        "selected_text": { "type": "string", "maxLength": 20000 },
+        "selected_text_sha256": { "type": "string" },
+        "main_text_available": { "type": "boolean" },
+        "main_text_chars": { "type": "integer", "minimum": 0 },
+        "main_text_sha256": { "type": "string" },
+        "links": {
+          "type": "array",
+          "maxItems": 40,
+          "items": {
+            "type": "object",
+            "required": ["href"],
+            "properties": { "href": { "type": "string" }, "text": { "type": "string" } }
+          }
+        },
+        "metadata": { "type": "object" },
+        "trust": { "const": "untrusted_renderer_report" },
+        "captured_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "memoryProposal": {
+      "type": "object",
+      "required": ["contract", "proposal_id", "source_url", "quote", "quote_sha256", "review_required"],
+      "properties": {
+        "contract": { "const": "niblit.browser-workspace/1" },
+        "proposal_id": { "type": "string" },
+        "session_id": { "type": "string" },
+        "tab_id": { "type": "string" },
+        "source_url": { "type": "string", "maxLength": 2048 },
+        "page_title": { "type": "string" },
+        "quote": { "type": "string", "maxLength": 4000 },
+        "quote_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "memory_type": { "const": "evidence" },
+        "predicate": { "const": "observed_on_page" },
+        "epistemic": {
+          "type": "object",
+          "required": ["classification"],
+          "properties": {
+            "classification": { "const": "user_supplied" },
+            "confidence_method": { "type": "string" },
+            "limitations": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "review_required": { "const": true },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/session" },
+    { "$ref": "#/$defs/tab" },
+    { "$ref": "#/$defs/event" },
+    { "$ref": "#/$defs/inspection" },
+    { "$ref": "#/$defs/memoryProposal" }
+  ]
+}

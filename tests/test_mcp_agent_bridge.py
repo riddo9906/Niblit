@@ -114,15 +114,15 @@ def test_register_mcp_tools_uses_same_core_governed_registry(monkeypatch):
 
 def test_secret_file_policy_blocks_sensitive_paths():
     for path in (
-        r"C:\Users\Riyaad\Documents\GitHub\Niblit\.env",
-        r"C:\Users\Riyaad\Documents\GitHub\Niblit\.env.local",
-        r"C:\Users\Riyaad\Documents\GitHub\Niblit\.git\config",
+        r"D:\NiblitAIOS\repositories\Niblit\.env",
+        r"D:\NiblitAIOS\repositories\Niblit\.env.local",
+        r"D:\NiblitAIOS\repositories\Niblit\.git\config",
         r"C:\Users\Riyaad\.ssh\id_ed25519",
         r"C:\Users\Riyaad\secrets\provider.json",
         r"C:\Users\Riyaad\certs\client.pem",
     ):
         assert bridge_module._is_sensitive_path(path)
-    assert not bridge_module._is_sensitive_path(r"C:\Users\Riyaad\Documents\GitHub\Niblit\modules\server.py")
+    assert not bridge_module._is_sensitive_path(r"D:\NiblitAIOS\repositories\Niblit\modules\server.py")
 
 
 def test_dispatch_forces_llm_origin_and_filters_sensitive_directory_entries():

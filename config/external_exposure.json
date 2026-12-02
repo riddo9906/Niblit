@@ -1,0 +1,1049 @@
+{
+  "contract": "niblit.external-exposure/1",
+  "description": "The complete external tool surface. Every entry resolves to an existing governed Core capability (or a Core-owned read projection). Adding a tool here does not grant permission: Core still validates schema, workspace, availability and approval on every call.",
+  "tools": [
+    {
+      "tool_name": "niblit_system_status",
+      "capability_id": "niblit.system.status",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "status",
+      "description": "Current Niblit system and subsystem status.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "research",
+        "market",
+        "code",
+        "architecture",
+        "planning",
+        "control"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "status",
+        "health",
+        "system"
+      ]
+    },
+    {
+      "tool_name": "niblit_list_capabilities",
+      "capability_id": "niblit.capabilities.list",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "runtime_capabilities",
+      "description": "Approved capability discovery: what this runtime can actually execute.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "research",
+        "market",
+        "code",
+        "architecture",
+        "planning",
+        "control"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "capabilities",
+        "discovery",
+        "tools"
+      ]
+    },
+    {
+      "tool_name": "niblit_list_workspaces",
+      "capability_id": "niblit.workspaces.list",
+      "version": "1.0.0",
+      "executor": "workspace_registry",
+      "description": "Workspace discovery with observed availability for the caller's permitted workspaces.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "research",
+        "market",
+        "code",
+        "architecture",
+        "planning",
+        "control"
+      ],
+      "timeout_seconds": 20,
+      "keywords": [
+        "workspaces",
+        "surfaces",
+        "availability"
+      ]
+    },
+    {
+      "tool_name": "niblit_search_memory",
+      "capability_id": "niblit.memory.search",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "memory",
+      "description": "Read recent governed interaction memory entries.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "research",
+        "command"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "memory",
+        "recall",
+        "interactions"
+      ]
+    },
+    {
+      "tool_name": "niblit_search_skills",
+      "capability_id": "niblit.skills.search",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "search_skills",
+      "description": "Find Niblit SKILL.md instruction packs by task or topic. Skill text is guidance, never authority.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "skills",
+        "procedures",
+        "instructions"
+      ]
+    },
+    {
+      "tool_name": "niblit_search_research",
+      "capability_id": "niblit.research.search",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "run_research",
+      "description": "Run one bounded governed research cycle with evidence audit. The live capability may persist promoted knowledge, so it is a scope-restricted mutation that additionally requires the human operator's approval authority.",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": false,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.research.write"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "research",
+        "chat"
+      ],
+      "timeout_seconds": 240,
+      "quota_weight": 20,
+      "keywords": [
+        "research",
+        "evidence",
+        "sources",
+        "findings"
+      ]
+    },
+    {
+      "tool_name": "niblit_analyse_market",
+      "capability_id": "niblit.market.analyse",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "run_lean_analysis",
+      "description": "Run governed evidence-only market analysis over closed candles. Never places, sizes or approves an order.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "market",
+        "research",
+        "chat"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 5,
+      "keywords": [
+        "market",
+        "analysis",
+        "lean",
+        "technical",
+        "signal"
+      ]
+    },
+    {
+      "tool_name": "niblit_inspect_repository",
+      "capability_id": "niblit.repository.inspect",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_repository_inspect_repository",
+      "description": "Read-only inspection of a registered repository: branch, HEAD, working-tree state and changed file names.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "architecture",
+        "command"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 2,
+      "keywords": [
+        "repository",
+        "git",
+        "branch",
+        "head",
+        "working tree"
+      ]
+    },
+    {
+      "tool_name": "niblit_list_repositories",
+      "capability_id": "niblit.repository.list",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_repository_list_repositories",
+      "description": "List the approved repository ids that may be inspected.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "architecture",
+        "command"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "repositories",
+        "registered"
+      ]
+    },
+    {
+      "tool_name": "niblit_security_status",
+      "capability_id": "niblit.security.status",
+      "version": "1.0.0",
+      "executor": "security_projection",
+      "description": "Redacted security health: telemetry state, service reachability and connector posture.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "control",
+        "code"
+      ],
+      "timeout_seconds": 20,
+      "keywords": [
+        "security",
+        "telemetry",
+        "posture"
+      ]
+    },
+    {
+      "tool_name": "niblit_get_task",
+      "capability_id": "niblit.tasks.get",
+      "version": "1.0.0",
+      "executor": "task_engine",
+      "description": "Retrieve a durable Niblit task and its step states.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "planning",
+        "code",
+        "research"
+      ],
+      "timeout_seconds": 20,
+      "keywords": [
+        "task",
+        "status",
+        "durable"
+      ]
+    },
+    {
+      "tool_name": "niblit_create_task",
+      "capability_id": "niblit.tasks.create",
+      "version": "1.0.0",
+      "executor": "task_engine",
+      "description": "Create a durable task proposal. Every step must name an existing governed capability; nothing executes until the plan is authorised.",
+      "risk_class": "low",
+      "side_effect_level": "mutation",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.tasks.write"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "planning",
+        "code",
+        "research"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "task",
+        "proposal",
+        "plan"
+      ]
+    },
+    {
+      "tool_name": "niblit_request_engineering_change",
+      "capability_id": "niblit.engineering.request",
+      "version": "1.0.0",
+      "executor": "task_engine",
+      "description": "Submit a scoped engineering change as an auditable task. Mutating steps stay WAITING_FOR_APPROVAL until the human operator approves them; the requesting agent cannot approve its own work.",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": false,
+      "approval": "operator",
+      "scopes": [
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.engineering_operator",
+        "niblit.operator"
+      ],
+      "workspaces": [
+        "code",
+        "architecture",
+        "planning",
+        "command"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "engineering",
+        "change",
+        "proposal",
+        "approval"
+      ]
+    },
+    {
+      "tool_name": "niblit_pause_task",
+      "capability_id": "niblit.tasks.pause",
+      "version": "1.0.0",
+      "executor": "task_engine",
+      "description": "Pause a task the caller owns, or any task when the caller is the operator.",
+      "risk_class": "low",
+      "side_effect_level": "mutation",
+      "requires_authorization": false,
+      "approval": "owner",
+      "scopes": [
+        "niblit.tasks.write"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "planning",
+        "code",
+        "research"
+      ],
+      "timeout_seconds": 20,
+      "keywords": [
+        "pause",
+        "task"
+      ]
+    },
+    {
+      "tool_name": "niblit_cancel_task",
+      "capability_id": "niblit.tasks.cancel",
+      "version": "1.0.0",
+      "executor": "task_engine",
+      "description": "Request cancellation of a task the caller owns, or any task when the caller is the operator.",
+      "risk_class": "low",
+      "side_effect_level": "mutation",
+      "requires_authorization": false,
+      "approval": "owner",
+      "scopes": [
+        "niblit.tasks.write"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "planning",
+        "code",
+        "research"
+      ],
+      "timeout_seconds": 20,
+      "keywords": [
+        "cancel",
+        "task"
+      ]
+    },
+    {
+      "tool_name": "niblit_security_audit_saml_static_scan",
+      "capability_id": "niblit.security.audit.saml.static_scan",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_security_audit_saml_static_scan",
+      "description": "Read-only heuristic SAML 2.0 static audit of an operator-registered repository. Never executes target code or sends requests.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "research",
+        "planning"
+      ],
+      "timeout_seconds": 120,
+      "keywords": [
+        "saml",
+        "sso",
+        "security",
+        "assertion",
+        "signature",
+        "xml",
+        "login",
+        "audit"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "niblit_security_audit_repo_health_scan",
+      "capability_id": "niblit.security.audit.repo_health_scan",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_security_audit_repo_health_scan",
+      "description": "Read-only repository health inventory for dependency lockfiles, tests, CI and configuration drift. Never reads secret files or modifies targets.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "research",
+        "planning"
+      ],
+      "timeout_seconds": 120,
+      "keywords": [
+        "repository",
+        "health",
+        "dependencies",
+        "lockfile",
+        "ci",
+        "configuration",
+        "audit"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "niblit_security_audit_list_targets",
+      "capability_id": "niblit.security.audit.targets.list",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_security_audit_list_audit_targets",
+      "description": "List operator-registered roots available to the read-only security-audit tools.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "research",
+        "planning"
+      ],
+      "timeout_seconds": 20,
+      "keywords": [
+        "repository",
+        "targets",
+        "security",
+        "audit"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_list_dir",
+      "capability_id": "niblit.desktop.list_dir",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_list_dir",
+      "description": "Read-only: list one directory level inside the configured MCP desktop jail. Sensitive paths are refused.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator",
+        "niblit.external_agent"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "directory",
+        "files",
+        "inspect"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_read_file",
+      "capability_id": "niblit.desktop.read_file",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_read_file",
+      "description": "Read-only: bounded UTF-8 read of a file inside the configured MCP desktop jail. Secrets and binary files are refused.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator",
+        "niblit.external_agent"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "file",
+        "read",
+        "code"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_write_file",
+      "capability_id": "niblit.desktop.write_file",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_write_file",
+      "description": "Create, overwrite or append a text file inside the MCP desktop jail. Requires the operator's approval authority and a one-time approval_id.",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 5,
+      "keywords": [
+        "desktop",
+        "write",
+        "file",
+        "edit"
+      ],
+      "read_only": false
+    },
+    {
+      "tool_name": "desktop_run_bounded_command",
+      "capability_id": "niblit.desktop.run_bounded_command",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_run_bounded_command",
+      "description": "Run one server-defined command profile (fixed executable and base argv mapped in Core) without a shell inside the MCP desktop jail, with a bounded timeout and output. Requires the operator's approval authority and a one-time approval_id.",
+      "risk_class": "high",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 180,
+      "quota_weight": 10,
+      "keywords": [
+        "desktop",
+        "command",
+        "test",
+        "git",
+        "run"
+      ],
+      "read_only": false
+    },
+    {
+      "tool_name": "bountyforge_doctor",
+      "capability_id": "niblit.bountyforge.doctor",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_bountyforge_doctor",
+      "description": "Read-only BountyForge readiness report: runs `bfg doctor --json` and returns every check (node, git, home, config, local model, sources, skills, plugins, ledger, memory) with PASS/WARN/FAIL and a summary.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research"
+      ],
+      "timeout_seconds": 180,
+      "quota_weight": 2,
+      "keywords": [
+        "bountyforge",
+        "bfg",
+        "doctor",
+        "readiness",
+        "diagnostics",
+        "node",
+        "ollama",
+        "ledger"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "bountyforge_ledger_status",
+      "capability_id": "niblit.bountyforge.ledger.status",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_bountyforge_ledger_status",
+      "description": "Read-only summary of the local BountyForge SQLite ledger: total and open rows, counts by source and status.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "planning",
+        "research"
+      ],
+      "timeout_seconds": 120,
+      "quota_weight": 1,
+      "keywords": [
+        "bountyforge",
+        "ledger",
+        "bounties",
+        "sqlite",
+        "status"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "bountyforge_workspace_clean",
+      "capability_id": "niblit.bountyforge.workspace.clean",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_bountyforge_workspace_clean",
+      "description": "Remove one isolated BountyForge workspace and record the state. Requires the operator's approval authority and a one-time approval_id.",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "planning"
+      ],
+      "timeout_seconds": 120,
+      "quota_weight": 5,
+      "keywords": [
+        "bountyforge",
+        "workspace",
+        "clean",
+        "cleanup"
+      ],
+      "read_only": false
+    },
+    {
+      "tool_name": "bountyforge_package",
+      "capability_id": "niblit.bountyforge.package",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_bountyforge_package",
+      "description": "Run the BountyForge verification gate and write a submission bundle (patch.diff, PR_DESCRIPTION.md, manifest.json). The manifest always carries approvedForPush=false. Requires a one-time approval_id.",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "planning"
+      ],
+      "timeout_seconds": 900,
+      "quota_weight": 20,
+      "keywords": [
+        "bountyforge",
+        "package",
+        "verify",
+        "submission",
+        "patch",
+        "gate"
+      ],
+      "read_only": false
+    },
+    {
+      "tool_name": "bountyforge_submit",
+      "capability_id": "niblit.bountyforge.submit",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_bountyforge_submit",
+      "description": "Package a BountyForge submission without authorising a push: approvedForPush stays false and --publish is not reachable from this surface. Requires a one-time approval_id.",
+      "risk_class": "high",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "planning"
+      ],
+      "timeout_seconds": 900,
+      "quota_weight": 25,
+      "keywords": [
+        "bountyforge",
+        "submit",
+        "submission",
+        "publish",
+        "approval"
+      ],
+      "read_only": false
+    },
+    {
+      "tool_name": "niblit_runtime_doctor",
+      "capability_id": "niblit.runtime.doctor",
+      "version": "1.0.0",
+      "executor": "runtime_doctor",
+      "description": "Read-only authoritative runtime doctor report: dependency order, managed-service process identity, listener PIDs, health probes and failures. Does not start, stop, repair or mutate services.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "research",
+        "planning",
+        "control"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 1,
+      "keywords": [
+        "runtime",
+        "doctor",
+        "health",
+        "supervisor",
+        "dependencies",
+        "process identity"
+      ]
+    },
+    {
+      "tool_name": "niblit_mt5_account_snapshot",
+      "capability_id": "niblit.mt5.account.snapshot",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mt5_demo_account_status",
+      "description": "Core-owned position-free MT5 account telemetry. Reads only account status; no positions, orders, history, login identifiers, broker server names or terminal paths.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "market",
+        "planning",
+        "chat",
+        "research"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "mt5",
+        "metatrader",
+        "account",
+        "balance",
+        "equity",
+        "free margin",
+        "account snapshot"
+      ]
+    },
+    {
+      "tool_name": "niblit_gguf_inference",
+      "capability_id": "niblit.inference.gguf",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "niblit_gguf_inference",
+      "description": "Bounded inference-only request through Core RuntimeRouterV2 to CloudRuntime. No model tool execution, filesystem mutation, broker access or order dispatch.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "code",
+        "planning",
+        "research"
+      ],
+      "timeout_seconds": 300,
+      "quota_weight": 3,
+      "keywords": [
+        "gguf",
+        "native model",
+        "local inference",
+        "niblit chat",
+        "qwen",
+        "llama"
+      ]
+    }
+  ]
+}

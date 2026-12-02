@@ -1,0 +1,38 @@
+{
+  "server_id": "mcp.niblit.repository",
+  "display_name": "Niblit Repository Server",
+  "description": "Governed read-only repository inspection for Niblit workspaces.",
+  "provider": "niblit",
+  "transport": "stdio",
+  "implementation": "python",
+  "python": "python",
+  "args": ["-m", "modules.mcp_servers.repository_server"],
+  "cwd": "D:/NiblitAIOS/repositories/Niblit",
+  "enabled": true,
+  "trust_level": "first_party",
+  "execution_profile": "restricted",
+  "identity": "niblit.repository.server",
+  "protocol_version": "negotiated",
+  "version": "1.0.0",
+  "allowed_workspaces": ["chat", "command", "code", "architecture", "research", "planning"],
+  "capabilities": ["tools"],
+  "timeouts": {"connect_seconds": 45, "call_seconds": 120},
+  "tools": {
+    "inspect_repository": {
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "permissions": ["repository.read"],
+      "allowed_workspaces": ["chat", "command", "code", "architecture", "research", "planning"],
+      "keywords": ["repository", "git", "branch", "head", "working tree", "modified", "dirty", "inspect"]
+    },
+    "list_repositories": {
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "permissions": ["repository.read"],
+      "allowed_workspaces": ["chat", "command", "code", "architecture", "research", "planning"],
+      "keywords": ["repository", "repositories", "list", "registered"]
+    }
+  }
+}

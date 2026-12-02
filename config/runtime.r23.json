@@ -1,0 +1,262 @@
+{
+    "revision": "r23.5",
+    "description": "Niblit persistent runtime. Cloud runs the official llama.cpp server backend; Core targets the same Cloud origin. Consumed by scripts/niblit-runtime.ps1.",
+    "state_directory": "D:/NiblitAIOS/runtime-state",
+    "logs_directory": "D:/NiblitAIOS/r22-logs",
+    "cloud": {
+        "directory": "D:/NiblitAIOS/repositories/niblit-cloud-server",
+        "python": "D:/NiblitAIOS/runtime/cloud/venv/Scripts/python.exe",
+        "port": 8791,
+        "health_url": "http://127.0.0.1:8791/health",
+        "ready_timeout_seconds": 300,
+        "secrets": {
+            "NIBLIT_TRADING_SERVICE_TOKEN": "trading-service.token"
+        },
+        "required_env_files": [
+            "NIBLIT_LLAMA_SERVER_BIN",
+            "NIBLIT_LLAMA_RUNTIME_MANIFEST"
+        ],
+        "env": {
+            "NIBLIT_DEPLOYMENT_PROFILE": "native-windows-vulkan",
+            "NIBLIT_CLOUD_INFERENCE_BACKEND": "llama_server",
+            "NIBLIT_LLAMA_SERVER_BIN": "D:/NiblitAIOS/toolchains/llama.cpp/build/bin/Release/llama-server.exe",
+            "NIBLIT_LLAMA_RUNTIME_MANIFEST": "D:/NiblitAIOS/repositories/niblit-cloud-server/config/llama-runtime.windows.json",
+            "NIBLIT_GGUF_MODEL_DIR": "D:/models",
+            "NIBLIT_MODEL_MANIFEST_DIR": "D:/NiblitAIOS/runtime/cloud/manifests",
+            "NIBLIT_MODEL_MANIFEST_REQUIRED": "1",
+            "NIBLIT_LLAMA_SERVER_NGL": "-1",
+            "NIBLIT_LLAMA_SERVER_READY_TIMEOUT": "300",
+            "NIBLIT_LLAMA_SERVER_TIMEOUT": "180",
+            "NIBLIT_CLOUD_BIND_HOST": "127.0.0.1",
+            "NIBLIT_PORT": "8791",
+            "NIBLIT_DEFAULT_MODEL_ID": "qwen2.5-coder-3b"
+        },
+        "module": "app.main:app",
+        "host": "127.0.0.1"
+    },
+    "lean": {
+        "description": "Deterministic quantitative analysis service (niblit.lean-analysis/1). Computes features and rule signals; never touches a broker. Source of record is the C: niblit-lean-algos repository, the only copy.",
+        "directory": "D:/NiblitAIOS/repositories/niblit-lean-algos",
+        "entrypoint": "niblit_lean_algos.analysis.api:app",
+        "python": "python",
+        "module": "niblit_lean_algos.analysis.api:app",
+        "host": "127.0.0.1",
+        "port": 8792,
+        "health_url": "http://127.0.0.1:8792/healthz",
+        "ready_timeout_seconds": 60,
+        "env": {
+            "NIBLIT_LEAN_SERVICE_TOKEN": ""
+        }
+    },
+    "lean_trading_runtime": {
+        "description": "Paper trading runtime (niblit-lean-algos main.py). Owns the 8100 API and the paper account; never places live orders. Supervised here so one process owns it and Core attaches instead of spawning a duplicate. NIBLIT_PAPER_STATE_FILE is mandatory: without it the runtime falls back to the repository's legacy paper_state.json, which it refuses by design (B14).",
+        "directory": "D:/NiblitAIOS/repositories/niblit-lean-algos",
+        "entrypoint": "main.py",
+        "python": "python",
+        "host": "127.0.0.1",
+        "port": 8100,
+        "health_url": "http://127.0.0.1:8100/health",
+        "ready_timeout_seconds": 120,
+        "required_files": [
+            "manager.py",
+            "api/trading_api.py"
+        ],
+        "env": {
+            "NIBLIT_TRADING_API_PORT": "8100",
+            "NIBLIT_TRADING_BACKEND": "paper",
+            "NIBLIT_TRADING_MODE": "observe",
+            "NIBLIT_MARKET_DATA_PROVIDER": "mock",
+            "NIBLIT_PAPER_STATE_FILE": "D:/NiblitAIOS/data/paper/account.json",
+            "NIBLIT_TRADING_CONTROL_FILE": "D:/NiblitAIOS/data/paper/control.json",
+            "NIBLIT_EXECUTION_DB": "D:/NiblitAIOS/data/paper/executions.sqlite",
+            "NIBLIT_REPLAY_STATE_FILE": "D:/NiblitAIOS/data/paper/replay.json"
+        }
+    },
+    "mt5_adapter": {
+        "description": "Isolated official MetaTrader5 bridge. Requires the Python 3.10 mt5-adapter venv because Core runs 3.14, which has no MetaTrader5 wheel.",
+        "directory": "D:/NiblitAIOS/repositories/Niblit",
+        "entrypoint": "services/mt5_adapter/app.py",
+        "python": "D:/NiblitAIOS/toolchains/mt5-adapter/Scripts/python.exe",
+        "port": 8793,
+        "health_url": "http://127.0.0.1:8793/health",
+        "env": {
+            "NIBLIT_MT5_ADAPTER_PORT": "8793",
+            "NIBLIT_MT5_ADAPTER_STATE": "D:/NiblitAIOS/r24-evidence/mt5-adapter",
+            "NIBLIT_MT5_MAX_MARKET_VOLUME": "0.05"
+        }
+    },
+    "dependencies": [
+        {
+            "name": "cloud",
+            "owner": "niblit-cloud-server",
+            "kind": "managed",
+            "required": true,
+            "url": "http://127.0.0.1:8791/health",
+            "depends_on": [],
+            "description": "GGUF inference, model registry and the advisory reasoning edge."
+        },
+        {
+            "name": "lean",
+            "owner": "niblit-lean-algos (analysis)",
+            "kind": "managed",
+            "required": true,
+            "url": "http://127.0.0.1:8792/healthz",
+            "depends_on": [],
+            "description": "Deterministic quantitative analysis. First-class: Core attaches its evidence to decisions."
+        },
+        {
+            "name": "core",
+            "owner": "repositories/Niblit",
+            "kind": "managed",
+            "required": true,
+            "url": "http://127.0.0.1:8801/health",
+            "depends_on": [
+                "cloud",
+                "lean",
+                "lean_trading_runtime"
+            ],
+            "description": "Identity, policy, task orchestration, tools, memory admission, trading risk."
+        },
+        {
+            "name": "mobile_gateway",
+            "owner": "niblit",
+            "kind": "managed",
+            "required": true,
+            "url": "http://127.0.0.1:8214/mobile/health",
+            "depends_on": [
+                "core"
+            ],
+            "description": "Private authenticated Android and Client Portal gateway."
+        },
+        {
+            "name": "mcp_gateway",
+            "owner": "repositories/Niblit modules/mcp_gateway_app.py",
+            "kind": "managed",
+            "required": false,
+            "url": "http://127.0.0.1:8794/healthz",
+            "depends_on": [
+                "core"
+            ],
+            "description": "Inbound MCP gateway. External clients authenticate here; every tool call is forwarded to Core's governed /v1/external boundary. Unpublish or stop it to disconnect external clients."
+        },
+        {
+            "name": "mt5_adapter",
+            "owner": "repositories/Niblit services/mt5_adapter",
+            "kind": "external",
+            "required": false,
+            "url": "http://127.0.0.1:8793/health",
+            "depends_on": [],
+            "description": "Official MetaTrader5 bridge (Python 3.10 venv). DEMO only; operator starts it because the terminal must be logged in."
+        },
+        {
+            "name": "lean_trading_runtime",
+            "owner": "niblit-lean-algos (runtime)",
+            "kind": "managed",
+            "required": true,
+            "url": "http://127.0.0.1:8100/health",
+            "depends_on": [],
+            "description": "Paper trading runtime Core's TradingRuntimeManager attaches to. Managed with an explicit NIBLIT_PAPER_STATE_FILE; paper backend, observe mode, live execution disabled (B14)."
+        },
+        {
+            "name": "qdrant",
+            "owner": "docker",
+            "kind": "external",
+            "required": false,
+            "url": "http://127.0.0.1:6333/healthz",
+            "depends_on": [],
+            "description": "Vector projection for retrieval. Never the source of truth."
+        },
+        {
+            "name": "freqtrade",
+            "owner": "docker",
+            "kind": "external",
+            "required": false,
+            "url": "http://127.0.0.1:8080/api/v1/ping",
+            "depends_on": [],
+            "description": "DRY_RUN strategy runtime. Not an execution authority."
+        },
+        {
+            "name": "ui_dev",
+            "owner": "niblit-ui (C: source of record)",
+            "kind": "external",
+            "required": false,
+            "url": "http://127.0.0.1:5173/",
+            "depends_on": [
+                "core"
+            ],
+            "description": "Desktop UI source of record served by Vite. Not a packaged release."
+        }
+    ],
+    "core": {
+        "directory": "D:/NiblitAIOS/repositories/Niblit",
+        "module": "server:app",
+        "python": "python",
+        "secrets": {
+            "NIBLIT_TRADING_SERVICE_TOKEN": "trading-service.token",
+            "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+        },
+        "host": "127.0.0.1",
+        "port": 8801,
+        "health_url": "http://127.0.0.1:8801/health",
+        "ready_timeout_seconds": 120,
+        "env": {
+            "NIBLIT_DATA_DIR": "D:/NiblitAIOS/r21-data",
+            "NIBLIT_TRACE_JSONL": "D:/NiblitAIOS/r21-data/traces/core.jsonl",
+            "NIBLIT_CLOUD_SERVER_URL": "http://127.0.0.1:8791",
+            "NIBLIT_CLOUD_SERVER_PRIMARY_PORT": "8791",
+            "NIBLIT_API_PORT": "8801",
+            "NIBLIT_RUNTIME_SUPERVISOR_MANAGED": "1",
+            "NIBLIT_GGUF_MODEL_DIR": "D:/models",
+            "NIBLIT_DEFAULT_MODEL_ID": "qwen2.5-coder-3b",
+            "NIBLIT_NATIVE_MODEL_ID": "qwen2.5-coder-3b",
+            "NIBLIT_MT5_ADAPTER_URL": "http://127.0.0.1:8793",
+            "NIBLIT_LEAN_ANALYSIS_URL": "http://127.0.0.1:8792",
+            "NIBLIT_LEAN_ALGOS_ROOT": "D:/NiblitAIOS/repositories/niblit-lean-algos",
+            "NIBLIT_FREQTRADE_API_URL": "http://127.0.0.1:8080",
+            "NIBLIT_FREQTRADE_CONFIG": "D:/NiblitAIOS/data/freqtrade/user_data/config.json",
+            "NIBLIT_WORKSPACE_ROOT": "D:/NiblitAIOS/workspace",
+            "NIBLIT_EXTERNAL_ISSUER": "http://127.0.0.1:8794",
+            "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+            "NIBLIT_EXTERNAL_RESOURCE_URL": "http://127.0.0.1:8794"
+        }
+    },
+    "mcp_gateway": {
+        "description": "Inbound MCP gateway (Streamable HTTP) for ChatGPT and Freebuff. A transport over Core's /v1/external boundary: it owns no capability logic and never executes anything itself. Loopback only; starts fail-closed when no external identity signing key is configured.",
+        "directory": "D:/NiblitAIOS/repositories/Niblit",
+        "module": "modules.mcp_gateway_app:app",
+        "python": "python",
+        "host": "127.0.0.1",
+        "port": 8794,
+        "health_url": "http://127.0.0.1:8794/healthz",
+        "ready_timeout_seconds": 60,
+        "secrets": {
+            "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+        },
+        "env": {
+            "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
+            "NIBLIT_EXTERNAL_ISSUER": "http://127.0.0.1:8794",
+            "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+            "NIBLIT_EXTERNAL_RESOURCE_URL": "http://127.0.0.1:8794",
+            "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret"
+        }
+    },
+    "mobile_gateway": {
+        "directory": "D:/NiblitAIOS/repositories/Niblit",
+        "entrypoint": "scripts/mobile-gateway-supervisor.py",
+        "python": "C:/Python314/python.exe",
+        "port": 8214,
+        "host": "127.0.0.1",
+        "health_url": "http://127.0.0.1:8214/mobile/health",
+        "ready_timeout_seconds": 60,
+        "required_env_files": [
+            "NIBLIT_PORTAL_DB_PATH"
+        ],
+        "env": {
+            "NIBLIT_MOBILE_GATEWAY_AUTOSTART": "1",
+            "NIBLIT_API_PORT": "8801",
+            "NIBLIT_PORTAL_DB_PATH": "D:/NiblitAIOS/data/client-portal/session.sqlite3",
+            "NIBLIT_CLOUD_SERVER_URL": "http://127.0.0.1:8791",
+            "NIBLIT_MOBILE_APK_PATH": "D:/NiblitAIOS/releases/mobile/NiblitAIOS-Android-v0.5.1-r49-debug.apk"
+        }
+    }
+}

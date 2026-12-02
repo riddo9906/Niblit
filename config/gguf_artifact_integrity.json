@@ -1,0 +1,12 @@
+{
+  "schema": "niblit.gguf-integrity/1",
+  "artifacts": {
+    "D:/models/Qwen3-8B-Q4_K_M.gguf": {
+      "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
+      "size_bytes": 5027783488,
+      "gguf_version": 3,
+      "tensor_count": 399,
+      "metadata_field_count": 28
+    }
+  }
+}

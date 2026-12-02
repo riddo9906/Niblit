@@ -5,30 +5,43 @@ capabilities; learning writes require their existing operator permission.
 Model text and memories never select a tool.
 """
 import json
+import os
 import re
 import uuid
 from datetime import datetime, timezone
 
 
 def inference_snapshot():
-    """Observe the configured authenticated gateway; never start a model."""
-    from modules.portal_model import settings
-    import httpx
+    """Observe the managed Cloud model registry; never start or load a model."""
     facts = {'controller': 'Niblit Core', 'provider': 'UNKNOWN',
-             'available_models': [], 'endpoint': 'UNKNOWN',
+             'available_models': [], 'default_model': 'UNKNOWN',
+             'selected_model': 'UNKNOWN', 'endpoint': 'managed_cloud_runtime',
+             'registry_owner': 'niblit-cloud-server ModelManager',
              'fallback': False, 'generation_performed': False,
              'observed_at': datetime.now(timezone.utc).isoformat()}
     try:
-        backend, endpoint, headers = settings()
-        facts['endpoint'] = endpoint
-        if backend != 'local_gguf':
-            return {**facts, 'status': 'UNKNOWN', 'issue': 'unsupported_gateway'}
-        with httpx.Client(trust_env=False, timeout=3) as client:
-            response = client.get(endpoint + '/v1/models', headers=headers)
-            response.raise_for_status()
-            models = response.json().get('data', [])
-        facts.update(status='observed', provider='llama.cpp', available_models=[
-            str(m['id'])[:160] for m in models[:16] if isinstance(m.get('id'), str)])
+        from niblit_brain import get_niblit_cloud_brain
+
+        catalog = get_niblit_cloud_brain().model_catalog_sync()
+        records = catalog.get('models', []) if isinstance(catalog, dict) else []
+        available = [str(item['id'])[:160] for item in records
+                     if isinstance(item, dict) and isinstance(item.get('id'), str)]
+        default_model = str(catalog.get('default') or '').strip()
+        configured_model = os.environ.get('NIBLIT_NATIVE_MODEL_ID', '').strip()
+        selected_model = configured_model or default_model
+        aliases = catalog.get('aliases', {}) if isinstance(catalog, dict) else {}
+        if selected_model in aliases:
+            selected_model = str(aliases[selected_model] or '').strip()
+        facts.update(provider='niblit-cloud-managed-gguf',
+                     available_models=available[:64],
+                     default_model=default_model or 'UNKNOWN',
+                     selected_model=selected_model or 'UNKNOWN')
+        if not selected_model:
+            facts.update(status='misconfigured', issue='cloud_default_model_missing')
+        elif selected_model not in available:
+            facts.update(status='misconfigured', issue='selected_model_not_registered')
+        else:
+            facts.update(status='observed', issue=None)
     except Exception as exc:
         facts.update(status='UNKNOWN', issue=type(exc).__name__)
     return facts
@@ -284,10 +297,14 @@ def evidence_reply(intent, facts, receipts):
     if intent in {'identity', 'identity_challenge'}:
         models = ', '.join(facts['available_models']) or 'UNKNOWN'
         prefix = ('You are right to question unsupported claims. ' if intent == 'identity_challenge' else '')
-        return (prefix + 'Niblit Core is the cognitive controller. The configured gateway currently reports '
-                f"provider {facts['provider']}, available model {models}, endpoint {facts['endpoint']}. "
+        selected = facts.get('selected_model', 'UNKNOWN')
+        default = facts.get('default_model', 'UNKNOWN')
+        return (prefix + 'Niblit Core is the cognitive controller. The managed Cloud ModelManager reports '
+                f"provider {facts['provider']}, selected base model {selected}, default model {default}, "
+                f"available models {models}, endpoint {facts['endpoint']}. "
                 'This response was assembled from runtime evidence; no generative model produced its text '
-                'and no fallback was used. A loaded model does not prove which model generated an earlier reply. '
+                'and no fallback was used. This identifies the configured model, not a verified weights digest '
+                'or the model that generated an earlier reply. '
                 f"Evidence: inference observation at {facts['observed_at']}.")
     if intent == 'diagnostic':
         lines = ['Completed the bounded read-only assessment:']
@@ -298,3 +315,192 @@ def evidence_reply(intent, facts, receipts):
                      'Tool dispatch success alone does not verify every subsystem mentioned in its output.')
         return '\n'.join(lines)
     return None
+
+
+def native_model_profile(*, include_weights_digest: bool = False):
+    """Describe Niblit's composite Core profile; digesting is explicitly opt-in."""
+    inference = inference_snapshot()
+    selected = inference.get('selected_model', 'UNKNOWN')
+    available = set(inference.get('available_models') or [])
+    registered = bool(selected and selected != 'UNKNOWN' and selected in available)
+    ready = inference.get('status') == 'observed' and registered
+    profile = {
+        'schema': 'niblit.native-model/1',
+        'id': 'niblit',
+        'object': 'model',
+        'display_name': 'Niblit — Unified Cognitive Assistant',
+        'kind': 'composite_cognitive_runtime',
+        'owner': 'niblit-core',
+        'selectable': True,
+        'execution': {
+            'route': '/chat',
+            'selection_id': 'niblit',
+            'controller': 'Niblit Core cognitive chat',
+            'inference_owner': 'niblit-cloud-server ModelManager',
+        },
+        'base_model': {
+            'id': selected,
+            'default_id': inference.get('default_model', 'UNKNOWN'),
+            'available_ids': sorted(available),
+            'registry_owner': inference.get('registry_owner'),
+            'artifact': None,
+            'context_limit_tokens': None,
+            'runtime_options': None,
+        },
+        'learned_parameters': {
+            'owner': 'base_model_checkpoint',
+            'niblit_specific_checkpoint_registered': False,
+            'niblit_specific_trained_weights': False,
+            'niblit_specific_trained_biases': False,
+            'weights_digest': None,
+            'weights_digest_status': 'not_requested',
+            'runtime_weights_match': None,
+        },
+        'generation_policy': {
+            'scope': 'per_request',
+            'temperature': 'caller_supplied_or_Core_policy',
+            'max_tokens': 'bounded_by_Cloud_context_admission',
+            'effective_values': 'recorded_per_generation_not_inferred_from_model_profile',
+        },
+        'runtime_descriptor': None,
+        'artifact_identity_status': 'not_requested',
+        'components': {
+            'cognition': 'Core admission, intent classification and response validation',
+            'memory': 'Core persistent chat memory and existing memory retrieval',
+            'tools': 'Core governed tool runtime; action authority remains separate',
+            'inference': 'Cloud-managed GGUF ModelManager',
+        },
+        'status': {
+            'registry_status': inference.get('status', 'UNKNOWN'),
+            'base_model_registered': registered,
+            'generative_ready': ready,
+            'weights_digest_verified': False,
+            'reason': inference.get('issue'),
+        },
+    }
+    if not registered:
+        if include_weights_digest:
+            profile['learned_parameters']['weights_digest_status'] = 'base_model_not_registered'
+        profile['artifact_identity_status'] = 'base_model_not_registered'
+        return profile
+    try:
+        from niblit_brain import get_niblit_cloud_brain
+
+        identity = get_niblit_cloud_brain().model_identity_sync(
+            selected, include_weights_digest=include_weights_digest)
+        if not isinstance(identity, dict) or identity.get('registered') is not True:
+            raise RuntimeError('cloud_model_identity_contract_invalid')
+        artifact = identity.get('artifact')
+        if isinstance(artifact, dict):
+            profile['base_model']['artifact'] = artifact
+        profile['base_model']['context_limit_tokens'] = identity.get('context_limit')
+        profile['base_model']['runtime_options'] = identity.get('runtime_options')
+        profile['base_model']['gguf_metadata'] = identity.get('gguf_metadata')
+        profile['base_model']['gguf_metadata_status'] = identity.get('gguf_metadata_status')
+        profile['runtime_descriptor'] = identity.get('runtime_descriptor')
+        profile['artifact_identity_status'] = 'observed'
+        if include_weights_digest:
+            if isinstance(artifact, dict):
+                profile['learned_parameters']['weights_digest'] = artifact.get('sha256')
+                profile['learned_parameters']['weights_digest_status'] = artifact.get('digest_status', 'unknown')
+                profile['learned_parameters']['runtime_weights_match'] = identity.get('runtime_weights_match')
+                profile['status']['weights_digest_verified'] = bool(artifact.get('sha256'))
+            else:
+                profile['learned_parameters']['weights_digest_status'] = 'verification_unavailable'
+    except Exception as exc:
+        profile['artifact_identity_status'] = 'unavailable'
+        if include_weights_digest:
+            profile['learned_parameters']['weights_digest_status'] = 'verification_unavailable'
+            profile['learned_parameters']['weights_digest_issue'] = type(exc).__name__
+    return profile
+
+
+def safe_model_execution_provenance(value):
+    """Allowlist Cloud execution facts for Core Chat responses; never forward paths or secrets."""
+    import re
+
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for key in ("request_id", "requested_model", "resolved_model", "executed_model"):
+        item = value.get(key)
+        if isinstance(item, str) and 0 < len(item) <= 160:
+            result[key] = item
+    if isinstance(value.get("fallback"), bool):
+        result["fallback"] = value["fallback"]
+    if value.get("provenance_status") in {"observed", "partial"}:
+        result["provenance_status"] = value["provenance_status"]
+
+    descriptor = value.get("runtime_descriptor")
+    if isinstance(descriptor, dict):
+        safe_descriptor = {}
+        for key in ("registered", "loaded"):
+            if isinstance(descriptor.get(key), bool):
+                safe_descriptor[key] = descriptor[key]
+        for key in ("context_limit", "configured_threads"):
+            item = descriptor.get(key)
+            if isinstance(item, int) and not isinstance(item, bool) and item >= 0:
+                safe_descriptor[key] = item
+        options = descriptor.get("configured_options")
+        if isinstance(options, dict):
+            safe_options = {}
+            allowed = {
+                "gpu_backend", "n_gpu_layers", "n_threads", "n_batch",
+                "n_ubatch", "use_mmap", "rope_freq_base", "rope_freq_scale",
+            }
+            for key in allowed:
+                item = options.get(key)
+                if isinstance(item, (str, int, float, bool)) and not isinstance(item, str) or (
+                    isinstance(item, str) and len(item) <= 40
+                ):
+                    if key in options:
+                        safe_options[key] = item
+            safe_descriptor["configured_options"] = safe_options
+        engine = descriptor.get("engine")
+        if isinstance(engine, dict):
+            safe_engine = {}
+            for key in ("backend", "runtime_version", "model_file", "binary_file"):
+                item = engine.get(key)
+                if isinstance(item, str) and 0 < len(item) <= 128 and "/" not in item and "\\" not in item:
+                    safe_engine[key] = item
+            for key in ("running",):
+                if isinstance(engine.get(key), bool):
+                    safe_engine[key] = engine[key]
+            for key in ("context_size", "threads", "requested_gpu_layers"):
+                item = engine.get(key)
+                if isinstance(item, int) and not isinstance(item, bool):
+                    safe_engine[key] = item
+            safe_descriptor["engine"] = safe_engine
+        result["runtime_descriptor"] = safe_descriptor
+
+    artifact = value.get("artifact")
+    if isinstance(artifact, dict):
+        safe_artifact = {}
+        file_name = artifact.get("file_name")
+        if isinstance(file_name, str) and 0 < len(file_name) <= 255 and "/" not in file_name and "\\" not in file_name:
+            safe_artifact["file_name"] = file_name
+        for key in ("file_size_bytes", "file_mtime_ns"):
+            item = artifact.get(key)
+            if isinstance(item, int) and not isinstance(item, bool) and item >= 0:
+                safe_artifact[key] = item
+        if artifact.get("digest_status") in {"not_requested", "verified", "verified_runtime_identity"}:
+            safe_artifact["digest_status"] = artifact["digest_status"]
+        digest = artifact.get("sha256")
+        if isinstance(digest, str) and re.fullmatch(r"[a-fA-F0-9]{64}", digest):
+            safe_artifact["sha256"] = digest.lower()
+        result["artifact"] = safe_artifact
+
+    generation = value.get("generation")
+    if isinstance(generation, dict):
+        safe_generation = {}
+        for key in ("temperature",):
+            item = generation.get(key)
+            if isinstance(item, (int, float)) and not isinstance(item, bool):
+                safe_generation[key] = float(item)
+        for key in ("requested_max_tokens", "effective_max_tokens",
+                    "prompt_tokens_estimate", "context_window_tokens"):
+            item = generation.get(key)
+            if isinstance(item, int) and not isinstance(item, bool) and item >= 0:
+                safe_generation[key] = item
+        result["generation"] = safe_generation
+    return result

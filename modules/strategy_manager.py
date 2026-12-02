@@ -7,6 +7,14 @@ changing the exit thesis. Selection is a deterministic policy, not learned edge.
 from modules.demo_strategy import STRATEGIES, evaluate
 
 
+def _with_reasoning_proposal(decision, proposal):
+    """Advisor-only bridge: a proposal may downgrade to ABSTAIN, never upgrade."""
+    if proposal is None:
+        return decision
+    from modules.market_reasoning_proposal import apply as apply_reasoning_proposal
+    return apply_reasoning_proposal(decision, proposal)
+
+
 def assess(candles, requested='auto', held_strategy=None):
     if requested != 'auto' and requested not in STRATEGIES:
         raise ValueError('Unknown strategy selection')
@@ -65,7 +73,7 @@ def assess(candles, requested='auto', held_strategy=None):
             'selection_limit':'Rule eligibility is not proof that a strategy will be profitable.'}
 
 
-def assess_observation(observation, *, now=None):
+def assess_observation(observation, *, now=None, reasoning_proposal=None):
     """Validate a point-in-time M5 observation and reuse the existing registry.
 
     Input is evidence, never an execution grant. Replay uses an explicit replay
@@ -165,7 +173,7 @@ def assess_observation(observation, *, now=None):
     # executable decision, grant calculation, or recorded entry strategy.
     from modules.market_thesis import build_market_thesis
     result['market_thesis'] = build_market_thesis(result, result)
-    return result
+    return _with_reasoning_proposal(result, reasoning_proposal)
 
 
 # Each rule retains its existing M5 trigger. Context is advisory until a
@@ -180,8 +188,12 @@ CONTEXT_TIMEFRAMES = {
 }
 
 
-def assess_with_context(candles, context=None):
-    """Attach point-in-time context to the six votes without adding votes."""
+def assess_with_context(candles, context=None, reasoning_proposal=None):
+    """Attach point-in-time context to the six votes without adding votes.
+
+    ``reasoning_proposal`` is advisory only: it can withdraw an eligible
+    selection but never create or enlarge one.
+    """
     decision = assess(candles, 'auto')
     if not context:
         # Freqtrade and other adapters may supply verified M5 bars without
@@ -190,7 +202,7 @@ def assess_with_context(candles, context=None):
         decision['market_thesis'] = build_market_thesis(decision, {'observation': {
             'timeframe': 'M5', 'bar': candles[-1].get('timestamp') if candles else None,
             'source': 'registered-strategy-comparison'}})
-        return decision
+        return _with_reasoning_proposal(decision, reasoning_proposal)
     for candidate in decision['candidates']:
         frames = CONTEXT_TIMEFRAMES[candidate['strategy']]
         candidate['context'] = {
@@ -209,7 +221,7 @@ def assess_with_context(candles, context=None):
     decision['market_thesis'] = build_market_thesis(decision, {'observation': {
         'timeframe': 'M5', 'bar': candles[-1].get('timestamp') if candles else None,
         'source': 'registered-strategy-comparison'}})
-    return decision
+    return _with_reasoning_proposal(decision, reasoning_proposal)
 
 
 def replay_context(native_bars, decision_times):

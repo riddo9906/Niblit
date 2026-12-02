@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://niblit.local/contracts/market-reasoning-proposal/1",
+  "title": "Niblit Market Reasoning Proposal v1",
+  "description": "Evidence about a market, produced by a language model. It is never an execution grant: a consumer may downgrade a deterministic decision to ABSTAIN and may not create, resize, or upgrade one. The window invariant expires_at > created_at and the evidence-citation rule cannot be expressed in JSON Schema and are enforced by the consuming code.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "proposal_id",
+    "model_id",
+    "proposed_side",
+    "confidence",
+    "rationale",
+    "created_at",
+    "expires_at",
+    "producer",
+    "input_evidence_ids",
+    "abstained"
+  ],
+  "properties": {
+    "contract": {
+      "const": "niblit.market-reasoning-proposal/1"
+    },
+    "proposal_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "model_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "proposed_side": {
+      "enum": ["buy", "sell", "abstain"]
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "rationale": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "created_at": {
+      "type": "number",
+      "description": "UTC epoch seconds at which the proposal was produced."
+    },
+    "expires_at": {
+      "type": "number",
+      "description": "UTC epoch seconds after which the proposal must not be consumed."
+    },
+    "producer": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "input_evidence_ids": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      }
+    },
+    "abstained": {
+      "type": "boolean",
+      "description": "True when the producer declines to propose a direction. Consumers must treat this as a refusal, never as consent."
+    },
+    "abstain_reason": {
+      "type": "string",
+      "pattern": "^advisor_[a-z_]{1,64}$",
+      "description": "Machine-readable cause of an abstention. Only this namespace is accepted so a producer cannot inject free-form text into the decision record."
+    },
+    "status": {
+      "enum": ["ok", "unavailable", "invalid_response", "inference_error"],
+      "description": "Whether the model produced a verdict at all. Only 'ok' may carry a direction."
+    },
+    "validation_id": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "Originating GGUF validation identity that led to the decision, echoed verbatim from the request. Empty when the advisory stage has no validation record; the producer never mints one."
+    },
+    "decision_id": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "Consumer-side decision or cycle that requested the proposal."
+    },
+    "correlation_id": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "Request correlation identifier propagated across Core and Cloud."
+    },
+    "prompt_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "response_sha256": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{64})?$"
+    },
+    "weights_sha256": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{64})?$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"abstained": {"const": true}},
+        "required": ["abstained"]
+      },
+      "then": {
+        "properties": {"proposed_side": {"const": "abstain"}}
+      },
+      "else": {
+        "properties": {"proposed_side": {"enum": ["buy", "sell"]}}
+      }
+    }
+  ]
+}

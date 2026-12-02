@@ -1,7 +1,7 @@
 {
   "include": ["."],
   "exclude": [".git", "build", "dist", "__pycache__", "tests", ".pytest_cache", "**/test_*.py", "**/tests/**"],
-  "venvPath": "c:/Users/Riyaad/Documents/GitHub",
+  "venvPath": "D:/NiblitAIOS/repositories",
   "venv": "niblit-env",
   "pythonVersion": "3.10",
   "extraPaths": [

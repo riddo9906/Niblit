@@ -1,0 +1,116 @@
+{
+  "server_id": "mcp.niblit.security_audit",
+  "display_name": "Niblit Security Audit",
+  "description": "Read-only SAML SSO static audit and repository-health inspection.",
+  "provider": "niblit",
+  "transport": "stdio",
+  "implementation": "python",
+  "python": "python",
+  "args": [
+    "-m",
+    "modules.mcp_servers.security_audit_server"
+  ],
+  "cwd": "D:/NiblitAIOS/repositories/Niblit",
+  "enabled": true,
+  "trust_level": "first_party",
+  "execution_profile": "restricted",
+  "identity": "niblit.security_audit.server",
+  "protocol_version": "negotiated",
+  "version": "1.0.0",
+  "allowed_workspaces": [
+    "chat",
+    "command",
+    "code",
+    "architecture",
+    "research",
+    "planning"
+  ],
+  "capabilities": [
+    "tools"
+  ],
+  "timeouts": {
+    "connect_seconds": 45,
+    "call_seconds": 120
+  },
+  "tools": {
+    "saml_static_scan": {
+      "description": "Read-only heuristic static audit of SAML 2.0 source/config. Uses a registered repository id, never an arbitrary path.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "permissions": [
+        "repository.read"
+      ],
+      "allowed_workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "research",
+        "planning"
+      ],
+      "keywords": [
+        "saml",
+        "sso",
+        "security",
+        "assertion",
+        "signature",
+        "xml",
+        "login",
+        "audit"
+      ],
+      "read_only": true
+    },
+    "repo_health_scan": {
+      "description": "Read-only repository health inventory for dependency lockfiles, tests, CI and configuration drift.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "permissions": [
+        "repository.read"
+      ],
+      "allowed_workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "research",
+        "planning"
+      ],
+      "keywords": [
+        "repository",
+        "health",
+        "dependencies",
+        "lockfile",
+        "ci",
+        "configuration",
+        "audit"
+      ],
+      "read_only": true
+    },
+    "list_audit_targets": {
+      "description": "List operator-registered read-only security-audit repository ids.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "permissions": [
+        "repository.read"
+      ],
+      "allowed_workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "research",
+        "planning"
+      ],
+      "keywords": [
+        "repository",
+        "targets",
+        "security",
+        "audit"
+      ],
+      "read_only": true
+    }
+  }
+}

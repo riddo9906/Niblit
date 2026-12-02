@@ -2,7 +2,10 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference='Stop'
-$project='C:\Users\Riyaad\Documents\GitHub\Niblit\android\NiblitMobile'
+$repoRoot = if ($env:NIBLIT_REPO_ROOT) { $env:NIBLIT_REPO_ROOT } else { Split-Path -Parent $PSScriptRoot }
+# Repo-relative by default. The r15 APK build tree of record is a separate lineage at
+# D:\NiblitAIOS\builds\build-20261122-r15-dev1\android - set NIBLIT_ANDROID_PROJECT to build that instead.
+$project = if ($env:NIBLIT_ANDROID_PROJECT) { $env:NIBLIT_ANDROID_PROJECT } else { Join-Path $repoRoot 'android\NiblitMobile' }
 $tools='D:\NiblitAIOS\toolchains\android'
 $jdk=Join-Path $tools 'jdk17'
 $sdk=Join-Path $tools 'sdk'

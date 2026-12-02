@@ -103,9 +103,11 @@ class RAGPipeline:
         vector_store: Optional[Any] = None,
         knowledge_comprehension: Optional[Any] = None,
         max_context_chars: int = 2000,
+        retrieval: Optional[Any] = None,
     ) -> None:
         self._vs = vector_store
         self._kc = knowledge_comprehension
+        self._retrieval = retrieval
         self.max_context_chars = max_context_chars
 
     # ------------------------------------------------------------------
@@ -132,6 +134,13 @@ class RAGPipeline:
               - ``sources`` (list) — raw hit dicts ``{"text", "score", "source"}``
               - ``retrieval_stats`` (dict) — per-source hit counts
         """
+        if self._retrieval is not None:
+            # Federated path: one call over ``modules.retrieval_service``, which
+            # already consults the passage index, graph facts and (when enabled)
+            # the dense store and memory graph.  The per-source blocks below are
+            # skipped so no store is queried twice for the same turn.
+            return self._query_federated(question, top_k)
+
         sources: List[Dict[str, Any]] = []
         stats: Dict[str, int] = {"vector_store": 0, "memory_graph": 0}
 
@@ -189,6 +198,16 @@ class RAGPipeline:
 
         Returns True on success, False when VectorStore is unavailable.
         """
+        if self._retrieval is not None:
+            # With a retrieval service wired, ingestion goes to the shared
+            # passage index instead of a private vector backend, so added
+            # documents are immediately searchable from chat and agents.
+            try:
+                report = self._retrieval.ingest(text, url=doc_id, targets=("passages",))
+                return bool(report.get("targets", {}).get("passages", {}).get("ok"))
+            except Exception as exc:
+                log.debug("[RAGPipeline] retrieval ingest failed: %s", exc)
+                return False
         vs = self._get_vector_store()
         if vs is None:
             return False
@@ -197,6 +216,39 @@ class RAGPipeline:
         except Exception as exc:
             log.debug("[RAGPipeline] add_document failed: %s", exc)
             return False
+
+    def _query_federated(self, question: str, top_k: int) -> Dict[str, Any]:
+        """Query every configured retrieval source once and fuse the results.
+
+        Same return shape as :meth:`query`, plus ``priority_prompt`` — the
+        tiered conflict-resolution prompt that ``graph_rag`` emits when an
+        authoritative fact matched.
+        """
+        sources: List[Dict[str, Any]] = []
+        stats: Dict[str, int] = {"retrieval": 0}
+        priority_prompt = ""
+        try:
+            fused = self._retrieval.search(question, top_k=top_k)
+            for hit in fused.get("hits", []):
+                sources.append({
+                    "text": hit.get("text", ""),
+                    "score": float(hit.get("score", 0.0)),
+                    "source": hit.get("source") or "retrieval",
+                })
+            stats["retrieval"] = len(sources)
+            stats.update({name: int(count) for name, count in fused.get("provenance", {}).items()})
+            priority_prompt = str(fused.get("priority_prompt", "") or "")
+        except Exception as exc:
+            log.debug("[RAGPipeline] Retrieval service failed: %s", exc)
+
+        ranked = sorted(sources, key=lambda h: h["score"], reverse=True)
+        unique = _deduplicate(ranked)
+        return {
+            "context": self._assemble_context(unique),
+            "sources": unique,
+            "retrieval_stats": stats,
+            "priority_prompt": priority_prompt,
+        }
 
     # ------------------------------------------------------------------
     # Context assembly
@@ -262,6 +314,7 @@ def get_rag_pipeline(
     vector_store: Optional[Any] = None,
     knowledge_comprehension: Optional[Any] = None,
     max_context_chars: int = 2000,
+    retrieval: Optional[Any] = None,
 ) -> RAGPipeline:
     """
     Return the module-level RAGPipeline singleton.
@@ -273,10 +326,21 @@ def get_rag_pipeline(
     if _rag_pipeline_instance is None:
         with _rag_pipeline_lock:
             if _rag_pipeline_instance is None:
+                if retrieval is None:
+                    # Default to the fused service so every existing caller of
+                    # get_rag_pipeline() also gets the passage index, not only
+                    # the vector store and SECA graph.
+                    try:
+                        from modules.retrieval_service import get_retrieval_service
+
+                        retrieval = get_retrieval_service()
+                    except Exception as exc:
+                        log.debug("[RAGPipeline] Retrieval service unavailable: %s", exc)
                 _rag_pipeline_instance = RAGPipeline(
                     vector_store=vector_store,
                     knowledge_comprehension=knowledge_comprehension,
                     max_context_chars=max_context_chars,
+                    retrieval=retrieval,
                 )
                 log.debug("[RAGPipeline] Singleton created")
     return _rag_pipeline_instance

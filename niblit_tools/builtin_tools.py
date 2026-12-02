@@ -12,6 +12,8 @@ Tools provided
 ``get_datetime``    — Return the current UTC date and/or time.
 ``word_count``      — Count words, characters, and lines in text.
 ``kb_query``        — Search Niblit's knowledge base for stored facts.
+``knowledge_search`` — Rank passages and facts from the retrieval service.
+``knowledge_ingest`` — Index text into the shared retrieval store.
 ``list_commands``   — List all Niblit shell commands.
 ``summarise_text``  — Truncate long text to a concise excerpt.
 """
@@ -173,6 +175,74 @@ def kb_query(query: str, max_results: int = 5) -> str:
         return f"[kb_query] KB unavailable: {exc}"
 
 
+def knowledge_search(query: str, max_results: int = 5) -> str:
+    """Search Niblit's retrieval index for passages and verified facts.
+
+    Runs the fused retrieval service (BM25 + proximity + PageRank passages,
+    plus authoritative Tier-1/Tier-2 graph facts) and returns ranked excerpts
+    labelled with the source that produced them.
+
+    Args:
+        query:       What to look for, in natural language.
+        max_results: Maximum number of hits to return (default 5).
+
+    Returns:
+        Newline-separated ranked excerpts, or a status message.
+    """
+    try:
+        from modules.retrieval_service import get_retrieval_service
+
+        limit = max(1, int(max_results))
+        result = get_retrieval_service().search(query, top_k=limit)
+    except Exception as exc:
+        return f"[knowledge_search] retrieval unavailable: {exc}"
+
+    hits = result.get("hits", [])
+    if not hits:
+        degraded = result.get("degraded") or {}
+        detail = f" (unavailable: {', '.join(degraded) })" if degraded else ""
+        return f"No indexed knowledge matched {query!r}{detail}"
+
+    lines = []
+    for index, hit in enumerate(hits[:limit], 1):
+        label = hit.get("source") or "retrieval"
+        text = " ".join(str(hit.get("text", "")).split())[:240]
+        where = hit.get("url") or (hit.get("meta", {}) or {}).get("heading", "")
+        lines.append(f"{index}. [{label}] {text}" + (f" — {where}" if where else ""))
+    return "\n".join(lines)
+
+
+def knowledge_ingest(text: str, url: str, title: str = "") -> str:
+    """Index supplied text into Niblit's shared retrieval store.
+
+    Writes through the fused retrieval service, so the document becomes
+    searchable from chat, agents and the CLI in the same place.
+
+    Args:
+        text:  Document text to index.
+        url:   Identifier for the document (URL, path or URN).
+        title: Optional display title.
+
+    Returns:
+        A per-target summary of what was indexed or skipped.
+    """
+    try:
+        from modules.retrieval_service import get_retrieval_service
+
+        report = get_retrieval_service().ingest(text, url=url, title=title or None)
+    except Exception as exc:
+        return f"[knowledge_ingest] ingestion failed: {exc}"
+
+    targets = report.get("targets", {})
+    if not targets:
+        return f"[knowledge_ingest] nothing to index for {url}"
+    summary = "\n".join(
+        f"  {name}: " + ("indexed" if entry.get("ok") else f"skipped ({entry.get('reason', 'failed')})")
+        for name, entry in targets.items()
+    )
+    return f"Ingested {url}\n{summary}"
+
+
 def list_commands() -> str:
     """List all available Niblit interactive shell commands.
 
@@ -219,6 +289,8 @@ def register_all(registry: "ToolRegistry") -> None:  # type: ignore[name-defined
         (get_datetime,  "get_datetime",  "Return the current UTC date and/or time."),
         (word_count,    "word_count",    "Count words, characters, and lines in text."),
         (kb_query,      "kb_query",      "Search Niblit's knowledge base for stored facts."),
+        (knowledge_search, "knowledge_search", "Rank passages and verified facts from the retrieval index."),
+        (knowledge_ingest, "knowledge_ingest", "Index supplied text into the shared retrieval store."),
         (list_commands, "list_commands", "List all available Niblit shell commands."),
         (summarise_text, "summarise_text", "Truncate long text to a concise excerpt."),
     ]

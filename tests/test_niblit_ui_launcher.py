@@ -20,6 +20,9 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
+import modules.niblit_ui_launcher as launcher_module
+_ORIGINAL_API_OWNERSHIP_PROBE = launcher_module._api_owned_by_current_process
+
 from modules.niblit_ui_launcher import (
     UiLaunchResult,
     _coerce_ui_launch_result,
@@ -44,6 +47,8 @@ def owned_api_for_mocked_http_tests(monkeypatch, tmp_path):
     # Apply to every test group, not only TestLaunchPrimaryUi. Contract tests
     # must never discover the user's real sibling UI or Cloud installation.
     monkeypatch.setenv('NIBLIT_UI_PATH', str(tmp_path / 'absent-ui'))
+    monkeypatch.delenv('NIBLIT_RUNTIME_SUPERVISOR_MANAGED', raising=False)
+    monkeypatch.setattr('modules.niblit_ui_launcher._tcp_endpoint_accepting_connections', lambda url, **kwargs: False)
     monkeypatch.setattr('modules.niblit_ui_launcher._find_cloud_server_root', lambda: None)
 
 @pytest.mark.parametrize("present", [True, False])
@@ -107,6 +112,7 @@ def test_frozen_launcher_requires_and_starts_bundled_ui(tmp_path, present):
     with patch.object(sys, "frozen", True, create=True), \
          patch.object(sys, "executable", str(exe)), \
          patch("modules.niblit_ui_launcher._wait_for_http_ready", return_value=True), \
+         patch("modules.niblit_ui_launcher._wait_for_cloud_ready", return_value={"ready": True, "default_model": "test-model"}), \
          patch("modules.niblit_ui_launcher._wait_for_process_stabilisation", return_value=True), \
          patch("modules.niblit_ui_launcher.subprocess.Popen", return_value=process) as spawn, \
          patch("modules.niblit_ui_launcher._launch_tauri_dev_process") as dev:
@@ -434,67 +440,66 @@ class TestLeanAlgoManagerProperties:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _mock_http_response(status: int = 200) -> MagicMock:
-    """Build a mock context-manager returned by urllib.request.urlopen."""
+    """Build an HTTPX response stub for local health probes."""
     resp = MagicMock()
-    resp.__enter__.return_value = resp
-    resp.__exit__.return_value = False
-    resp.status = status
+    resp.status_code = status
     return resp
 
 
 class TestWaitForHttpReady:
     """Section 14 — _wait_for_http_ready success / timeout / transient."""
 
-    @patch("modules.niblit_ui_launcher.urllib.request.urlopen")
-    def test_success(self, mock_urlopen):
-        mock_urlopen.return_value = _mock_http_response(200)
+    @patch("httpx.Client")
+    def test_success(self, mock_client):
+        client = mock_client.return_value.__enter__.return_value
+        client.get.return_value = _mock_http_response(200)
         assert _wait_for_http_ready(
-            "http://127.0.0.1:5000/health", timeout_seconds=5
+            "http://127.0.0.1:5000/health", timeout_seconds=0.1
         ) is True
+        assert mock_client.call_args.kwargs["trust_env"] is False
+        assert mock_client.call_args.kwargs["follow_redirects"] is False
 
-    @patch("modules.niblit_ui_launcher.urllib.request.urlopen")
-    def test_timeout(self, mock_urlopen):
-        mock_urlopen.side_effect = ConnectionRefusedError("refused")
+    @patch("httpx.Client")
+    def test_timeout(self, mock_client):
+        client = mock_client.return_value.__enter__.return_value
+        client.get.side_effect = ConnectionRefusedError("refused")
         assert _wait_for_http_ready(
             "http://127.0.0.1:5000/health",
-            timeout_seconds=1,
+            timeout_seconds=0.05,
             interval_seconds=0.01,
         ) is False
 
-    @patch("modules.niblit_ui_launcher.urllib.request.urlopen")
-    def test_transient_then_success(self, mock_urlopen):
-        mock_urlopen.side_effect = [
+    @patch("httpx.Client")
+    def test_transient_then_success(self, mock_client):
+        client = mock_client.return_value.__enter__.return_value
+        client.get.side_effect = [
             ConnectionRefusedError("refused"),
             ConnectionRefusedError("refused"),
             _mock_http_response(200),
         ]
         assert _wait_for_http_ready(
             "http://127.0.0.1:5000/health",
-            timeout_seconds=5,
+            timeout_seconds=0.5,
             interval_seconds=0.01,
         ) is True
 
-    @patch("modules.niblit_ui_launcher.urllib.request.urlopen")
-    def test_malformed_json_does_not_crash(self, mock_urlopen):
-        """A non-200 response must not raise; it should be treated as not ready."""
-        mock_urlopen.return_value = _mock_http_response(503)
+    @patch("httpx.Client")
+    def test_non_200_does_not_crash(self, mock_client):
+        client = mock_client.return_value.__enter__.return_value
+        client.get.return_value = _mock_http_response(503)
         assert _wait_for_http_ready(
             "http://127.0.0.1:5000/health",
-            timeout_seconds=1,
+            timeout_seconds=0.05,
             interval_seconds=0.01,
         ) is False
 
-    @patch("modules.niblit_ui_launcher.urllib.request.urlopen")
-    def test_http_200_returns_true(self, mock_urlopen):
-        mock_urlopen.return_value = _mock_http_response(200)
+    @patch("httpx.Client")
+    def test_http_200_returns_true(self, mock_client):
+        client = mock_client.return_value.__enter__.return_value
+        client.get.return_value = _mock_http_response(200)
         assert _wait_for_http_ready(
-            "http://127.0.0.1:5000/health", timeout_seconds=5
+            "http://127.0.0.1:5000/health", timeout_seconds=0.1
         ) is True
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# 6. Port / URL resolution
-# ─────────────────────────────────────────────────────────────────────────────
 
 class TestPortResolution:
     """Section 14 — port resolution defaults to 5000 (not 8080)."""
@@ -540,6 +545,14 @@ class TestLaunchPrimaryUi:
     def isolate_ui_repository(self, monkeypatch, tmp_path):
         # HTTP contract tests must not discover and launch the user's sibling UI.
         monkeypatch.setenv('NIBLIT_UI_PATH', str(tmp_path / 'absent-ui'))
+        monkeypatch.setattr(
+            'modules.niblit_ui_launcher._wait_for_cloud_ready',
+            lambda url, **kwargs: {
+                'ready': True, 'health_ok': True, 'models_ok': True,
+                'default_model': 'test-model', 'expected_model': None,
+                'available_models': ['test-model'], 'error': None,
+            },
+        )
 
     def test_api_already_ready_no_start(self):
         """API already serving → success, _start_api_server_thread NOT called."""
@@ -687,15 +700,16 @@ class TestLaunchPrimaryUi:
             result.terminate()  # second call must not raise
 
     def test_cloud_url_uses_port_8000(self):
-        """Cloud check must NOT use 5000 or 8080."""
-        with patch("modules.niblit_ui_launcher._wait_for_http_ready", return_value=True) as mock_wait, \
+        """Cloud readiness must use the configured Cloud origin, not Core's port."""
+        with patch("modules.niblit_ui_launcher._wait_for_http_ready", return_value=True), \
+             patch("modules.niblit_ui_launcher._wait_for_cloud_ready", return_value={"ready": True}) as mock_cloud, \
              patch("modules.niblit_ui_launcher._start_api_server_thread"):
             launch_primary_ui(core=None)
-            # The last call should be the cloud healthz check
-            cloud_call = mock_wait.call_args_list[-1]
-            cloud_url = cloud_call[0][0]
-            assert "8000" in cloud_url
+            mock_cloud.assert_called_once()
+            cloud_url = mock_cloud.call_args.args[0]
+            assert cloud_url == "http://127.0.0.1:8000"
             assert "5000" not in cloud_url
+            assert "8080" not in cloud_url
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -810,3 +824,158 @@ class TestRuntimeState:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class _FakeCloudReadinessResponse:
+    def __init__(self, status_code, payload):
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+
+class _FakeCloudReadinessClient:
+    def __init__(self, response):
+        self.response = response
+        self.urls = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def get(self, url, **kwargs):
+        self.urls.append((url, kwargs))
+        return self.response
+
+
+@pytest.mark.parametrize(
+    ("status_code", "payload", "expected_model", "ready", "error_fragment"),
+    [
+        (200, {"status": "ready", "inference_ready": True,
+               "default_model": "qwen2.5-coder-3b",
+               "models": ["qwen2.5-coder-3b"]},
+         "qwen2.5-coder-3b", True, None),
+        (503, {"status": "degraded", "inference_ready": False,
+               "default_model": None, "models": [],
+               "reason": "default_model_unavailable"},
+         "qwen2.5-coder-3b", False, "registry is empty"),
+        (200, {"status": "ready", "inference_ready": True,
+               "default_model": "other-model", "models": ["qwen2.5-coder-3b"]},
+         "qwen2.5-coder-3b", False, "default model"),
+        (200, {"status": "ready", "inference_ready": True,
+               "default_model": "qwen2.5-coder-3b",
+               "models": ["qwen2.5-coder-3b"]},
+         "qwen2.5-coder-14b", False, "Configured model"),
+    ],
+)
+def test_wait_for_cloud_ready_requires_registered_default_and_selected_model(
+    monkeypatch, status_code, payload, expected_model, ready, error_fragment
+):
+    import httpx
+    from modules.niblit_ui_launcher import _wait_for_cloud_ready
+
+    monkeypatch.setenv("NIBLIT_DEFAULT_MODEL_ID", expected_model)
+    response = _FakeCloudReadinessResponse(status_code, payload)
+    client = _FakeCloudReadinessClient(response)
+    captured = {}
+
+    def fake_client(**kwargs):
+        captured.update(kwargs)
+        return client
+
+    monkeypatch.setattr(httpx, "Client", fake_client)
+    result = _wait_for_cloud_ready(
+        "http://127.0.0.1:8791", timeout_seconds=0.01, interval_seconds=0.001
+    )
+
+    assert result["ready"] is ready
+    assert captured["trust_env"] is False
+    assert captured["follow_redirects"] is False
+    assert client.urls[0][0] == "http://127.0.0.1:8791/health"
+    if error_fragment:
+        assert error_fragment.lower() in result["error"].lower()
+
+
+def test_supervisor_managed_ui_never_starts_secondary_core_or_cloud(monkeypatch):
+    monkeypatch.setenv("NIBLIT_RUNTIME_SUPERVISOR_MANAGED", "1")
+    cloud_unready = {"ready": False, "health_ok": False, "models_ok": False,
+                     "error": "Cloud model registry is empty"}
+    with patch("modules.niblit_ui_launcher._wait_for_http_ready", return_value=False), \
+         patch("modules.niblit_ui_launcher._tcp_endpoint_accepting_connections", return_value=False), \
+         patch("modules.niblit_ui_launcher._wait_for_cloud_ready", return_value=cloud_unready), \
+         patch("modules.niblit_ui_launcher._start_api_server_thread") as start_core, \
+         patch("modules.niblit_ui_launcher._maybe_start_cloud_server") as start_cloud:
+        result = launch_primary_ui(core=Mock())
+
+    assert result.success is False
+    assert result.readiness["api"] == "unavailable"
+    assert result.readiness["cloud"] == "unavailable"
+    start_core.assert_not_called()
+    start_cloud.assert_not_called()
+
+
+def test_cloud_autostart_refuses_occupied_unready_port(monkeypatch):
+    from modules.niblit_ui_launcher import _maybe_start_cloud_server
+
+    monkeypatch.delenv("NIBLIT_INSTALLATION_MANIFEST", raising=False)
+    monkeypatch.delenv("NIBLIT_RUNTIME_SUPERVISOR_MANAGED", raising=False)
+    monkeypatch.setattr(
+        "modules.niblit_ui_launcher._tcp_endpoint_accepting_connections",
+        lambda url, **kwargs: True,
+    )
+    events = []
+    with patch("modules.niblit_ui_launcher.subprocess.Popen") as spawn:
+        process = _maybe_start_cloud_server("http://127.0.0.1:8000", events.append)
+    assert process is None
+    spawn.assert_not_called()
+    assert any("refusing duplicate" in event.lower() for event in events)
+
+
+def test_core_api_start_refuses_occupied_unready_port(monkeypatch):
+    monkeypatch.setattr(
+        "modules.niblit_ui_launcher._wait_for_http_ready", lambda *args, **kwargs: False
+    )
+    monkeypatch.setattr(
+        "modules.niblit_ui_launcher._tcp_endpoint_accepting_connections",
+        lambda url, **kwargs: True,
+    )
+    monkeypatch.setattr("modules.niblit_ui_launcher._wait_for_cloud_ready", lambda *args, **kwargs: {"ready": True, "default_model": "test-model"})
+    with patch("modules.niblit_ui_launcher._start_api_server_thread") as start_core:
+        result = launch_primary_ui(core=Mock())
+    assert result.success is False
+    assert result.readiness["api"] == "unavailable"
+    start_core.assert_not_called()
+
+
+def test_api_ownership_probe_is_local_only_and_does_not_follow_redirects(monkeypatch):
+    import os
+    import httpx
+    from modules.niblit_ui_launcher import _api_owned_by_current_process
+
+    response = MagicMock()
+    response.status_code = 200
+    response.json.return_value = {
+        "service": "niblit",
+        "process_id": os.getpid(),
+        "core_bound": True,
+    }
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.get.return_value = response
+    captured = {}
+
+    def fake_client(**kwargs):
+        captured.update(kwargs)
+        return client
+
+    monkeypatch.setattr(httpx, "Client", fake_client)
+    monkeypatch.setattr(launcher_module, "_api_owned_by_current_process", _ORIGINAL_API_OWNERSHIP_PROBE)
+    assert launcher_module._api_owned_by_current_process("http://127.0.0.1:8801/health") is True
+    assert captured["trust_env"] is False
+    assert captured["follow_redirects"] is False
+
+    response.status_code = 302
+    assert launcher_module._api_owned_by_current_process("http://127.0.0.1:8801/health") is False

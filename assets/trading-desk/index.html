@@ -9,6 +9,14 @@
  <div class="desk-stat"><small>Trading environment</small><strong id="desk-account-mode">Verifying</strong><span>Account-bound authorization</span></div>
  <div class="desk-stat"><small>Active sessions</small><strong id="desk-active-count">—</strong><span>Only reviewed demo scopes</span></div>
  <div class="desk-stat"><small>Execution instrument</small><strong id="desk-execution-market">ETHUSDm</strong><span>BTCUSDm observation separate</span></div>
+ <div class="desk-stat"><small>Live MT5 execution</small><strong id="desk-live-execution-status">Checking…</strong><span id="desk-live-kill-reason">Kill switch standby</span></div>
+ </div>
+ <div id="live-execution-controls" class="live-execution-bar" role="region" aria-label="Live MT5 execution and kill switch">
+  <span id="live-kill-badge" class="desk-chip">Kill switch: Unknown</span>
+  <input id="live-kill-reason" type="text" value="Manual trading desk kill-switch trip" aria-label="Kill switch trip reason" maxlength="240">
+  <button id="live-kill-trip" type="button">Trip live kill switch</button>
+  <button id="live-kill-clear" type="button">Clear live kill switch</button>
+  <span id="live-execution-detail" class="live-detail" role="status">Polling /api/mt5/live/status…</span>
  </div>
 </section>
 <section class="desk-activation-guide" id="demo-activation-guide" aria-label="Demo session activation workflow">

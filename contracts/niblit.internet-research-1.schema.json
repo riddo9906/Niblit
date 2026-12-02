@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://niblit.local/contracts/niblit.internet-research/1",
+  "title": "niblit.internet-research/1",
+  "description": "Result of a research run. A partial result names its incomplete stages; a completed result carries citation-validated claims.",
+  "type": "object",
+  "required": ["contract", "research_id", "status", "request", "query_plan", "queries", "sources", "documents", "claims", "citations", "synthesis", "provenance", "incomplete_stages"],
+  "additionalProperties": false,
+  "properties": {
+    "contract": {"const": "niblit.internet-research/1"},
+    "research_id": {"type": "string", "pattern": "^research-[a-f0-9]{16}$"},
+    "status": {"enum": ["created", "running", "completed", "partial", "failed"]},
+    "request": {
+      "type": "object",
+      "required": ["objective"],
+      "properties": {
+        "objective": {"type": "string", "minLength": 1},
+        "created_at": {"type": ["string", "null"]},
+        "subjects": {"type": "array", "items": {"type": "string"}},
+        "constraints": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "query_plan": {"type": "object"},
+    "queries": {"type": "array", "items": {"type": "object"}},
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["source_id", "url", "canonical_url", "status"],
+        "properties": {
+          "source_id": {"type": "string", "pattern": "^source-[a-f0-9]{16}$"},
+          "url": {"type": "string", "format": "uri"},
+          "canonical_url": {"type": "string"},
+          "domain": {"type": "string"},
+          "status": {"type": "string"},
+          "sha256": {"type": ["string", "null"]},
+          "content_type": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "documents": {"type": "array", "items": {"type": "object"}},
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["claim_id", "text", "claim_type", "verification_status", "evidence"],
+        "properties": {
+          "claim_id": {"type": "string", "pattern": "^claim-[a-f0-9]{16}$"},
+          "text": {"type": "string", "minLength": 1},
+          "claim_type": {"enum": ["quantitative", "comparative", "descriptive"]},
+          "verification_status": {"enum": ["pending", "supported", "unverified", "refuted"]},
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["evidence_id", "source_id", "document_id", "passage_id", "relationship", "quote"],
+              "properties": {
+                "evidence_id": {"type": "string", "pattern": "^evidence-[a-f0-9]{16}$"},
+                "source_id": {"type": "string"},
+                "document_id": {"type": "string"},
+                "passage_id": {"type": "string"},
+                "relationship": {"enum": ["supports", "contradicts", "contextualises"]},
+                "quote": {"type": "string"},
+                "content_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "citations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["citation_id", "claim_id", "evidence_id", "resolved"],
+        "properties": {
+          "citation_id": {"type": "string"},
+          "claim_id": {"type": "string"},
+          "evidence_id": {"type": "string"},
+          "resolved": {"type": "boolean"}
+        }
+      }
+    },
+    "evidence": {"type": "array", "items": {"type": "object"}},
+    "synthesis": {
+      "type": "object",
+      "required": ["summary", "limitations", "method"],
+      "properties": {
+        "summary": {"type": "string"},
+        "limitations": {"type": "array", "items": {"type": "string"}},
+        "unresolved_questions": {"type": "array", "items": {"type": "string"}},
+        "method": {"type": "string"},
+        "model": {"type": ["string", "null"]}
+      }
+    },
+    "retrieval_evaluation": {"type": "object"},
+    "retrieval": {
+      "type": "object",
+      "required": ["requested_mode", "executed_mode", "degraded", "embedding"],
+      "properties": {
+        "requested_mode": {"enum": ["lexical", "semantic", "hybrid"]},
+        "executed_mode": {"enum": ["lexical", "semantic", "hybrid"]},
+        "degraded": {"type": "boolean"},
+        "top_k": {"type": "integer", "minimum": 1},
+        "fusion": {"type": "string"},
+        "embedding": {"type": "object"},
+        "index": {"type": "array"}
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["request_id", "contract"],
+      "properties": {
+        "contract": {"type": "string"},
+        "request_id": {"type": "string"},
+        "trace_id": {"type": ["string", "null"]},
+        "duration_ms": {"type": "number"},
+        "synthesis_method": {"type": ["string", "null"]}
+      }
+    },
+    "incomplete_stages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["stage", "reason"],
+        "properties": {"stage": {"type": "string"}, "reason": {"type": "string"}}
+      }
+    }
+  }
+}

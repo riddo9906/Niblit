@@ -1,10 +1,11 @@
 # Read-only Wednesday readiness; never grants sessions or places broker orders.
 param(
     [string]$CoreUrl = 'http://127.0.0.1:5200',
-    [string]$Repo = 'C:\Users\Riyaad\Documents\GitHub\Niblit'
+    [string]$Repo = ''
 )
 $ErrorActionPreference = 'Stop'
-$python = Join-Path $Repo 'niblit-env\Scripts\python.exe'
+if (-not $Repo) { $Repo = if ($env:NIBLIT_REPO_ROOT) { $env:NIBLIT_REPO_ROOT } else { Split-Path -Parent $PSScriptRoot } }
+$python = if ($env:NIBLIT_PYTHON) { $env:NIBLIT_PYTHON } elseif (Test-Path (Join-Path $Repo 'niblit-env\Scripts\python.exe')) { Join-Path $Repo 'niblit-env\Scripts\python.exe' } else { Get-ChildItem 'D:\NiblitAIOS\build-envs\niblit-core-*\Scripts\python.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName }
 $mt5 = Join-Path $Repo 'scripts\mt5_readonly_reconciliation.py'
 $qdrant = Join-Path $Repo 'scripts\qdrant_readonly_check.py'
 $memoryEnv = Join-Path $env:LOCALAPPDATA 'Niblit\memory-laboratory\.env'

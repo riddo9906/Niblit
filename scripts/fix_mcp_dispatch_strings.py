@@ -1,5 +1,5 @@
 from pathlib import Path
-p = Path(r"C:\Users\Riyaad\Documents\GitHub\Niblit\modules\mcp_agent_bridge.py")
+p = Path(Path(__file__).resolve().parents[1] / "modules" / "mcp_agent_bridge.py")
 s = p.read_text(encoding="utf-8")
 s = s.replace('text = "\n".join(', 'text = "\\n".join(')
 s = s.replace('return {"error": "\n".join(', 'return {"error": "\\n".join(')

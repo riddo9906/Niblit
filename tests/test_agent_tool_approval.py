@@ -91,3 +91,24 @@ def test_operator_origin_accepts_local_and_tailscale_clients_only():
     assert operator_origin_allowed(local)
     assert operator_origin_allowed(tailscale)
     assert not operator_origin_allowed(external)
+
+
+def test_operator_origin_rejects_cross_host_trusted_origin_and_host():
+    mismatched = SimpleNamespace(
+        headers={"origin": "http://100.100.20.30:5202", "host": "localhost:8801"},
+        client=SimpleNamespace(host="100.100.20.30"),
+    )
+    assert not operator_origin_allowed(mismatched)
+
+
+def test_operator_origin_does_not_trust_forwarded_peer_headers():
+    spoofed = SimpleNamespace(
+        headers={
+            "origin": "http://100.100.20.30:5202",
+            "host": "100.100.20.30:8801",
+            "x-forwarded-for": "100.100.20.30",
+            "forwarded": "for=100.100.20.30;host=100.100.20.30",
+        },
+        client=SimpleNamespace(host="203.0.113.10"),
+    )
+    assert not operator_origin_allowed(spoofed)

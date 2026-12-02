@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://niblit.local/contracts/niblit.embedding/1",
+  "title": "Niblit embedding capability contract",
+  "description": "Versioned identity and batched vector response for Cloud embeddings. A vector is only comparable with vectors carrying the same model_id, weights_sha256, dimensions and preprocessing_version.",
+  "type": "object",
+  "$defs": {
+    "identity": {
+      "type": "object",
+      "required": [
+        "contract", "model_id", "model_version", "weights_sha256", "dimensions",
+        "normalized", "dtype", "max_input_tokens", "preprocessing_version",
+        "distance_metric", "runtime", "tokenizer", "ready", "algorithm"
+      ],
+      "properties": {
+        "contract": { "const": "niblit.embedding/1" },
+        "model_id": { "type": "string", "minLength": 1 },
+        "model_version": { "type": "string", "minLength": 1 },
+        "weights_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "dimensions": { "type": "integer", "minimum": 8, "maximum": 8192 },
+        "normalized": { "type": "boolean" },
+        "dtype": { "enum": ["float32", "float16", "bfloat16"] },
+        "max_input_tokens": { "type": "integer", "minimum": 0 },
+        "preprocessing_version": { "type": "string", "minLength": 1 },
+        "distance_metric": { "enum": ["cosine", "dot", "euclidean"] },
+        "runtime": { "type": "string" },
+        "tokenizer": { "type": "string" },
+        "ready": { "type": "boolean" },
+        "algorithm": { "type": "string" },
+        "state": { "enum": ["loaded", "unavailable"] },
+        "error": { "type": ["string", "null"] },
+        "limitations": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "batch": {
+      "type": "object",
+      "required": [
+        "contract", "model_id", "weights_sha256", "dimensions", "normalized",
+        "dtype", "preprocessing_version", "distance_metric", "data"
+      ],
+      "properties": {
+        "contract": { "const": "niblit.embedding/1" },
+        "model_id": { "type": "string" },
+        "model_version": { "type": "string" },
+        "weights_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "dimensions": { "type": "integer", "minimum": 8 },
+        "normalized": { "type": "boolean" },
+        "dtype": { "type": "string" },
+        "preprocessing_version": { "type": "string" },
+        "distance_metric": { "type": "string" },
+        "input_kind": { "enum": ["query", "passage", "text"] },
+        "data": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["index", "embedding"],
+            "properties": {
+              "object": { "const": "embedding" },
+              "index": { "type": "integer", "minimum": 0 },
+              "embedding": {
+                "type": "array",
+                "minItems": 8,
+                "items": { "type": "number" }
+              }
+            }
+          }
+        },
+        "usage": { "type": "object" },
+        "latency_ms": { "type": "number", "minimum": 0 }
+      }
+    }
+  },
+  "oneOf": [{ "$ref": "#/$defs/identity" }, { "$ref": "#/$defs/batch" }]
+}

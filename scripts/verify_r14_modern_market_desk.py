@@ -4,7 +4,7 @@ from bs4 import BeautifulSoup
 import subprocess
 import hashlib
 import urllib.request
-root=Path(r"C:\Users\Riyaad\Documents\GitHub\Niblit\assets\trading-desk")
+root=Path(Path(__file__).resolve().parents[1] / "assets" / "trading-desk")
 bundle=Path(r"D:\NiblitAIOS\releases\candidates\build-20261121-r14-mobile-integrated\niblit\assets\trading-desk")
 html=BeautifulSoup((root/"index.html").read_text(encoding="utf-8"),"html.parser")
 ids=[x.get("id") for x in html.select("[id]")]

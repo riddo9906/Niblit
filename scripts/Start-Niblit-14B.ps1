@@ -7,7 +7,7 @@ param(
   [int]$GpuLayers = 0
 )
 $ErrorActionPreference = 'Stop'
-$exe = 'C:\Users\Riyaad\llama_migration\llama.cpp\build\bin\Release\llama-server.exe'
+$exe = 'D:\NiblitAIOS\toolchains\llama.cpp\build\bin\Release\llama-server.exe'
 $model = 'D:\Models\qwen2.5-coder-14b-instruct-q4_k_m.gguf'
 $keyFile = 'D:\NiblitAIOS\config\trading-software-20261115\inference-key'
 $logs = 'D:\NiblitAIOS\diagnostics\model-14b-20261120'

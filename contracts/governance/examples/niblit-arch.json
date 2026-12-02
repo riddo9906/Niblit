@@ -1,0 +1,57 @@
+{
+  "handoff_version": "1.0.0",
+  "task_id": "arch-memory-contract-001",
+  "parent_task_id": null,
+  "trace_id": null,
+  "track": "niblit-arch",
+  "source_executor": "gemini",
+  "target_executor": "freebuff",
+  "objective": "Implement the approved PGVectorStore and Core-Cloud memory integration contract without changing MCP gateway or GGUF trading tracks.",
+  "workspace_id": "architecture",
+  "read_only": false,
+  "approval_required": true,
+  "approval_id": null,
+  "scope": {
+    "roots": [
+      "D:\\NiblitAIOS\\repositories\\Niblit",
+      "D:\\NiblitAIOS\\repositories\\niblit-cloud-server"
+    ],
+    "allowed_paths": [
+      "modules/memory_intel",
+      "app/cognitive_gateway",
+      "docs/architecture"
+    ],
+    "denied_paths": [
+      ".env*",
+      "*.pem",
+      "*.key",
+      "secrets/",
+      "credentials/"
+    ],
+    "preserve_uncommitted": true
+  },
+  "guardrails": {
+    "no_secret_exposure": true,
+    "governed_authority_only": true,
+    "live_actions_gated": true,
+    "no_destructive_git": true,
+    "default_approved_for_push": false,
+    "max_timeout_seconds": 300
+  },
+  "handoff_payload": {
+    "summary": "Architecture implementation is owned by Freebuff; this handoff establishes boundaries and acceptance evidence.",
+    "files_touched": [],
+    "commands_run": [],
+    "verification": {
+      "status": "pending",
+      "pass_count": null,
+      "fail_count": null,
+      "notes": "Do not infer current acceptance from this handoff."
+    },
+    "risks_or_watchouts": [
+      "Preserve dirty Core and Cloud changes.",
+      "No service restart or memory data migration without Operator approval."
+    ],
+    "next_step": "Inspect current track baseline and publish a file-level plan before implementation."
+  }
+}

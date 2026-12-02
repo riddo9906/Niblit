@@ -14,6 +14,7 @@ import uuid
 from contextlib import nullcontext
 from pathlib import Path
 
+from modules import telemetry
 from modules.demo_strategy import STRATEGIES
 from modules.funded_risk import evaluate as evaluate_funded_risk, breaker_after
 from modules.strategy_manager import assess, assess_with_context
@@ -634,6 +635,75 @@ class CoreTradingSessions:
                           'stop': position.get('stop_loss'), 'target': position.get('take_profit')})
             self.emit('position_watch', evidence, key=key)
 
+    def _attach_lean_analysis(self, decision, snapshot, symbol):
+        """Attach real Lean-computed features and signals as evidence.
+
+        Absence is recorded, not implied: a disabled, unavailable or rejected
+        analysis leaves an explicit status on the decision and changes no
+        execution authority.
+        """
+        from modules.lean_analysis_client import attach, enabled
+        if not enabled():
+            return decision
+        try:
+            with telemetry.span('lean_analysis_request', **{
+                    'niblit.symbol': symbol, 'niblit.pillar': 'lean'}) as lean_span:
+                result = attach(
+                    decision, candles=snapshot.get('candles'), symbol=symbol,
+                    timeframe='5m',
+                    request_id=str(decision.get('observation_id')
+                                   or decision.get('decision_trace_id') or ''))
+                record = result.get('quantitative_analysis') if isinstance(result, dict) else None
+                if isinstance(record, dict):
+                    lean_span.set_attribute('niblit.lean.status', str(record.get('status', '')))
+                    lean_span.set_attribute('niblit.lean.reason', str(record.get('reason', '')))
+                    lean_span.set_attribute('niblit.lean.dataset_sha256',
+                                            str(record.get('dataset_sha256', '')))
+                return result
+        except Exception as exc:
+            self.emit('lean_analysis_failure', {
+                'symbol': symbol, 'error_type': type(exc).__name__}, alert=True)
+            decision['quantitative_analysis'] = {
+                'schema': 'niblit.quantitative-evidence/1',
+                'status': 'unavailable', 'reason': 'lean_analysis_client_error',
+                'error_type': type(exc).__name__}
+            return decision
+
+    def _apply_model_advisor(self, decision, snapshot, symbol, adapter):
+        """Apply the Cloud reasoning proposal to a completed assessment.
+
+        No endpoint configured leaves the decision object untouched. Once one
+        is configured, a transport or contract failure abstains the decision:
+        an unavailable advisor is a refusal, not silence.
+        """
+        from modules.market_reasoning_producer import advise, enabled
+        if not enabled():
+            return decision
+        try:
+            with telemetry.span('advisor_assessment', **{
+                    'niblit.symbol': symbol, 'niblit.adapter': adapter,
+                    'niblit.pillar': 'cloud'}) as advisor_span:
+                result = advise(
+                    decision, symbol=symbol, adapter=adapter,
+                    account=str(snapshot.get('account') or ''),
+                    environment=str(snapshot.get('environment') or ''),
+                    candles=snapshot.get('candles'),
+                    market_context=snapshot.get('market_context'))
+                proposal = result.get('reasoning_proposal') if isinstance(result, dict) else None
+                if isinstance(proposal, dict):
+                    advisor_span.set_attribute('niblit.proposal.status',
+                                               str(proposal.get('status', '')))
+                    advisor_span.set_attribute('niblit.model_id',
+                                               str(proposal.get('model_id', '')))
+                return result
+        except Exception as exc:
+            from modules.market_reasoning_proposal import abstain
+            self.emit('advisor_failure', {
+                'symbol': symbol, 'adapter': adapter, 'error_type': type(exc).__name__,
+                'reason': 'advisor_producer_unavailable'}, alert=True)
+            return abstain(decision, 'advisor_producer_unavailable',
+                           detail=type(exc).__name__)
+
     def cycle(self,bot):
         """One existing worker tick: observe -> reconcile -> consensus -> risk -> ticket."""
         if bot.session.get('adapter') == 'mt5' and self.remote_gateway is not None:
@@ -663,7 +733,14 @@ class CoreTradingSessions:
                 if active['environment'] != 'demo':
                     # Observe quotes without invoking the demo risk or delivery adapter.
                     observed = adapter.bridge.snapshot(symbol, allow_symbol_fallback=True, include_context=True)
-                    bot.manager = assess_with_context(observed['candles'], observed['market_context']) if observed['candles'] else None
+                    observed_decision = (assess_with_context(observed['candles'], observed['market_context'])
+                                         if observed['candles'] else None)
+                    if observed_decision is not None:
+                        observed_decision = self._attach_lean_analysis(
+                            observed_decision, observed, symbol)
+                        observed_decision = self._apply_model_advisor(
+                            observed_decision, observed, symbol, 'mt5')
+                    bot.manager = observed_decision
                     bot.error = ('MT5 account is read-only' if observed['symbol']
                                  else 'Configured symbol is unavailable on the active MT5 account')
                     return
@@ -701,6 +778,15 @@ class CoreTradingSessions:
             decision['decision_trace'] = decision_trace(
                 decision, adapter=bot.session['adapter'], symbol=symbol,
                 account=s['account'], environment=s['environment'])
+            # Quantitative evidence from the Lean computation service. Enrichment
+            # only: an unavailable analysis never blocks the deterministic path.
+            decision = self._attach_lean_analysis(decision, s, symbol)
+            # The model advisory edge runs once the evidence record is complete,
+            # because a proposal must cite the observation, thesis and decision
+            # trace ids that only exist at this point. It can withdraw the
+            # decision; it can never create or enlarge one.
+            decision = self._apply_model_advisor(
+                decision, s, symbol, bot.session['adapter'])
             bot.manager=decision;bot.error=None
             signal={'adapter':bot.session['adapter'],'account':s['account'],'environment':s['environment'],
                 'symbol':symbol,'session':ident,'timeframe':'5m','bar':decision.get('bar'),'assessment':decision,'quote':s['quote']}

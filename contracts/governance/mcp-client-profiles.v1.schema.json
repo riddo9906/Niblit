@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://niblit.local/contracts/governance/mcp-client-profiles.v1.schema.json",
+  "title": "Niblit MCP Client Profiles",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "description",
+    "protocol_baseline",
+    "profiles"
+  ],
+  "properties": {
+    "contract": {
+      "const": "niblit.mcp-client-profiles/1"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "protocol_baseline": {
+      "type": "string",
+      "minLength": 1
+    },
+    "profiles": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "enabled",
+          "display_name",
+          "client_family",
+          "expected_principal_ids",
+          "default_workspace",
+          "allowed_root_ids",
+          "transports",
+          "include_desktop_tools",
+          "expected_tool_count",
+          "tool_allowlist",
+          "notes"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "client_family": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_principal_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          },
+          "default_workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "allowed_root_ids": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "niblit-core",
+                "niblit-cloud",
+                "niblit-lean",
+                "niblit-gemini"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "transports": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "stdio",
+                "streamable-http"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "include_desktop_tools": {
+            "type": "boolean"
+          },
+          "expected_tool_count": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "tool_allowlist": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{1,100}$"
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "notes": {
+            "type": "string"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "enabled": {
+                  "const": true
+                }
+              },
+              "required": [
+                "enabled"
+              ]
+            },
+            "then": {
+              "properties": {
+                "expected_tool_count": {
+                  "minimum": 1
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

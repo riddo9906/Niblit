@@ -80,11 +80,11 @@ _manager_lock = threading.Lock()
 
 # ── Default model search directories ───────────────────────────────────────
 _DEFAULT_MODEL_DIRS: list[str] = [
-    os.path.expanduser("~/llama_migration/models"),
+    r"D:\models",
     os.path.expanduser("~/.cache/llama.cpp"),
     os.path.expanduser("~/.cache/huggingface/hub"),
     # Portable Windows path used by the primary developer
-    r"C:\Users\Riyaad\llama_migration\models",
+    r"D:\models",
     # Repository-local models/ subfolder
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models"),
 ]
@@ -101,8 +101,8 @@ _KNOWN_QUANT_TAGS: tuple[str, ...] = (
 # ── Well-known llama-server binary search order ─────────────────────────────
 _BINARY_SEARCH_PATHS: tuple[str, ...] = (
     os.path.expanduser("~/llama.cpp/build/bin/llama-server"),
-    r"C:\Users\Riyaad\llama_migration\llama.cpp\build\bin\Release\llama-server.exe",
-    r"C:\Users\Riyaad\llama_migration\llama.cpp\build\bin\llama-server.exe",
+    r"D:\NiblitAIOS\toolchains\llama.cpp\build\bin\Release\llama-server.exe",
+    r"D:\NiblitAIOS\toolchains\llama.cpp\build\bin\Release\llama-server.exe",
     "llama-server",        # rely on PATH lookup
     "llama-server.exe",
 )
@@ -322,6 +322,29 @@ class LlamaServerManager:
                 log.warning("[LlamaServerManager] llama-server binary not found — cannot start server")
                 return False
 
+            # Validate the exact GGUF artifact before creating a subprocess.
+            # This is a bounded header/body-floor check plus an optional pinned
+            # SHA-256 comparison; it never loads tensor data into this process.
+            if not str(model_path).lower().endswith(".gguf"):
+                log.error("[LlamaServerManager] refusing unsupported non-GGUF model artifact")
+                return False
+            try:
+                from modules.model_orchestrator import HEALTH_HEALTHY, verify_gguf_preload
+
+                integrity_state, integrity_reason = verify_gguf_preload(model_path)
+            except Exception as exc:
+                log.error(
+                    "[LlamaServerManager] GGUF pre-load validation failed (%s)",
+                    type(exc).__name__,
+                )
+                return False
+            if integrity_state != HEALTH_HEALTHY:
+                log.error(
+                    "[LlamaServerManager] refusing GGUF load: %s",
+                    integrity_reason,
+                )
+                return False
+            log.info("[LlamaServerManager] GGUF pre-load validation: %s", integrity_reason)
             return self._spawn_server(model_path)
 
     def stop(self) -> None:

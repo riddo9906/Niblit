@@ -37,14 +37,19 @@ Prompts exposed
 
 Configuration (env vars)
 ------------------------
-``MCP_SECRET``    — Bearer token required for HTTP transport (leave blank = no auth).
-``MCP_HOST``      — Bind host for standalone HTTP mode (default: ``0.0.0.0``).
+``MCP_SECRET``    — Bearer token required for HTTP transport. Blank is
+                   *fail-closed*: the HTTP transport answers 401 unless
+                   ``MCP_ALLOW_INSECURE_LOCAL`` is set and the bind is loopback.
+``MCP_HOST``      — Bind host for standalone HTTP mode (default: ``127.0.0.1``).
+``MCP_CORS_ORIGINS`` — Comma-separated browser origins allowed to call the
+                   HTTP transport. Defaults to loopback + packaged-Tauri only.
 ``MCP_PORT``      — Bind port for standalone HTTP mode (default: ``8765``).
 ``MCP_ENABLED``   — Set to ``false`` to disable MCP even when imported (default: ``true``).
 """
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
@@ -73,9 +78,54 @@ except ImportError:
 
 # ─── config ────────────────────────────────────────────────────────────────
 MCP_SECRET: str = os.getenv("MCP_SECRET", "")
-MCP_HOST: str = os.getenv("MCP_HOST", "0.0.0.0")
+MCP_HOST: str = os.getenv("MCP_HOST", "127.0.0.1")
 MCP_PORT: int = int(os.getenv("MCP_PORT", "8765"))
 MCP_ENABLED: bool = os.getenv("MCP_ENABLED", "true").lower() in ("1", "true", "yes")
+# Explicit opt-in for an unauthenticated HTTP transport. Only honoured when
+# the bind address is loopback, so it can never expose a network listener.
+MCP_ALLOW_INSECURE_LOCAL: bool = (
+    os.getenv("MCP_ALLOW_INSECURE_LOCAL", "").strip().lower() in ("1", "true", "yes")
+)
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+
+def _is_loopback_host(host: str) -> bool:
+    """True when *host* only accepts local connections."""
+    return str(host or "").strip().lower() in _LOOPBACK_HOSTS
+
+
+def mcp_http_authorized(token: str) -> bool:
+    """Authorise one HTTP-transport bearer token (fail-closed).
+
+    An unset ``MCP_SECRET`` denies by default: the previous behaviour treated
+    "no secret" as "no auth", which silently exposed every MCP tool, including
+    shell and knowledge mutation, to any local process. Use
+    ``MCP_ALLOW_INSECURE_LOCAL=1`` for a deliberate loopback-only test rig.
+    """
+    if not MCP_SECRET:
+        return MCP_ALLOW_INSECURE_LOCAL and _is_loopback_host(MCP_HOST)
+    if not token:
+        return False
+    return hmac.compare_digest(str(token), MCP_SECRET)
+
+
+def mcp_cors_origins() -> List[str]:
+    """Return the browser origins allowed to call the MCP HTTP transport."""
+    raw = os.getenv("MCP_CORS_ORIGINS", "").strip()
+    if raw:
+        return [o.strip() for o in raw.split(",") if o.strip()]
+    if MCP_ALLOW_INSECURE_LOCAL:
+        return ["*"]
+    return [
+        f"http://127.0.0.1:{MCP_PORT}",
+        f"http://localhost:{MCP_PORT}",
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+    ]
 
 # Protocol version this implementation targets
 _MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -294,13 +344,11 @@ class NiblitMCPHandler:
     # ── auth helper ──────────────────────────────────────────────────────────
 
     def _check_auth(self, meta: Optional[Dict[str, Any]]) -> bool:
-        """Return True if auth passes or no secret is configured."""
-        if not MCP_SECRET:
-            return True
+        """Return True only for an authorised caller (fail-closed)."""
         bearer = (meta or {}).get("authorization", "")
         if bearer.startswith("Bearer "):
             bearer = bearer[7:]
-        return bearer == MCP_SECRET
+        return mcp_http_authorized(bearer)
 
     # ── MCP method dispatcher ────────────────────────────────────────────────
 
@@ -782,17 +830,19 @@ def register_flask_routes(app: Any) -> None:
         # CORS pre-flight
         if _request.method == "OPTIONS":
             resp = _Response("", 204)
-            resp.headers["Access-Control-Allow-Origin"] = "*"
+            origin = _request.headers.get("Origin", "")
+            if origin in mcp_cors_origins():
+                resp.headers["Access-Control-Allow-Origin"] = origin
+                resp.headers["Vary"] = "Origin"
             resp.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
             resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
             return resp
 
         # Bearer-token auth
-        if MCP_SECRET:
-            auth = _request.headers.get("Authorization", "")
-            token = auth[7:] if auth.startswith("Bearer ") else auth
-            if token != MCP_SECRET:
-                return _jsonify({"error": "Unauthorized"}), 401
+        auth = _request.headers.get("Authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else auth
+        if not mcp_http_authorized(token):
+            return _jsonify({"error": "Unauthorized"}), 401
 
         try:
             body = _request.get_json(force=True, silent=True) or {}
@@ -811,11 +861,10 @@ def register_flask_routes(app: Any) -> None:
     @app.route("/mcp/sse", methods=["GET"])
     def mcp_sse():
         """MCP Server-Sent Events endpoint for push notifications."""
-        if MCP_SECRET:
-            auth = _request.headers.get("Authorization", "")
-            token = auth[7:] if auth.startswith("Bearer ") else auth
-            if token != MCP_SECRET:
-                return _jsonify({"error": "Unauthorized"}), 401
+        auth = _request.headers.get("Authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else auth
+        if not mcp_http_authorized(token):
+            return _jsonify({"error": "Unauthorized"}), 401
 
         session_id = str(uuid.uuid4())
         q = handler.subscribe_sse(session_id)
@@ -881,11 +930,10 @@ def register_fastapi_routes(app: Any) -> None:
     @app.post("/mcp")
     async def mcp_endpoint(request: _FARequest):
         """MCP JSON-RPC endpoint (HTTP transport)."""
-        if MCP_SECRET:
-            auth = request.headers.get("Authorization", "")
-            token = auth[7:] if auth.startswith("Bearer ") else auth
-            if token != MCP_SECRET:
-                return _FAJsonResponse({"error": "Unauthorized"}, status_code=401)
+        auth = request.headers.get("Authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else auth
+        if not mcp_http_authorized(token):
+            return _FAJsonResponse({"error": "Unauthorized"}, status_code=401)
 
         try:
             body = await request.json()
@@ -906,11 +954,10 @@ def register_fastapi_routes(app: Any) -> None:
     @app.get("/mcp/sse")
     async def mcp_sse(request: _FARequest):
         """MCP Server-Sent Events endpoint for push notifications."""
-        if MCP_SECRET:
-            auth = request.headers.get("Authorization", "")
-            token = auth[7:] if auth.startswith("Bearer ") else auth
-            if token != MCP_SECRET:
-                return _FAJsonResponse({"error": "Unauthorized"}, status_code=401)
+        auth = request.headers.get("Authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else auth
+        if not mcp_http_authorized(token):
+            return _FAJsonResponse({"error": "Unauthorized"}, status_code=401)
 
         session_id = str(uuid.uuid4())
         q = handler.subscribe_sse(session_id)
@@ -1011,8 +1058,13 @@ def run_http_server(host: str = MCP_HOST, port: int = MCP_PORT) -> None:
         return
 
     standalone_app = FastAPI(title="niblit_mcp_standalone", docs_url=None, redoc_url=None)
-    standalone_app.add_middleware(CORSMiddleware, allow_origins=["*"],
-                                  allow_methods=["*"], allow_headers=["*"])
+    standalone_app.add_middleware(
+        CORSMiddleware,
+        allow_origins=mcp_cors_origins(),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization"],
+    )
     register_fastapi_routes(standalone_app)
 
     handler = get_handler()

@@ -196,6 +196,9 @@ runtime/client-portal/cloudflare-tunnel-token
 /deploy/hybrid/base-image.id
 /training-work/
 /model-checkpoints/
+/data/*.db
+/data/*.sqlite
+/data/*.sqlite3
 *.db-journal
 *.db-wal
 *.db-shm

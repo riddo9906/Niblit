@@ -15,6 +15,8 @@ Built-in tools (auto-registered, LangChain-inspired)
 ``get_datetime``    — Return the current UTC date and/or time
 ``word_count``      — Count words, characters, and lines in text
 ``kb_query``        — Search Niblit's knowledge base for stored facts
+``knowledge_search`` — Rank passages and verified facts from the retrieval index
+``knowledge_ingest`` — Index text into the shared retrieval store
 ``list_commands``   — List all Niblit shell commands
 ``summarise_text``  — Truncate long text to a concise excerpt
 """
@@ -30,6 +32,8 @@ from niblit_tools.builtin_tools import (
     get_datetime,
     word_count,
     kb_query,
+    knowledge_search,
+    knowledge_ingest,
     list_commands,
     summarise_text,
 )
@@ -45,6 +49,8 @@ __all__ = [
     "get_datetime",
     "word_count",
     "kb_query",
+    "knowledge_search",
+    "knowledge_ingest",
     "list_commands",
     "summarise_text",
 ]

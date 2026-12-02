@@ -65,8 +65,8 @@ def main():
         env.update(PYTHON_DOTENV_DISABLED="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                    NIBLIT_PORT="28080", NIBLIT_QWEN_PORT="28081", NIBLIT_HOST="127.0.0.1",
                    NIBLIT_N_CTX="4096", NIBLIT_STORAGE_ROOT=str(out / "cloud"),
-                   NIBLIT_GGUF_MODEL_DIR=str(Path.home() / "llama_migration/models"),
-                   NIBLIT_LLAMA_SERVER_BIN=str(Path.home() / "llama_migration/llama.cpp/build/bin/Release/llama-server.exe"))
+                   NIBLIT_GGUF_MODEL_DIR=str(Path(r"D:\models")),
+                   NIBLIT_LLAMA_SERVER_BIN=str(Path(r"D:\NiblitAIOS\toolchains\llama.cpp\build\bin\Release\llama-server.exe")))
         candidates = [ROOT / "dist/testing-20261025-memory/niblit/cloud/niblit-cloud.exe",
                       ROOT / "dist/niblit/cloud/niblit-cloud.exe",
                       ROOT / "dist/testing-20261025-commands/niblit/cloud/niblit-cloud.exe"]

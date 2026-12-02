@@ -2,7 +2,10 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference='Stop'
-$root='C:\Users\Riyaad\Documents\GitHub\Niblit'
+$root = if ($env:NIBLIT_REPO_ROOT) { $env:NIBLIT_REPO_ROOT } else { Split-Path -Parent $PSScriptRoot }
+# Resolve the Core Python env without a hard-coded drive path: explicit override,
+# then a local niblit-env, then the newest D: core build env.
+$python = if ($env:NIBLIT_PYTHON) { $env:NIBLIT_PYTHON } elseif (Test-Path (Join-Path $root 'niblit-env\Scripts\python.exe')) { Join-Path $root 'niblit-env\Scripts\python.exe' } else { Get-ChildItem 'D:\NiblitAIOS\build-envs\niblit-core-*\Scripts\python.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName }
 $mailFile='D:\NiblitAIOS\config\client-portal\portal-mail.env'
 $logs='D:\NiblitAIOS\diagnostics\android-frontend-20261121'
 $port=8768
@@ -22,7 +25,8 @@ if(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyCont
     throw 'Client Portal port is occupied by an unexpected service'
 }
 New-Item -ItemType Directory -Force -Path $logs|Out-Null
-$p=Start-Process -FilePath "$root\niblit-env\Scripts\python.exe" -ArgumentList @(
+if (-not $python -or -not (Test-Path $python)) { throw 'No Niblit Python environment found: set NIBLIT_PYTHON or create niblit-env.' }
+$p=Start-Process -FilePath $python -ArgumentList @(
     '-m','uvicorn','modules.server_manager:create_app','--factory',
     '--host','127.0.0.1','--port','8768','--no-proxy-headers'
 ) -WorkingDirectory $root -RedirectStandardOutput "$logs\portal.stdout.log" -RedirectStandardError "$logs\portal.stderr.log" -PassThru

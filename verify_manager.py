@@ -5,7 +5,7 @@ os.environ['NIBLIT_HEADLESS'] = '1'
 os.environ['NIBLIT_SKIP_INIT_WAIT'] = '1'
 os.environ['NIBLIT_LOW_RESOURCE_MODE'] = '1'
 
-sys.path.insert(0, 'C:/Users/Riyaad/Documents/GitHub/Niblit')
+sys.path.insert(0, 'D:/NiblitAIOS/repositories/Niblit')
 
 # Verify niblit-lean-algos is importable
 try:

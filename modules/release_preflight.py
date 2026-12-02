@@ -6,21 +6,51 @@ import sys
 
 REQUIRED_FILES = (
     'niblit.exe', 'niblit-ui.exe', 'cloud/niblit-cloud.exe',
-    'lean-algos/niblit-lean-algos.exe', 'freqtrade/niblit-freqtrade-worker.exe',
+    'cloud/_internal/llama-runtime/llama-server.exe',
+    'lean-algos/niblit-lean-algos.exe', 'lean-analysis/niblit-lean-analysis.exe',
+    'freqtrade/niblit-freqtrade-worker.exe', 'mcp-gateway/niblit-mcp-gateway.exe',
+    'config/external_principals.json', 'config/external_exposure.json', 'config/repositories.json',
     'niblit_core.py', 'main.py', 'assets/trading-desk/index.html',
     'assets/trading-desk/chart.js', 'assets/trading-desk/sessions.js', 'assets/memory-desk/index.html',
     'assets/client-portal/index.html',
     'freqtrade/data/BTC_USDT_USDT-1h-futures.feather',
     'freqtrade/data/ETH_USDT_USDT-1h-futures.feather',
+    'Start-Niblit-R27-Testing.ps1', 'Start-Niblit-R27-Testing.cmd',
+    'Stop-Niblit-R27-Testing.ps1', 'New-Niblit-R27-TestToken.ps1',
 )
 
 REQUIRED_MODULES = (
     'modules.chart_annotations', 'modules.chart_views',
     'modules.native_evidence_learning', 'modules.permission_manager',
     'modules.hybrid_qdrant_manager', 'modules.strategy_manager',
-    'MetaTrader5', 'modules.core_trading_sessions', 'modules.trading_session_adapters', 'modules.trading_session_api',
+    # MT5 is a separately supervised adapter runtime, not a Core import. The R27
+    # paper/observe candidate explicitly disables it; its own service health and
+    # Python 3.10 environment are verified by the execution acceptance suite.
+    'modules.core_trading_sessions', 'modules.trading_session_adapters', 'modules.trading_session_api',
     'modules.freqtrade_core_claim', 'modules.trading_session_probe', 'modules.trading_session_selftest', 'modules.position_intelligence', 'modules.command_registry',
     'modules.demo_autotrader', 'modules.mt5_orders', 'modules.trading_runtime_client',
+    'modules.external_identity', 'modules.external_capability_facade',
+    'modules.external_api', 'modules.mcp_gateway_app',
+    'modules.mcp_servers.niblit_gateway_server',
+)
+
+R27_CANDIDATE_PROFILE = {
+    'trading_mode': 'observe',
+    'trading_backend': 'paper',
+    'execution_enabled': False,
+    'mt5_enabled': False,
+    'qdrant_read_only': True,
+    'memory_lab_enabled': False,
+}
+
+EXTERNAL_RUNTIME_COMPONENTS = (
+    {
+        'name': 'mt5_adapter',
+        'bundled': False,
+        'enabled': False,
+        'required_for_offline_preflight': False,
+        'reason': 'Separately supervised adapter; disabled in the R27 paper/observe candidate.',
+    },
 )
 
 def inspect_bundle(root):
@@ -34,8 +64,10 @@ def inspect_bundle(root):
             ok = False
         checks.append({'file': relative, 'ok': ok})
     return {'bundle_files_ready': all(c['ok'] for c in checks), 'checks': checks,
+            'runtime_profile': dict(R27_CANDIDATE_PROFILE),
+            'external_runtime_components': [dict(item) for item in EXTERNAL_RUNTIME_COMPONENTS],
             'services_started': False, 'orders_submitted': False,
-            'scope': 'Offline file presence only. Service health, lifecycle, inference, memory and trading acceptance remain unverified.'}
+            'scope': 'Offline file presence and Core importability only. External adapter health, service lifecycle, inference, memory and trading acceptance remain unverified.'}
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)

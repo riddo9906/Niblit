@@ -206,9 +206,20 @@ class _MCPServerConnection:
         discovered = []
         page = await self._session.list_tools()
         discovered.extend(page.tools)
-        while getattr(page, "nextCursor", None):
-            page = await self._session.list_tools(cursor=page.nextCursor)
+        cursor = getattr(page, "nextCursor", None)
+        while cursor:
+            # MCP SDK v2 replaced the ``cursor`` keyword with PaginatedRequestParams.
+            try:
+                page = await self._session.list_tools(params={"cursor": cursor})
+            except TypeError:
+                page = await self._session.list_tools(cursor=cursor)
             discovered.extend(page.tools)
+            next_cursor = getattr(page, "nextCursor", None)
+            if next_cursor == cursor:
+                log.warning("MCP server %s repeated a pagination cursor; stopping",
+                            self.config.get("name"))
+                break
+            cursor = next_cursor
         return discovered
 
     def call(self, tool_name: str, arguments: dict[str, Any]):
@@ -267,7 +278,8 @@ class MCPAgentBridge:
                         if remote_name in _EXCLUDED_TOOLS_BY_SERVER.get(server_name, set()):
                             continue
                         public_name = "mcp_" + server_name + "_" + re.sub(r"[^a-zA-Z0-9_]", "_", remote_name)
-                        input_schema = dict(getattr(remote_tool, "inputSchema", None) or {})
+                        input_schema = dict(getattr(remote_tool, "input_schema", None)
+                                           or getattr(remote_tool, "inputSchema", None) or {})
                         if input_schema.get("type") != "object":
                             input_schema = {"type": "object", "properties": {}, "required": []}
                         input_schema.setdefault("properties", {})

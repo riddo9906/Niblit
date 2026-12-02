@@ -1,6 +1,6 @@
 # Niblit Steward and live environment tools
 
-Steward is a separate OpenAI API agent, with its own instructions and sessions. It does not inherit this Codex chat, memory or desktop access. The saved definition uses `gpt-6-astra`; Niblit's existing `OPENAI_MODEL` setting is preserved. Override the saved-agent model with `OPENAI_AGENT_MODEL` before exporting/registering.
+Steward is a separate OpenAI API agent, with its own instructions and sessions. It does not inherit this Codex chat, memory or desktop access. The saved definition now uses `gpt-4o-mini`. `gpt-6-astra` was retired by Riyaad on 2026-11-28 because it spends money and is refused by `configuration()`; `OPENAI_AGENT_MODEL` can select another supported model but can never re-enable astra.
 
 `agent.json` is the Agents API definition. `function.json` is a strict reusable function definition; `chat-function.json` wraps the same contract for Chat Completions. The Agents API does not accept the Responses-specific `strict` field, so `agent.json` omits it. Runtime validation remains strict, including nested fields.
 
@@ -26,7 +26,7 @@ The view polls every 1.5 seconds. It exposes operational actions and results, no
 
 Registration status is recorded in `registration.json`. A saved agent is not proof of usable inference credits or a completed session. The initial Responses connectivity test returned HTTP 429. A subsequent saved-agent test turn failed with `usage_limit_exceeded`; further paid tests are pending confirmation of credits. No credit purchase was made.
 
-The source `.env` now selects `OPENAI_MODEL=gpt-6-astra`. GPT-6 Responses use low reasoning effort by default (`OPENAI_REASONING_EFFORT` can override it). Ordinary conversation permits up to 2,048 output tokens including reasoning; review permits 1,000. These are per-request token bounds, not an account-wide dollar cap. API-key charges are separate from the user's Codex/ChatGPT subscription. Use local models for routine work and request API reviews deliberately.
+The source `.env` now selects `OPENAI_MODEL=gpt-4o-mini`; astra is blocked at the adapter, budget and agent layers. Responses use low reasoning effort by default (`OPENAI_REASONING_EFFORT` can override it). Ordinary conversation permits up to 2,048 output tokens including reasoning; review permits 1,000. These are per-request token bounds, not an account-wide dollar cap. API-key charges are separate from the user's Codex/ChatGPT subscription. Use local models for routine work and request API reviews deliberately.
 
 Use `Start-Niblit-Connected.cmd` from the Niblit checkout to launch the connected release with the checkout's explicit `.env`. When no custom memory paths are configured, this launcher reuses existing memory/chat/knowledge databases in `dist/niblit`. It leaves the older binaries available. Avoid running two releases against those same stores simultaneously. Disposable verification bypasses this launcher and supplies isolated state with API credentials disabled.
 

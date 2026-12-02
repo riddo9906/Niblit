@@ -1,0 +1,317 @@
+{
+    "contract":  "niblit.mcp-client-profiles/1",
+    "description":  "Curated MCP discovery surfaces. These profiles do not grant authority; Core authenticates each principal and applies the authoritative capability, workspace, scope and approval policy.",
+    "protocol_baseline":  "2025-11-25",
+    "profiles":  {
+                     "gemini.collaborator":  {
+                                                 "enabled":  true,
+                                                 "display_name":  "Gemini Collaborator",
+                                                 "client_family":  "gemini",
+                                                 "expected_principal_ids":  [
+                                                                                "gemini.collaborator"
+                                                                            ],
+                                                 "default_workspace":  "architecture",
+                                                 "allowed_root_ids":  [
+                                                                          "niblit-core",
+                                                                          "niblit-cloud",
+                                                                          "niblit-lean",
+                                                                          "niblit-gemini"
+                                                                      ],
+                                                 "transports":  [
+                                                                    "streamable-http"
+                                                                ],
+                                                 "include_desktop_tools":  false,
+                                                 "expected_tool_count":  19,
+                                                 "tool_allowlist":  [
+                                                                        "niblit_system_status",
+                                                                        "niblit_runtime_doctor",
+                                                                        "niblit_list_capabilities",
+                                                                        "niblit_list_workspaces",
+                                                                        "niblit_search_memory",
+                                                                        "niblit_search_skills",
+                                                                        "niblit_search_research",
+                                                                        "niblit_analyse_market",
+                                                                        "niblit_inspect_repository",
+                                                                        "niblit_list_repositories",
+                                                                        "niblit_security_status",
+                                                                        "niblit_get_task",
+                                                                        "niblit_create_task",
+                                                                        "niblit_request_engineering_change",
+                                                                        "niblit_pause_task",
+                                                                        "niblit_cancel_task",
+                                                                        "niblit_security_audit_saml_static_scan",
+                                                                        "niblit_security_audit_repo_health_scan",
+                                                                        "niblit_security_audit_list_targets"
+                                                                    ],
+                                                 "notes":  "Curated 19-tool Niblit read/proposal surface including the read-only runtime doctor. Gemini receives niblit.read plus governed niblit.tasks.write, niblit.engineering and niblit.research.write. Core remains the authority; consequential mutations require human operator approval. Desktop execution and BountyForge mutation tools are not registered on this Gemini edge."
+                                             },
+                     "chatgpt.user":  {
+                                          "enabled":  true,
+                                          "display_name":  "GPT / ChatGPT Read-only",
+                                          "client_family":  "gpt",
+                                          "expected_principal_ids":  [
+                                                                         "chatgpt.user"
+                                                                     ],
+                                          "default_workspace":  "research",
+                                          "allowed_root_ids":  [
+                                                                   "niblit-core",
+                                                                   "niblit-cloud",
+                                                                   "niblit-lean"
+                                                               ],
+                                          "transports":  [
+                                                             "streamable-http"
+                                                         ],
+                                          "include_desktop_tools":  false,
+                                          "expected_tool_count":  20,
+                                          "tool_allowlist":  [
+                                                                 "niblit_system_status",
+                                                                 "niblit_list_capabilities",
+                                                                 "niblit_list_workspaces",
+                                                                 "niblit_search_memory",
+                                                                 "niblit_search_skills",
+                                                                 "niblit_search_research",
+                                                                 "niblit_analyse_market",
+                                                                 "niblit_inspect_repository",
+                                                                 "niblit_list_repositories",
+                                                                 "niblit_security_status",
+                                                                 "niblit_get_task",
+                                                                 "niblit_create_task",
+                                                                 "niblit_request_engineering_change",
+                                                                 "niblit_pause_task",
+                                                                 "niblit_cancel_task",
+                                                                 "niblit_security_audit_saml_static_scan",
+                                                                 "niblit_security_audit_repo_health_scan",
+                                                                 "niblit_security_audit_list_targets",
+                                                                 "bountyforge_doctor",
+                                                                 "bountyforge_ledger_status"
+                                                             ],
+                                          "notes":  "Discovery surface includes read-only BountyForge diagnostics. chatgpt.user remains niblit.read only; Core controls visibility and denies writes."
+                                      },
+                     "freebuff.agent":  {
+                                            "enabled":  true,
+                                            "display_name":  "Freebuff Agent",
+                                            "client_family":  "freebuff",
+                                            "expected_principal_ids":  [
+                                                                           "freebuff.agent"
+                                                                       ],
+                                            "default_workspace":  "planning",
+                                            "allowed_root_ids":  [
+                                                                     "niblit-core",
+                                                                     "niblit-cloud",
+                                                                     "niblit-lean",
+                                                                     "niblit-gemini"
+                                                                 ],
+                                            "transports":  [
+                                                               "stdio",
+                                                               "streamable-http"
+                                                           ],
+                                            "include_desktop_tools":  false,
+                                            "expected_tool_count":  22,
+                                            "tool_allowlist":  [
+                                                                   "niblit_system_status",
+                                                                   "niblit_list_capabilities",
+                                                                   "niblit_list_workspaces",
+                                                                   "niblit_search_memory",
+                                                                   "niblit_search_skills",
+                                                                   "niblit_search_research",
+                                                                   "niblit_analyse_market",
+                                                                   "niblit_inspect_repository",
+                                                                   "niblit_list_repositories",
+                                                                   "niblit_security_status",
+                                                                   "niblit_get_task",
+                                                                   "niblit_create_task",
+                                                                   "niblit_request_engineering_change",
+                                                                   "niblit_pause_task",
+                                                                   "niblit_cancel_task",
+                                                                   "niblit_security_audit_saml_static_scan",
+                                                                   "niblit_security_audit_repo_health_scan",
+                                                                   "niblit_security_audit_list_targets",
+                                                                   "bountyforge_doctor",
+                                                                   "bountyforge_ledger_status",
+                                                                   "niblit_mt5_account_snapshot",
+                                                                   "niblit_gguf_inference"
+                                                               ],
+                                            "notes":  "Task proposals remain governed task-ledger mutations; task engine and facade enforce ownership and scopes. Includes Core-owned position-free MT5 account telemetry and bounded inference-only Core-to-Cloud GGUF routing; inference cannot invoke tools or dispatch trades."
+                                        },
+                     "freebuff.engineering_operator":  {
+                                                           "enabled":  true,
+                                                           "display_name":  "Freebuff Engineering Operator",
+                                                           "client_family":  "freebuff",
+                                                           "expected_principal_ids":  [
+                                                                                          "freebuff.engineering_operator"
+                                                                                      ],
+                                                           "default_workspace":  "code",
+                                                           "allowed_root_ids":  [
+                                                                                    "niblit-core",
+                                                                                    "niblit-cloud",
+                                                                                    "niblit-lean",
+                                                                                    "niblit-gemini"
+                                                                                ],
+                                                           "transports":  [
+                                                                              "stdio",
+                                                                              "streamable-http"
+                                                                          ],
+                                                           "include_desktop_tools":  true,
+                                                           "expected_tool_count":  27,
+                                                           "tool_allowlist":  [
+                                                                                  "niblit_system_status",
+                                                                                  "niblit_list_capabilities",
+                                                                                  "niblit_list_workspaces",
+                                                                                  "niblit_search_memory",
+                                                                                  "niblit_search_skills",
+                                                                                  "niblit_search_research",
+                                                                                  "niblit_analyse_market",
+                                                                                  "niblit_inspect_repository",
+                                                                                  "niblit_list_repositories",
+                                                                                  "niblit_security_status",
+                                                                                  "niblit_get_task",
+                                                                                  "niblit_create_task",
+                                                                                  "niblit_request_engineering_change",
+                                                                                  "niblit_pause_task",
+                                                                                  "niblit_cancel_task",
+                                                                                  "niblit_security_audit_saml_static_scan",
+                                                                                  "niblit_security_audit_repo_health_scan",
+                                                                                  "niblit_security_audit_list_targets",
+                                                                                  "bountyforge_doctor",
+                                                                                  "bountyforge_ledger_status",
+                                                                                  "desktop_list_dir",
+                                                                                  "desktop_read_file",
+                                                                                  "desktop_write_file",
+                                                                                  "desktop_run_bounded_command",
+                                                                                  "bountyforge_workspace_clean",
+                                                                                  "bountyforge_package",
+                                                                                  "bountyforge_submit"
+                                                                              ],
+                                                           "notes":  "Engineering discovery only. Desktop mutations and BountyForge mutation tools remain Core-gated and require the operator\u0027s approval authority; this principal cannot self-approve."
+                                                       },
+                     "niblit.gguf.local":  {
+                                               "enabled":  false,
+                                               "display_name":  "Niblit / GGUF Local Agent",
+                                               "client_family":  "niblit-local",
+                                               "expected_principal_ids":  [
+                                                                              "niblit.gguf.local"
+                                                                          ],
+                                               "default_workspace":  "market",
+                                               "allowed_root_ids":  [
+                                                                        "niblit-core",
+                                                                        "niblit-cloud",
+                                                                        "niblit-lean"
+                                                                    ],
+                                               "transports":  [
+                                                                  "stdio"
+                                                              ],
+                                               "include_desktop_tools":  false,
+                                               "expected_tool_count":  20,
+                                               "tool_allowlist":  [
+                                                                      "niblit_system_status",
+                                                                      "niblit_list_capabilities",
+                                                                      "niblit_list_workspaces",
+                                                                      "niblit_search_memory",
+                                                                      "niblit_search_skills",
+                                                                      "niblit_search_research",
+                                                                      "niblit_analyse_market",
+                                                                      "niblit_inspect_repository",
+                                                                      "niblit_list_repositories",
+                                                                      "niblit_security_status",
+                                                                      "niblit_get_task",
+                                                                      "niblit_create_task",
+                                                                      "niblit_request_engineering_change",
+                                                                      "niblit_pause_task",
+                                                                      "niblit_cancel_task",
+                                                                      "niblit_security_audit_saml_static_scan",
+                                                                      "niblit_security_audit_repo_health_scan",
+                                                                      "niblit_security_audit_list_targets",
+                                                                      "bountyforge_doctor",
+                                                                      "bountyforge_ledger_status"
+                                                                  ],
+                                               "notes":  "Disabled until a dedicated least-privilege principal and token issuance path are registered. Never reuse the human.operator principal for a model."
+                                           },
+                     "external.readonly":  {
+                                               "enabled":  false,
+                                               "display_name":  "External MCP Read-only",
+                                               "client_family":  "external",
+                                               "expected_principal_ids":  [
+
+                                                                          ],
+                                               "default_workspace":  "research",
+                                               "allowed_root_ids":  [
+                                                                        "niblit-core"
+                                                                    ],
+                                               "transports":  [
+                                                                  "streamable-http"
+                                                              ],
+                                               "include_desktop_tools":  false,
+                                               "expected_tool_count":  18,
+                                               "tool_allowlist":  [
+                                                                      "niblit_system_status",
+                                                                      "niblit_list_capabilities",
+                                                                      "niblit_list_workspaces",
+                                                                      "niblit_search_memory",
+                                                                      "niblit_search_skills",
+                                                                      "niblit_search_research",
+                                                                      "niblit_analyse_market",
+                                                                      "niblit_inspect_repository",
+                                                                      "niblit_list_repositories",
+                                                                      "niblit_security_status",
+                                                                      "niblit_get_task",
+                                                                      "niblit_create_task",
+                                                                      "niblit_request_engineering_change",
+                                                                      "niblit_pause_task",
+                                                                      "niblit_cancel_task",
+                                                                      "niblit_security_audit_saml_static_scan",
+                                                                      "niblit_security_audit_repo_health_scan",
+                                                                      "niblit_security_audit_list_targets"
+                                                                  ],
+                                               "notes":  "Disabled until an external principal is explicitly registered and reviewed."
+                                           },
+                     "localmodel.agent":  {
+                                              "enabled":  true,
+                                              "display_name":  "Niblit Local Model Agent",
+                                              "client_family":  "local-model",
+                                              "expected_principal_ids":  [
+                                                                             "localmodel.agent"
+                                                                         ],
+                                              "default_workspace":  "code",
+                                              "allowed_root_ids":  [
+                                                                       "niblit-core",
+                                                                       "niblit-cloud",
+                                                                       "niblit-lean",
+                                                                       "niblit-gemini",
+                                                                       "niblit-ui",
+                                                                       "niblit-integrations",
+                                                                       "bountyforge"
+                                                                   ],
+                                              "transports":  [
+                                                                 "stdio"
+                                                             ],
+                                              "include_desktop_tools":  true,
+                                              "expected_tool_count":  23,
+                                              "tool_allowlist":  [
+                                                                     "niblit_system_status",
+                                                                     "niblit_list_capabilities",
+                                                                     "niblit_list_workspaces",
+                                                                     "niblit_search_memory",
+                                                                     "niblit_search_skills",
+                                                                     "niblit_search_research",
+                                                                     "niblit_analyse_market",
+                                                                     "niblit_inspect_repository",
+                                                                     "niblit_list_repositories",
+                                                                     "niblit_security_status",
+                                                                     "niblit_get_task",
+                                                                     "niblit_create_task",
+                                                                     "niblit_request_engineering_change",
+                                                                     "niblit_pause_task",
+                                                                     "niblit_cancel_task",
+                                                                     "niblit_security_audit_saml_static_scan",
+                                                                     "niblit_security_audit_repo_health_scan",
+                                                                     "niblit_security_audit_list_targets",
+                                                                     "bountyforge_doctor",
+                                                                     "bountyforge_ledger_status",
+                                                                     "desktop_list_dir",
+                                                                     "desktop_read_file",
+                                                                     "desktop_write_file"
+                                                                 ],
+                                              "notes":  "Shared local-agent MCP surface for Ollama and llama.cpp. Includes Niblit skills/search, repository and BountyForge read diagnostics, task/research/engineering proposals, and Core desktop list/read/write tools. desktop_write_file requires a Core-issued one-time approval bound to principal/tool/workspace/target/content digest. No desktop command execution, no approve scope, no MT5 account snapshot, no order or broker tools."
+                                          }
+                 }
+}

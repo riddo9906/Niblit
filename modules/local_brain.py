@@ -70,7 +70,7 @@ _NIBLIT_RUNTIME_HEALTH_TTL: float = getenv_float("NIBLIT_RUNTIME_HEALTH_TTL", 10
 _NIBLIT_RUNTIME_RESTART_MAX: int = getenv_int("NIBLIT_RUNTIME_RESTART_MAX", 5)
 _NIBLIT_RUNTIME_BACKOFF_INIT: float = getenv_float("NIBLIT_RUNTIME_BACKOFF_INIT", 1.0)
 _NIBLIT_RUNTIME_BACKOFF_MAX: float = getenv_float("NIBLIT_RUNTIME_BACKOFF_MAX", 60.0)
-_NIBLIT_CLOUD_SERVER_PRIMARY_PORT: int = getenv_int("NIBLIT_CLOUD_SERVER_PRIMARY_PORT", 8000)
+_NIBLIT_CLOUD_SERVER_PRIMARY_PORT: int = getenv_int("NIBLIT_CLOUD_SERVER_PRIMARY_PORT", 8791)
 
 # Legacy env vars kept for backwards compatibility
 _NIBLIT_LLAMA_SERVER_URL: str = getenv_str("NIBLIT_LLAMA_SERVER_URL", "http://127.0.0.1:8080")
@@ -88,8 +88,8 @@ _GGUF_CHAT_TEMPLATE: str = getenv_str("NIBLIT_GGUF_CHAT_TEMPLATE", "qwen").lower
 _GGUF_STOP_TOKENS_STR: str = os.environ.get("NIBLIT_GGUF_STOP_TOKENS", "").strip()
 
 # Model paths (legacy — now managed by CloudRuntime)
-_WINDOWS_MODEL_ROOT = r"C:\Users\Riyaad\llama_migration\models"
-_WINDOWS_LLAMA_CPP_ROOT = r"C:\Users\Riyaad\llama_migration\llama.cpp"
+_WINDOWS_MODEL_ROOT = r"D:\models"
+_WINDOWS_LLAMA_CPP_ROOT = r"D:\NiblitAIOS\toolchains\llama.cpp"
 _QWEN_MODEL_FILENAME = "qwen2.5-coder-3b-instruct-q4_k_m.gguf"
 _LLAMA_MODEL_FILENAME = "Llama-3.2-1B-Instruct-Q4_K_M.gguf"
 _DEFAULT_LOCAL_PRESET = "llama3"

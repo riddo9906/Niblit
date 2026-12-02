@@ -92,6 +92,37 @@ $('ft-research-refresh').onclick=refreshFTResearch;setInterval(()=>{if(!document
 
 function renderOnline(r){if(!r)return;$('online-state').textContent=`${r.state} · ${r.settled??0} settled forecasts · ${r.manager?.reason||r.limits||''}`;$('online-report').textContent=JSON.stringify(r,null,2);}
 
+function renderLiveExecution(st){
+ const statusEl=$('desk-live-execution-status'),reasonEl=$('desk-live-kill-reason'),badge=$('live-kill-badge'),detail=$('live-execution-detail');
+ if(!statusEl||!badge||!detail)return;
+ const tripped=Boolean(st?.kill_switch_tripped),ready=Boolean(st?.ready_for_live),enabled=Boolean(st?.live_enabled);
+ statusEl.textContent=tripped?'KILL SWITCH TRIPPED':ready?'LIVE READY':enabled?'GATED / NOT READY':'LIVE DISABLED';
+ if(reasonEl)reasonEl.textContent=tripped?(st.kill_switch_reason||'Active trip'):(st?.circuit_breaker_open?'Circuit breaker open':'Kill switch clear');
+ badge.textContent=tripped?'Kill switch: TRIPPED':'Kill switch: CLEAR';
+ badge.classList.toggle('active',!tripped&&enabled);
+ badge.classList.toggle('tripped',tripped);
+ detail.textContent=`enabled=${enabled} · transport=${Boolean(st?.transport_wired)} · binding=${Boolean(st?.binding_configured)} · unresolved=${st?.unresolved_tickets??0} · failures=${st?.consecutive_failures??0}`;
+ if($('live-kill-trip'))$('live-kill-trip').disabled=tripped;
+ if($('live-kill-clear'))$('live-kill-clear').disabled=!tripped;
+}
+let liveStatusBusy=false;
+async function refreshLiveExecution(){
+ if(liveStatusBusy)return;
+ liveStatusBusy=true;
+ try{renderLiveExecution(await request('/api/mt5/live/status'));}
+ catch(e){if($('desk-live-execution-status'))$('desk-live-execution-status').textContent='Status error';if($('live-execution-detail'))$('live-execution-detail').textContent=e.message;}
+ finally{liveStatusBusy=false;}
+}
+if($('live-kill-trip'))$('live-kill-trip').onclick=async()=>{
+ try{const r=await request('/api/mt5/live/kill-switch/trip',{reason:($('live-kill-reason')?.value||'Manual trading desk kill-switch trip').trim()||'Manual trading desk kill-switch trip'});renderLiveExecution(r.status||await request('/api/mt5/live/status'));}
+ catch(e){if($('live-execution-detail'))$('live-execution-detail').textContent=e.message;}
+};
+if($('live-kill-clear'))$('live-kill-clear').onclick=async()=>{
+ try{const r=await request('/api/mt5/live/kill-switch/clear',{});renderLiveExecution(r.status||await request('/api/mt5/live/status'));}
+ catch(e){if($('live-execution-detail'))$('live-execution-detail').textContent=e.message;}
+};
+setInterval(()=>{if(!document.hidden)void refreshLiveExecution();},15000);void refreshLiveExecution();
+
 let positionIntelligenceBusy=false;
 async function refreshPositionIntelligence(){
  if(positionIntelligenceBusy)return;

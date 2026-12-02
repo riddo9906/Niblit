@@ -2,7 +2,7 @@
 """Fix indentation in main.py instrumentation."""
 import re
 
-content = open(r'c:/Users/Riyaad/Documents/GitHub/Niblit/main.py', 'r', encoding='utf-8').read()
+content = open(r'D:/NiblitAIOS/repositories/Niblit/main.py', 'r', encoding='utf-8').read()
 
 # Fix lines 1415-1421 - the try block around ui_result.wait
 old_block = '''                    _BOOT_STATUS.sidecar_status = getattr(_BOOT_STATUS, "sidecar_status", "active")
@@ -25,7 +25,7 @@ new_block = '''                    _BOOT_STATUS.sidecar_status = getattr(_BOOT_S
 
 if old_block in content:
     content = content.replace(old_block, new_block)
-    with open(r'c:/Users/Riyaad/Documents/GitHub/Niblit/main.py', 'w', encoding='utf-8') as f:
+    with open(r'D:/NiblitAIOS/repositories/Niblit/main.py', 'w', encoding='utf-8') as f:
         f.write(content)
     print("Fixed indentation for ui_result.wait() instrumentation")
 else:

@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://niblit.local/contracts/niblit.memory-record/1",
+  "title": "niblit.memory-record/1",
+  "description": "A versioned, evidence-aware memory record. Quantities carry a unit; recorded time and validity are separate fields.",
+  "type": "object",
+  "required": ["contract", "memory_id", "version", "memory_type", "subject", "predicate", "object", "validity", "epistemic_status", "provenance", "lifecycle"],
+  "additionalProperties": false,
+  "properties": {
+    "contract": {"const": "niblit.memory-record/1"},
+    "memory_id": {"type": "string", "pattern": "^memory-[a-f0-9]{16}$"},
+    "version": {"type": "integer", "minimum": 1},
+    "memory_type": {"enum": ["working", "episodic", "semantic", "procedural", "prospective", "evidence"]},
+    "subject": {
+      "type": "object",
+      "required": ["entity_id", "name", "entity_type"],
+      "additionalProperties": false,
+      "properties": {
+        "entity_id": {"type": "string", "pattern": "^entity-[a-f0-9]{16}$"},
+        "name": {"type": "string", "minLength": 1},
+        "entity_type": {"type": "string", "minLength": 1},
+        "aliases": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "predicate": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,63}$"},
+    "object": {
+      "type": "object",
+      "required": ["property"],
+      "properties": {
+        "property": {"type": "string"},
+        "value": {"type": "number"},
+        "unit": {"type": "string", "minLength": 1},
+        "dimension": {"type": "string"},
+        "kind": {"enum": ["statement", "measurement"]},
+        "text": {"type": "string"},
+        "condition": {"type": "object"}
+      }
+    },
+    "validity": {
+      "type": "object",
+      "required": ["recorded_at"],
+      "properties": {
+        "valid_from": {"type": ["number", "null"]},
+        "valid_until": {"type": ["number", "null"]},
+        "recorded_at": {"type": "number"},
+        "expires_at": {"type": "number"},
+        "due_at": {"type": "number"}
+      }
+    },
+    "epistemic_status": {
+      "type": "object",
+      "required": ["classification", "confidence_method"],
+      "properties": {
+        "classification": {"enum": ["source_supported", "user_supplied", "system_observed", "model_interpretation"]},
+        "confidence_method": {"type": "string"},
+        "limitations": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["research_id", "source_ids", "evidence_ids"],
+      "properties": {
+        "research_id": {"type": ["string", "null"]},
+        "source_ids": {"type": "array", "items": {"type": "string"}},
+        "evidence_ids": {"type": "array", "items": {"type": "string"}},
+        "trace_id": {"type": ["string", "null"]}
+      }
+    },
+    "lifecycle": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {"enum": ["active", "superseded", "archived", "expired", "deleted"]},
+        "supersedes": {"type": ["integer", "null"]},
+        "superseded_by": {"type": ["integer", "null"]}
+      }
+    },
+    "record_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "recorded_at": {"type": "number"},
+    "evidence": {"type": "array", "items": {"type": "object"}},
+    "relations": {"type": "array", "items": {"type": "object"}},
+    "history": {"type": "array", "items": {"type": "object"}},
+    "retrieval": {"type": "object"}
+  }
+}

@@ -81,6 +81,10 @@ class DemoSession(BaseModel):
     opportunity_id: str | None = Field(default=None, max_length=250)
 
 
+class LiveKillSwitchAction(BaseModel):
+    reason: str = Field(default='Manual trading desk kill-switch trip', min_length=1, max_length=240)
+
+
 class Desk:
     def __init__(self, root=ROOT, transport=None, *, config_path=None, api_base=None, native_demo_delivery=False):
         self.root = Path(root)
@@ -124,7 +128,7 @@ class Desk:
         if payload is not None:
             if (not self.native_demo_delivery or os.getenv('NIBLIT_DESKTOP_OBSERVATION_ONLY')=='1'
                     or path not in ('forceenter','forceexit') or not callable(guard) or not ticket):
-                raise PermissionError('Native Freqtrade delivery requires an explicitly enabled Core-managed scope')
+                raise PermissionError('EXECUTION_DENIED: native Freqtrade delivery requires an explicitly enabled Core-managed scope')
             private,_=self.connection();config=self.configuration()
             if private.get('dry_run') is not True or config.get('dry_run') is not True or config.get('strategy')!='NiblitCoreManaged' or config.get('state')!='running':
                 raise FreqtradeRejection('Verified running CoreManaged dry-run identity required; nothing submitted')
@@ -539,6 +543,9 @@ def create_app(desk=None, mt5=None, core_hosted=False):
     mt5 = mt5 or MT5Bridge()
     from modules.mt5_orders import DemoOrders
     mt5_orders = DemoOrders(mt5,desk.path.parent/'mt5-orders.sqlite3')
+    from modules.mt5_live_orders import LiveOrders
+    mt5_live_orders = LiveOrders(mt5,desk.path.parent/'mt5-live-orders.sqlite3')
+    app.state.mt5_live_orders = mt5_live_orders
     from modules.demo_autotrader import DemoAutotrader
     def demo_outcome_sink(identity, body):
         # Reuse Core's durable episodic outbox; no paid model request.
@@ -665,6 +672,28 @@ def create_app(desk=None, mt5=None, core_hosted=False):
     def mt5_reconcile():
         try: return mt5_orders.reconcile()
         except Exception: raise HTTPException(503,'Broker deal evidence unavailable')
+
+    @app.get('/api/mt5/live/status')
+    def mt5_live_status():
+        try: return mt5_live_orders.status()
+        except Exception: raise HTTPException(503,'Live execution status unavailable')
+
+    @app.post('/api/mt5/live/kill-switch/trip')
+    def mt5_live_kill_switch_trip(body:LiveKillSwitchAction):
+        try:
+            res = mt5_live_orders.kill_switch.trip(body.reason)
+            mt5_live_orders._audit('kill_switch_tripped', None, res)
+            return {**res, 'status': mt5_live_orders.status()}
+        except Exception as exc: raise HTTPException(503,str(exc) or 'Unable to trip live kill switch')
+
+    @app.post('/api/mt5/live/kill-switch/clear')
+    def mt5_live_kill_switch_clear():
+        try:
+            res = mt5_live_orders.kill_switch.clear()
+            mt5_live_orders._audit('kill_switch_cleared', None, res)
+            return {**res, 'status': mt5_live_orders.status()}
+        except PermissionError as exc: raise HTTPException(409,str(exc))
+        except Exception as exc: raise HTTPException(503,str(exc) or 'Unable to clear live kill switch')
 
     @app.middleware('http')
     async def guard(request:Request, call_next):

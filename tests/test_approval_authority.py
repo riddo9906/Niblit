@@ -1,0 +1,114 @@
+"""Tests for Core-owned canonical, single-use operator approvals."""
+from __future__ import annotations
+
+import pytest
+
+from modules import approval_authority as authority
+
+
+@pytest.fixture()
+def approval_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(authority, "_database_path",
+                        lambda: tmp_path / "core-approvals.sqlite3")
+    monkeypatch.setattr(authority, "_record_core_audit", lambda *args, **kwargs: True)
+    return tmp_path / "core-approvals.sqlite3"
+
+
+def binding(action=None):
+    return {
+        "principal_id": "human.operator",
+        "tool_name": "desktop_write_file",
+        "workspace_root": r"D:\NiblitAIOS\repositories\Niblit",
+        "action": action or {
+            "target_path": r"D:\NiblitAIOS\repositories\Niblit\notes\approved.txt",
+            "mode": "create",
+            "content_sha256": "a" * 64,
+        },
+    }
+
+
+def issue():
+    value = binding()
+    return authority.issue_approval(
+        principal_id=value["principal_id"],
+        tool_name=value["tool_name"],
+        workspace_root=value["workspace_root"],
+        action=value["action"],
+        ttl_seconds=120,
+    )
+
+
+def consume(approval_id, value=None, now=None):
+    value = value or binding()
+    return authority.consume_approval(
+        approval_id=approval_id,
+        principal_id=value["principal_id"],
+        tool_name=value["tool_name"],
+        workspace_root=value["workspace_root"],
+        action=value["action"],
+        now=now,
+    )
+
+
+def test_canonical_digest_is_order_independent():
+    first = {"target": "a", "content": {"b": 2, "a": 1}}
+    second = {"content": {"a": 1, "b": 2}, "target": "a"}
+    assert authority.canonical_action_digest(
+        principal_id="p", tool_name="t", workspace_root="r", action=first
+    ) == authority.canonical_action_digest(
+        principal_id="p", tool_name="t", workspace_root="r", action=second
+    )
+
+
+def test_approval_binds_principal_tool_workspace_and_action(approval_db):
+    entry = issue()
+    assert consume(entry["approval_id"])["consumed"] is True
+    with pytest.raises(authority.ApprovalAuthorityError) as replay:
+        consume(entry["approval_id"])
+    assert replay.value.code == "approval_replayed"
+
+
+def test_digest_mismatch_does_not_consume_valid_approval(approval_db):
+    entry = issue()
+    altered = binding({"target_path": "different.txt", "mode": "create",
+                       "content_sha256": "b" * 64})
+    with pytest.raises(authority.ApprovalAuthorityError) as mismatch:
+        consume(entry["approval_id"], altered)
+    assert mismatch.value.code == "approval_digest_mismatch"
+    assert consume(entry["approval_id"])["consumed"] is True
+
+
+def test_principal_tool_and_workspace_mismatch_are_denied(approval_db):
+    entry = issue()
+    wrong_principal = binding()
+    wrong_principal["principal_id"] = "gemini.collaborator"
+    with pytest.raises(authority.ApprovalAuthorityError) as principal_error:
+        consume(entry["approval_id"], wrong_principal)
+    assert principal_error.value.code == "approval_principal_mismatch"
+
+    entry2 = issue()
+    wrong_tool = binding()
+    wrong_tool["tool_name"] = "desktop_run_bounded_command"
+    with pytest.raises(authority.ApprovalAuthorityError) as tool_error:
+        consume(entry2["approval_id"], wrong_tool)
+    assert tool_error.value.code == "approval_tool_mismatch"
+
+    entry3 = issue()
+    wrong_root = binding()
+    wrong_root["workspace_root"] = r"D:\NiblitAIOS\repositories\niblit-cloud-server"
+    with pytest.raises(authority.ApprovalAuthorityError) as root_error:
+        consume(entry3["approval_id"], wrong_root)
+    assert root_error.value.code == "approval_workspace_mismatch"
+
+
+def test_expired_approval_is_marked_expired(approval_db):
+    entry = issue()
+    with pytest.raises(authority.ApprovalAuthorityError) as expired:
+        consume(entry["approval_id"], now=entry["expires_at"] + 1)
+    assert expired.value.code == "approval_expired"
+
+def test_pending_approval_queue_is_read_only_when_store_is_absent(tmp_path, monkeypatch):
+    target = tmp_path / "not-created" / "approvals.sqlite3"
+    monkeypatch.setattr(authority, "_database_path", lambda: target)
+    assert authority.pending_approvals() == []
+    assert not target.parent.exists()

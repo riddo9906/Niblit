@@ -1,0 +1,43 @@
+{
+  "skill_id": "niblit.skill.bountyforge_workflow",
+  "name": "BountyForge Workflow",
+  "version": "1.0.0",
+  "description": "Governed BountyForge operation: doctor readiness, read-only ledger/scan, and approval-gated workspace, package and submit flows.",
+  "domain": "software_engineering",
+  "instructions": "SKILL.md",
+  "trust_state": "first_party",
+  "enabled": true,
+  "allowed_workspaces": [
+    "chat",
+    "command",
+    "code",
+    "architecture",
+    "research",
+    "planning"
+  ],
+  "required_capabilities": [],
+  "optional_capabilities": [
+    "mcp_bountyforge_doctor",
+    "mcp_bountyforge_ledger_status",
+    "mcp_bountyforge_workspace_clean",
+    "mcp_bountyforge_package",
+    "mcp_bountyforge_submit"
+  ],
+  "permissions": [
+    "repository.read"
+  ],
+  "constraints": [
+    "Run doctor before any packaging or submission work",
+    "Keep repository paths absolute and inside the canonical BountyForge tree",
+    "Never treat a WARN check as readiness or as permission to bypass the gate",
+    "Never pass --publish or --check through the MCP surface",
+    "Never read, log or reproduce secrets, tokens, keys or .env contents",
+    "Mutations require the operator approval authority and a one-time approval_id"
+  ],
+  "success_criteria": [
+    "Doctor output reports every check with PASS/WARN/FAIL and a summary",
+    "Packaged submissions always carry approvedForPush=false",
+    "Blocked gate verdicts are reported with the exact rule ids and no bundle is claimed as success",
+    "Workspace cleanup is reflected in the ledger"
+  ]
+}

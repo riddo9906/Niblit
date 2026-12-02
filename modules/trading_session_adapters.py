@@ -104,6 +104,14 @@ class MT5SessionAdapter:
         if account.trade_mode!=api.ACCOUNT_TRADE_MODE_DEMO:raise PermissionError('MT5 demo identity required for readback')
         return {'account':self.bridge.identity(account),'environment':'demo'}
 
+    def market_bars(self, symbol, *, timeframe="5m", bars=300):
+        """Position-free market data projection used by the Market API."""
+        return self.bridge.market_bars(symbol, timeframe=timeframe, bars=bars)
+
+    def account_projection(self):
+        """Sanitized account/terminal telemetry; never enumerates positions or orders."""
+        return self.bridge.account_projection()
+
     def snapshot(self,symbol):
         s=self.bridge.snapshot(symbol,include_context=True);api,account,terminal=self.bridge.connect()
         binding=self.bridge.account_record(api,account,terminal)

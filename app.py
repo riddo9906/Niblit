@@ -1733,10 +1733,25 @@ async def _lifespan(_application: "FastAPI"):
             pass
 
 
+# Browser origins allowed to call the legacy AIOS app. A wildcard here let any
+# page on the internet drive a loopback service that executes local tools.
+_NIBLIT_AIOS_CORS_ORIGINS = [
+    o.strip()
+    for o in os.environ.get(
+        "NIBLIT_AIOS_CORS_ORIGINS",
+        "http://127.0.0.1:8765,http://localhost:8765,"
+        "http://127.0.0.1:5173,http://localhost:5173,"
+        "http://127.0.0.1:4173,http://localhost:4173,"
+        "tauri://localhost,http://tauri.localhost,https://tauri.localhost",
+    ).split(",")
+    if o.strip()
+]
+
 app = FastAPI(title="Niblit AIOS", docs_url=None, redoc_url=None, lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_NIBLIT_AIOS_CORS_ORIGINS,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -2878,6 +2893,9 @@ except Exception as _mcp_exc:
 if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", 8080))
-    print(f"Starting Niblit Web AI on http://0.0.0.0:{port}")
-    uvicorn.run("app:app", host="0.0.0.0", port=port,
+    # Loopback by default: this entrypoint bypasses the supervisor, so a
+    # wildcard bind here would be an ungoverned network listener.
+    host = os.environ.get("NIBLIT_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    print(f"Starting Niblit Web AI on http://{host}:{port}")
+    uvicorn.run("app:app", host=host, port=port,
                 reload=os.environ.get("APP_DEBUG", "0") == "1")

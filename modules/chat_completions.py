@@ -120,6 +120,9 @@ class CompletionResult:
     graph_rag_stats: Dict[str, int] = field(default_factory=dict)
     """Per-tier retrieval hit counts from GraphRAGPipeline.query()."""
 
+    retrieval_stats: Dict[str, int] = field(default_factory=dict)
+    """Per-source hit counts from the fused passage/fact retrieval service."""
+
 
 # ---------------------------------------------------------------------------
 # ChatCompletions
@@ -153,10 +156,12 @@ class ChatCompletions:
         max_history: int = _MAX_HISTORY,
         max_context_chars: int = _MAX_CONTEXT_CHARS,
         system_persona: str = _SYSTEM_PERSONA,
+        retrieval: Any = None,
     ) -> None:
         self._pm = llm_provider_manager
         self._chat_mem = llm_chat_memory
         self._grp = graph_rag_pipeline
+        self._retrieval = retrieval
         self.max_history = max_history
         self.max_context_chars = max_context_chars
         self.system_persona = system_persona
@@ -225,6 +230,12 @@ class ChatCompletions:
             system_prompt_from_rag if has_graph_hits
             else plain_context
         )
+        # Passages from the fused retrieval service sit alongside the tiered
+        # graph context: the graph supplies verified facts, the passage index
+        # supplies lexical evidence for everything that is not a fact.
+        passage_block, retrieval_stats = self._passage_block(question, top_k=top_k)
+        if passage_block:
+            knowledge_block = (knowledge_block + "\n\n" + passage_block).strip()
         knowledge_block = knowledge_block[:self.max_context_chars]
 
         prompt = self._build_prompt(question, knowledge_block)
@@ -266,6 +277,7 @@ class ChatCompletions:
             conversation_id=conversation_id,
             latency_ms=round(latency_ms, 1),
             graph_rag_stats=gr_stats,
+            retrieval_stats=retrieval_stats,
         )
 
     def chat_history(self, limit: int = 20) -> List[Dict[str, str]]:
@@ -343,6 +355,38 @@ class ChatCompletions:
     # ------------------------------------------------------------------
     # Internal: knowledge retrieval
     # ------------------------------------------------------------------
+
+    def _passage_block(self, question: str, top_k: int = 5) -> tuple[str, Dict[str, int]]:
+        """Render lexical passages from the fused retrieval service.
+
+        Returns ``(block, provenance)``; ``block`` is empty when no retrieval
+        service is wired or the index has no match.
+        """
+        if self._retrieval is None:
+            return "", {}
+        try:
+            result = self._retrieval.search(question, top_k=top_k, sources=("passages",))
+        except Exception as exc:
+            log.debug("[ChatCompletions] Passage retrieval failed: %s", exc)
+            return "", {}
+        hits = result.get("hits", [])
+        provenance = {str(k): int(v) for k, v in result.get("provenance", {}).items()}
+        if not hits:
+            return "", provenance
+        lines = ["Retrieved passages (BM25 + proximity + PageRank):"]
+        total = len(lines[0])
+        budget = max(400, self.max_context_chars // 2)
+        for hit in hits:
+            text = " ".join(str(hit.get("text", "")).split())
+            if not text:
+                continue
+            url = str(hit.get("url", "") or "")
+            entry = f"- {text[:300]}" + (f" — {url}" if url else "")
+            if total + len(entry) > budget:
+                break
+            lines.append(entry)
+            total += len(entry)
+        return ("\n".join(lines) + "\n") if len(lines) > 1 else "", provenance
 
     def _graph_rag_query(self, question: str, top_k: int = 5) -> Dict[str, Any]:
         pipeline = self._get_pipeline()
@@ -478,10 +522,22 @@ _instance: Optional[ChatCompletions] = None
 _singleton_lock = threading.Lock()
 
 
+def _default_retrieval() -> Any:
+    """Shared fused retrieval service, or ``None`` when it cannot be built."""
+    try:
+        from modules.retrieval_service import get_retrieval_service
+
+        return get_retrieval_service()
+    except Exception as exc:
+        log.debug("[ChatCompletions] Retrieval service unavailable: %s", exc)
+        return None
+
+
 def get_chat_completions(
     llm_provider_manager: Any = None,
     llm_chat_memory: Any = None,
     graph_rag_pipeline: Any = None,
+    retrieval: Any = None,
     **kwargs: Any,
 ) -> ChatCompletions:
     """Return (and lazily create) the process-wide ChatCompletions singleton.
@@ -497,6 +553,7 @@ def get_chat_completions(
                     llm_provider_manager=llm_provider_manager,
                     llm_chat_memory=llm_chat_memory,
                     graph_rag_pipeline=graph_rag_pipeline,
+                    retrieval=retrieval if retrieval is not None else _default_retrieval(),
                     **kwargs,
                 )
                 log.debug("[ChatCompletions] Singleton created")

@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://niblit.local/contracts/governance/workspace-selection.v1.schema.json",
+  "title": "Niblit Designated Workspace Selection",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "version",
+    "default_workspace",
+    "active_root_id",
+    "pinned_root_ids",
+    "allowed_root_ids",
+    "selection_precedence",
+    "workspace_roots",
+    "limits",
+    "allowed_command_profiles_by_workspace",
+    "allowed_command_profiles_by_role",
+    "dirty_tree_policy",
+    "approval_binding"
+  ],
+  "properties": {
+    "contract": {
+      "const": "niblit.workspace-selection/1"
+    },
+    "version": {
+      "const": 1
+    },
+    "default_workspace": {
+      "enum": [
+        "chat",
+        "code",
+        "architecture",
+        "research",
+        "planning",
+        "market",
+        "command",
+        "learning",
+        "business",
+        "construction",
+        "creativity"
+      ]
+    },
+    "active_root_id": {
+      "enum": [
+        "niblit-core",
+        "niblit-cloud",
+        "niblit-lean",
+        "niblit-gemini"
+      ]
+    },
+    "pinned_root_ids": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "niblit-core",
+          "niblit-cloud",
+          "niblit-lean",
+          "niblit-gemini"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "allowed_root_ids": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "niblit-core",
+          "niblit-cloud",
+          "niblit-lean",
+          "niblit-gemini"
+        ]
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "selection_precedence": {
+      "const": [
+        "explicit_step_or_tool",
+        "session_default",
+        "client_profile_default",
+        "persisted_default",
+        "governed_fallback"
+      ]
+    },
+    "workspace_roots": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": [
+          "niblit-core",
+          "niblit-cloud",
+          "niblit-lean",
+          "niblit-gemini"
+        ]
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_read_lines",
+        "max_read_bytes",
+        "max_directory_entries",
+        "max_command_timeout_seconds",
+        "max_command_output_chars",
+        "max_command_args"
+      ],
+      "properties": {
+        "max_read_lines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "max_read_bytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 1048576
+        },
+        "max_directory_entries": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "max_command_timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "max_command_output_chars": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 40000
+        },
+        "max_command_args": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        }
+      }
+    },
+    "allowed_command_profiles_by_workspace": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "enum": [
+            "git_status",
+            "git_diff",
+            "git_log",
+            "pytest",
+            "pytest_collect",
+            "python_version",
+            "python_script",
+            "node_version",
+            "cargo_check",
+            "go_version",
+            "rg"
+          ]
+        }
+      }
+    },
+    "allowed_command_profiles_by_role": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "enum": [
+            "git_status",
+            "git_diff",
+            "git_log",
+            "pytest",
+            "pytest_collect",
+            "python_version",
+            "python_script",
+            "node_version",
+            "cargo_check",
+            "go_version",
+            "rg"
+          ]
+        }
+      }
+    },
+    "dirty_tree_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "preserve_uncommitted",
+        "preserve_untracked",
+        "forbid_reset_clean_stash_checkout",
+        "forbid_stage_commit_without_operator_authorization"
+      ],
+      "properties": {
+        "preserve_uncommitted": {
+          "const": true
+        },
+        "preserve_untracked": {
+          "const": true
+        },
+        "forbid_reset_clean_stash_checkout": {
+          "const": true
+        },
+        "forbid_stage_commit_without_operator_authorization": {
+          "const": true
+        }
+      }
+    },
+    "approval_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "observed_current_binding",
+        "target_and_argument_digest_binding",
+        "required_before_mutation_enablement"
+      ],
+      "properties": {
+        "observed_current_binding": {
+          "const": "tool_name_ttl_single_use"
+        },
+        "target_and_argument_digest_binding": {
+          "const": "not_implemented"
+        },
+        "required_before_mutation_enablement": {
+          "const": true
+        }
+      }
+    }
+  }
+}

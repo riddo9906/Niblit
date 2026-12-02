@@ -44,18 +44,23 @@ STAGING_ROOT = Path(os.environ.get("NIBLIT_BUILD_STAGING_DIR", REPO_ROOT / "dist
 # These paths are under dist/ (a sibling of this spec in REPO_ROOT).
 STAGED_CLOUD_DIR = STAGING_ROOT / "cloud"
 STAGED_LEAN_ALGOS_DIR = STAGING_ROOT / "lean-algos"
+STAGED_LEAN_ANALYSIS_DIR = STAGING_ROOT / "lean-analysis"
 STAGED_FREQTRADE_DIR = STAGING_ROOT / "freqtrade"
 STAGED_TAURI_EXE = STAGING_ROOT / "niblit-ui.exe"
+STAGED_MCP_DIR = STAGING_ROOT / "niblit-mcp-gateway"
 
 # A desktop release must never silently omit a required staged service.
 _exe_suffix = ".exe" if os.name == "nt" else ""
 for _required in (
     STAGED_TAURI_EXE,
     STAGED_CLOUD_DIR / f"niblit-cloud{_exe_suffix}",
+    STAGED_CLOUD_DIR / "_internal" / "llama-runtime" / f"llama-server{_exe_suffix}",
     STAGED_LEAN_ALGOS_DIR / f"niblit-lean-algos{_exe_suffix}",
+    STAGED_LEAN_ANALYSIS_DIR / f"niblit-lean-analysis{_exe_suffix}",
     STAGED_FREQTRADE_DIR / f"niblit-freqtrade-worker{_exe_suffix}",
     STAGED_FREQTRADE_DIR / 'data/BTC_USDT_USDT-1h-futures.feather',
     STAGED_FREQTRADE_DIR / 'data/ETH_USDT_USDT-1h-futures.feather',
+    STAGED_MCP_DIR / f"niblit-mcp-gateway{_exe_suffix}",
 ):
     if not _required.is_file():
         raise SystemExit(f"Required desktop artifact missing: {_required}. Run npm run build to stage all components.")
@@ -104,6 +109,17 @@ for _desk in ('trading-desk', 'memory-desk', 'client-portal'):
         if _asset.is_file() and _asset.suffix.lower() in {'.html', '.js', '.css', '.svg', '.png', '.ico', '.woff', '.woff2'}:
             datas.append((str(_asset), str(_asset.relative_to(REPO_ROOT).parent)))
 datas.append((str(STAGED_FREQTRADE_DIR), "freqtrade"))
+datas.append((str(STAGED_LEAN_ANALYSIS_DIR), "lean-analysis"))
+datas.append((str(STAGED_MCP_DIR), "mcp-gateway"))
+
+# R27 external capability policy is runtime data, not Python source. Keep the
+# same reviewed policy beside the frozen modules so the packaged REST and MCP
+# adapters fail closed against the exact declared principal/tool catalogue.
+for _config_name in ("external_principals.json", "external_exposure.json", "repositories.json"):
+    _config_source = REPO_ROOT / "config" / _config_name
+    if not _config_source.is_file():
+        raise SystemExit(f"Required runtime policy missing: {_config_source}")
+    datas.append((str(_config_source), "config"))
 
 # niblit_core's compatibility loader executes these source files by path.
 # They cannot be supplied solely as modules inside PYZ.

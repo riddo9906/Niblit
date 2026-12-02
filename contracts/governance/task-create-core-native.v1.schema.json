@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://niblit.local/schemas/governance/task-create-core-native.v1.json",
+  "title": "NiblitCoreNativeTaskCreate",
+  "description": "Matches the inspected current AgentTaskCreateIn and external TaskCreateIn contract. Native step property is capability, not capability_id; step objects reject all extra properties.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["intent", "steps"],
+  "properties": {
+    "intent": {"type": "string", "minLength": 3, "maxLength": 2000},
+    "objective": {"type": "string", "maxLength": 4000, "default": ""},
+    "steps": {
+      "type": "array", "minItems": 1, "maxItems": 40,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["capability"],
+        "properties": {
+          "capability": {"type": "string", "minLength": 3, "maxLength": 120},
+          "arguments": {"type": "object", "default": {}}
+        }
+      }
+    }
+  }
+}

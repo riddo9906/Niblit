@@ -24,6 +24,16 @@ class ReleasePreflightTests(unittest.TestCase):
             (root / 'cloud/niblit-cloud.exe').write_bytes(b'')
             self.assertFalse(preflight.inspect_bundle(root)['bundle_files_ready'])
 
+    def test_r27_paper_profile_does_not_require_external_mt5_package(self):
+        self.assertNotIn('MetaTrader5', preflight.REQUIRED_MODULES)
+        report = preflight.inspect_bundle(Path(tempfile.gettempdir()))
+        self.assertFalse(report['runtime_profile']['execution_enabled'])
+        self.assertFalse(report['runtime_profile']['mt5_enabled'])
+        mt5 = next(item for item in report['external_runtime_components'] if item['name'] == 'mt5_adapter')
+        self.assertFalse(mt5['bundled'])
+        self.assertFalse(mt5['enabled'])
+        self.assertFalse(mt5['required_for_offline_preflight'])
+
     def test_cli_exits_before_any_boot_import(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

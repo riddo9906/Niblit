@@ -1,5 +1,5 @@
 from pathlib import Path
-p = Path(r"C:\Users\Riyaad\Documents\GitHub\Niblit\modules\llm_tool_loop.py")
+p = Path(Path(__file__).resolve().parents[1] / "modules" / "llm_tool_loop.py")
 s = p.read_text(encoding="utf-8")
 anchor = '_CHAT_PATH = "/v1/chat/completions"\n'
 addition = r'''
