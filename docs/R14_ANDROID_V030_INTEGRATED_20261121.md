@@ -15,7 +15,7 @@ The new mobile-only REST API is embedded inside packaged niblit.exe and starts a
 - OS compatibility: minimum Android API 26, target API 35.
 - Exact Windows icon replicated from Tauri icon.png; source and drawable SHA `48316F090260098621B9F31573E78DE3715D3C7241156302C0EA8E73E35929A0`
 - APK Signature Scheme v2 verified by Android apksigner; debug signed, one signer.
-- Private APK URL: `https://niblit.tail9bfde8.ts.net/mobile/apk` (available on same private tailnet when the desktop runtime is online). Source gateway route downloaded and matched APK byte-for-byte.
+- Private APK URL: `https://niblit.example-tailnet.ts.net/mobile/apk` (available on same private tailnet when the desktop runtime is online). Source gateway route downloaded and matched APK byte-for-byte.
 - Integrated desktop candidate: `D:\NiblitAIOS\releases\candidates\build-20261121-r14-mobile-integrated\niblit\niblit.exe`
 - Bound config: `D:\NiblitAIOS\config\r14-mobile-20261121\r14-mobile.env`
 
@@ -60,8 +60,8 @@ Actual authorized mobile sign-in and session execution: pending.
 
 1. Run the packaged R14 main executable. For headless desktop server mode, from PowerShell:
    `& 'D:\NiblitAIOS\releases\candidates\build-20261121-r14-mobile-integrated\niblit\niblit.exe' --serve`
-2. On the same private Tailscale network, open `https://niblit.tail9bfde8.ts.net/mobile/apk` on Android and install v0.3.0.
-3. Account tab → gateway `https://niblit.tail9bfde8.ts.net` → login with approved existing Client Portal account.
+2. On the same private Tailscale network, open `https://niblit.example-tailnet.ts.net/mobile/apk` on Android and install v0.3.0.
+3. Account tab → gateway `https://niblit.example-tailnet.ts.net` → login with approved existing Client Portal account.
 4. Market Desk → edit limits → Review → Propose → Activate. Activation does not guarantee an immediate order. Stop prevents new entries, but existing broker positions may remain under their SL/TP.
 5. Chat tab → refresh local models. Offline model services will not appear until available.
 6. Desktop read-only acceptance: `& 'C:\Users\Riyaad\Documents\GitHub\Niblit\scripts\Test-Niblit-Android-Integrated-R14.ps1'`

@@ -10,11 +10,11 @@
 - `niblit-cloud-server/tests/test_mobile_gateway.py`: **6 passed**.
 - New fixed-file `GET /mobile/apk` route is available only via the existing loopback mobile gateway / tailnet-only HTTPS proxy; no user-controlled paths, no credentials or broker orders in the APK.
 - Gateway restarted under owner-controlled PID to load new route; local `/mobile/` returned HTTP 200, unauthenticated `/mobile/models` returned 401, `/mobile/apk` returned 200 with 838361 bytes.
-- **Verified real HTTPS download from `https://niblit.tail9bfde8.ts.net/mobile/apk`** and SHA-256 equality to the source APK; temporary verification copy deleted.
+- **Verified real HTTPS download from `https://niblit.example-tailnet.ts.net/mobile/apk`** and SHA-256 equality to the source APK; temporary verification copy deleted.
 - Core remained running and healthy on port 5200; MT5 terminal stayed running. No trading configuration, position, or order was modified.
 
 ## Android installation
-On an Android device signed in to the same private Tailscale tailnet, open `https://niblit.tail9bfde8.ts.net/mobile/apk` and install the downloaded APK. In the app's Account tab, use gateway origin `https://niblit.tail9bfde8.ts.net`, then sign in with an approved Client Portal account. Chat/market APIs require authentication. Registration goes through existing admin approval.
+On an Android device signed in to the same private Tailscale tailnet, open `https://niblit.example-tailnet.ts.net/mobile/apk` and install the downloaded APK. In the app's Account tab, use gateway origin `https://niblit.example-tailnet.ts.net`, then sign in with an approved Client Portal account. Chat/market APIs require authentication. Registration goes through existing admin approval.
 
 ## Limits
 - **Not installed on physical Android**: ADB showed no attached device. No UI touch/visual/emulator acceptance yet.

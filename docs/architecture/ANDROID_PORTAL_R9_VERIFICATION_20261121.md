@@ -57,7 +57,7 @@
 - Remaining blocker: no private HTTPS endpoint configured and no Android device connected via ADB; phone sign-in cannot complete until a secure endpoint is established.
 
 ## 2026-11-21 continuation: private HTTPS, r9 and trading-engine verification
-- Tailscale Serve verified active at `https://niblit.tail9bfde8.ts.net` with a tailnet-only HTTPS proxy to `http://127.0.0.1:8214`. Do not use the phone's loopback IP or expose the Core directly.
+- Tailscale Serve verified active at `https://niblit.example-tailnet.ts.net` with a tailnet-only HTTPS proxy to `http://127.0.0.1:8214`. Do not use the phone's loopback IP or expose the Core directly.
 - Browser mobile preview originally defaulted to desktop-only `http://127.0.0.1:8214`; mobile browser login could show `Failed to fetch`. Updated `niblit-cloud-server/app/mobile_ui/mobile-v2.js` to select `location.origin` for HTTPS-hosted pages. HTTPS `/mobile/` and `/mobile-v2.js` both returned HTTP 200 and served the modified asset.
 - Native Kotlin APK login feedback update remains available at `D:\NiblitAIOS\releases\android\niblit-mobile-r9-login-feedback-debug.apk`; physical phone login not verified. `No active account` is the preview's signed-out label rather than an account database diagnosis.
 - Live r7 Core remains in service at `http://127.0.0.1:5200`. Six MT5/Freqtrade BTC/ETH/SOL observers healthy, legacy EURUSD observer has visible-symbol error. Session API shows 30 total recorded sessions, ONE active MT5 demo BTCUSDm scope with `open,close` actions. Do not launch a second broker-connected Core or replace r7 while that session may have native activity.

@@ -30,6 +30,12 @@ import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 
 /** Android control frontend: private desktop gateway, native inference, runtime doctor and governed demo actions. */
+// The gateway origin is deployment configuration supplied at build time
+// from NIBLIT_UI_GATEWAY_HOST / NIBLIT_UI_GATEWAY_PORT. An unset build
+// leaves it empty and the client refuses an origin it cannot verify;
+// no personal hostname is committed.
+private val DESKTOP_UI_HOST: String = BuildConfig.GATEWAY_HOST
+private val DESKTOP_UI_PORT: Int = BuildConfig.GATEWAY_PORT
 private const val TAB_HOME = 0
 private const val TAB_CHAT = 1
 private const val TAB_AGENTS = 2
@@ -600,7 +606,7 @@ class MainActivity : Activity() {
             addView(text("Approved users can chat and view market observations. Only administrators can activate bounded demo trading.", 12, false, muted))
         })
         append(this, text("PRIVATE HTTPS GATEWAY", 12, true, cyan), 14)
-        hostInput = field("https://your-private-niblit-gateway").apply { setText("https://niblit.tail9bfde8.ts.net") }
+        hostInput = field("https://your-private-niblit-gateway").apply { setText(DESKTOP_UI_HOST) }
         append(this, hostInput)
         append(this, text("The Windows desktop runs Core, Cloud and the mobile gateway. Connect through your private Tailscale HTTPS address, not localhost or a public broker port.", 12, false, muted))
         usernameInput = field("Username")

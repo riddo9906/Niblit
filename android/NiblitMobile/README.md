@@ -26,9 +26,9 @@ Niblit AI Mobile is a native Android frontend connected to the existing Windows-
 ## Connect your phone
 
 1. Ensure the phone has **Tailscale** and is signed in to the **same private tailnet** as the PC.
-2. On the phone, open **https://niblit.tail9bfde8.ts.net/mobile/apk** to download the APK through the private HTTPS gateway. You can alternatively copy the APK from the Windows path above by USB/Bluetooth.
+2. On the phone, open **https://niblit.example-tailnet.ts.net/mobile/apk** to download the APK through the private HTTPS gateway. You can alternatively copy the APK from the Windows path above by USB/Bluetooth.
 3. Open the downloaded APK in your trusted file manager and allow that manager to install it. This is a **debug** app for personal device testing only.
-4. Open **Niblit AI → Account** and enter this private HTTPS Gateway URL: `https://niblit.tail9bfde8.ts.net`
+4. Open **Niblit AI → Account** and enter this private HTTPS Gateway URL: `https://niblit.example-tailnet.ts.net`
 5. Sign in with an already approved Niblit Client Portal account. Registration requests require administrator approval.
 6. Navigate to **Chat**, refresh the local model list and send a message. Test short and multi-turn chats. Navigate to **Markets** to view read-only observations and request an advisory.
 
