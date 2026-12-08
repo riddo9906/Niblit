@@ -1,0 +1,9 @@
+[2026-12-08 19:52:10,723][NiblitOrchestrator][WARNING] hf_query unavailable: cannot import name 'hf_query' from 'niblit_brain' (D:\NiblitAIOS\repositories\Niblit\niblit_brain.py)
+[2026-12-08 19:52:28,630][server][WARNING] Position monitor startup pending: RuntimeError
+[2026-12-08 19:52:29,148][server][WARNING] Position monitor startup pending: RuntimeError
+Secure MCP Filesystem Server running on stdio
+Effective allowed directories (from the command line):
+  C:\Users\Riyaad
+Client does not support MCP Roots, using allowed directories set from server args: [ 'C:\\Users\\Riyaad' ]
+Effective allowed directories (from the command line):
+  C:\Users\Riyaad

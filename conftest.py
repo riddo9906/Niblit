@@ -9,7 +9,11 @@ regardless of how pytest resolves the package hierarchy.
 """
 
 import os
+import tempfile
 os.environ.setdefault("NIBLIT_MEMORY_LAB_ENABLED", "0")  # tests must not import into personal Qdrant memory
+# A test turn must never enter the real chat-trace corpus used for training.
+os.environ.setdefault("NIBLIT_CHAT_TRACE_DIR",
+                      os.path.join(tempfile.gettempdir(), "niblit-test-chat-traces"))
 import sys
 from pathlib import Path
 

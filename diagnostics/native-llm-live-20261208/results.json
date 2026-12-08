@@ -1,0 +1,610 @@
+{
+  "contract": "niblit.native-llm-live-verification/2",
+  "started_at": "2026-12-08T19:48:45+0200",
+  "runtime": {
+    "binary": "D:\\NiblitAIOS\\toolchains\\llama.cpp\\build\\bin\\Release\\llama-server.exe",
+    "sha256": "fc0e4cb4001690b2dd5be28df85c3fd02b7d4e1d2ea8bd62521d0d562f8172f3",
+    "build": "9205 (dd7cad719)"
+  },
+  "registry": {
+    "contract": "niblit.native-model-roster/1",
+    "models": [
+      {
+        "model_id": "qwen2.5-0.5b",
+        "role": "primary",
+        "sha256": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+        "file_size_bytes": 491400032,
+        "endpoint": "http://127.0.0.1:8081",
+        "ctx_size": 2048,
+        "profile_id": "qwen2.5-0.5b:v2:fe2338",
+        "validated": true
+      },
+      {
+        "model_id": "qwen2.5-coder-3b",
+        "role": "expert",
+        "sha256": "724fb256bec1ff062b2f65e4569e871ad2e95ab2a3989723d1769c54294730b7",
+        "file_size_bytes": 2104932800,
+        "endpoint": "http://127.0.0.1:8082",
+        "ctx_size": 4096,
+        "profile_id": "qwen2.5-coder-3b:v2:2f1eb9",
+        "validated": true
+      }
+    ],
+    "primary_profile": "qwen2.5-0.5b:v2:fe2338",
+    "active_model": "qwen2.5-0.5b"
+  },
+  "commands": {
+    "qwen2.5-0.5b:roster": [
+      "D:/NiblitAIOS/toolchains/llama.cpp/build/bin/Release/llama-server.exe",
+      "--model",
+      "D:/models/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "--alias",
+      "qwen2.5-0.5b",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "8081",
+      "--ctx-size",
+      "2048",
+      "--n-gpu-layers",
+      "-1",
+      "--threads",
+      "4",
+      "--metrics",
+      "--jinja"
+    ],
+    "qwen2.5-coder-3b:roster": [
+      "D:/NiblitAIOS/toolchains/llama.cpp/build/bin/Release/llama-server.exe",
+      "--model",
+      "D:/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+      "--alias",
+      "qwen2.5-coder-3b",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "8082",
+      "--ctx-size",
+      "4096",
+      "--n-gpu-layers",
+      "-1",
+      "--threads",
+      "6",
+      "--metrics",
+      "--jinja"
+    ],
+    "qwen2.5-0.5b:4096": [
+      "D:/NiblitAIOS/toolchains/llama.cpp/build/bin/Release/llama-server.exe",
+      "--model",
+      "D:/models/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "--alias",
+      "qwen2.5-0.5b",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "8081",
+      "--ctx-size",
+      "4096",
+      "--n-gpu-layers",
+      "-1",
+      "--threads",
+      "4",
+      "--metrics",
+      "--jinja"
+    ]
+  },
+  "status": "passed",
+  "ports_free_after": true,
+  "finished_at": "2026-12-08T19:54:48+0200",
+  "checks": {
+    "1_backend_swap": {
+      "ok": true,
+      "activation": {
+        "via": "http",
+        "status": 200
+      },
+      "before_endpoint": "http://127.0.0.1:8081",
+      "after_endpoint": "http://127.0.0.1:8082",
+      "before_frames": [
+        "status",
+        "route",
+        "status",
+        "usage",
+        "done",
+        "done_marker"
+      ],
+      "after_frames": [
+        "status",
+        "route",
+        "status",
+        "usage",
+        "done",
+        "done_marker"
+      ],
+      "before_token_frames": 512,
+      "after_token_frames": 375,
+      "before_route": {
+        "type": "route",
+        "contract": "niblit.route/1",
+        "route": "native",
+        "confidence": 0.75,
+        "reason": "ordinary conversational turn",
+        "expert": null,
+        "trace_id": "swap-before",
+        "__at": 53464.812
+      },
+      "after_route": {
+        "type": "route",
+        "contract": "niblit.route/1",
+        "route": "native",
+        "confidence": 0.75,
+        "reason": "ordinary conversational turn",
+        "expert": null,
+        "trace_id": "swap-after",
+        "__at": 53488.7637
+      },
+      "route_diff": {},
+      "before_chars": 1713,
+      "after_chars": 1770,
+      "before_text": "Sure, I'll do that for you.\n\n### Step 1: Understanding the Problem\nWe have two sorted lists, and we want to merge them into one sorted list.\n\n### Step 2: Identifying the Problem\nThe problem is to merg",
+      "after_text": "Merging two sorted lists is linear because it can be done in a single pass through both lists, comparing elements and building a new sorted list. Here's a step-by-step explanation of why this is linea"
+    },
+    "2_context_budget": {
+      "ok": true,
+      "server_n_ctx": 2048,
+      "report_max_context": 2048,
+      "available_tokens": 1536,
+      "used_tokens": 1523,
+      "history_included": 7,
+      "history_dropped": 23,
+      "persona_version": "v1",
+      "persona_intact": true,
+      "messages_sent": 10,
+      "prompt_tokens_at_server": 1234,
+      "completion_tokens": 64,
+      "answer": "turn 23: older context that must be dropped older context that must be dropped older context that must be dropped older context that must be dropped older context that must be dropped older context th"
+    },
+    "3_consult_expert": {
+      "ok": true,
+      "expert_model": "qwen2.5-coder-3b",
+      "expert_chars": 527,
+      "expert_truncated": false,
+      "expert_answer": "To merge k sorted lists in O(N log k) using the `heapq` module in Python, we can follow these steps:\n\n1. Use `heapq.merge` to merge the lists. This function is designed to merge multiple sorted inputs into a single sorted output.\n2. The time complexi",
+      "expert_messages_sent": [
+        {
+          "role": "user",
+          "content": "Write a Python function that merges k sorted lists in O(N log k) with heapq, and prove the bound."
+        }
+      ],
+      "expert_max_tokens": 128,
+      "second_hop_refused": "delegation_limit: at most one expert hop per turn",
+      "native_model": "qwen2.5-0.5b",
+      "native_answer": "To merge k sorted lists in O(N log k) using the `heapq` module in Python, we can follow these steps:\n\n1. Use `heapq.merge` to merge the lists. This function is designed to merge multiple sorted inputs into a single sorted output.\n2. The time complexi"
+    },
+    "4_dead_backend_mid_stream": {
+      "ok": true,
+      "killed_pid": 19488,
+      "frames": [
+        "status",
+        "route",
+        "status",
+        "token",
+        "token",
+        "token",
+        "token",
+        "token",
+        "token",
+        "token",
+        "token",
+        "token",
+        "token",
+        "error",
+        "usage",
+        "done",
+        "done_marker"
+      ],
+      "error": {
+        "type": "error",
+        "code": "upstream_interrupted",
+        "message": "The model backend closed the stream before finishing. Retry the turn.",
+        "retry": true,
+        "partial": true,
+        "detail": "InferenceError",
+        "trace_id": "kill-1",
+        "__at": 53548.3618
+      },
+      "partial_chars": 69,
+      "partial_text": "Running language models locally is a fascinating and challenging task",
+      "done": {
+        "type": "done",
+        "streaming": false,
+        "frames": 10,
+        "error": true,
+        "retry": true,
+        "trace_id": "kill-1",
+        "__at": 53548.3622
+      }
+    },
+    "5_stalled_backend_idle_timeout": {
+      "ok": true,
+      "seconds": 31.7,
+      "idle_gap_seconds": 5.52,
+      "idle_timeout": 5.0,
+      "error": {
+        "type": "error",
+        "code": "upstream_timeout",
+        "message": "The model backend stopped sending without finishing. Retry the turn.",
+        "retry": true,
+        "partial": true,
+        "detail": "no data for 5.0s",
+        "trace_id": "stall-1",
+        "__at": 53607.2768
+      },
+      "frames": [
+        "status",
+        "route",
+        "status",
+        "token",
+        "error",
+        "usage",
+        "done",
+        "done_marker"
+      ]
+    },
+    "6_five_concurrent_sessions": {
+      "ok": true,
+      "wall_seconds": 1.66,
+      "sessions": [
+        {
+          "index": 0,
+          "ok": true,
+          "seconds": 0.64,
+          "chars": 33,
+          "model_id": "qwen2.5-0.5b",
+          "correlation_id": "concurrent-0"
+        },
+        {
+          "index": 1,
+          "ok": true,
+          "seconds": 1.66,
+          "chars": 35,
+          "model_id": "qwen2.5-0.5b",
+          "correlation_id": "concurrent-1"
+        },
+        {
+          "index": 2,
+          "ok": true,
+          "seconds": 1.66,
+          "chars": 64,
+          "model_id": "qwen2.5-0.5b",
+          "correlation_id": "concurrent-2"
+        },
+        {
+          "index": 3,
+          "ok": true,
+          "seconds": 0.64,
+          "chars": 33,
+          "model_id": "qwen2.5-0.5b",
+          "correlation_id": "concurrent-3"
+        },
+        {
+          "index": 4,
+          "ok": true,
+          "seconds": 1.66,
+          "chars": 43,
+          "model_id": "qwen2.5-0.5b",
+          "correlation_id": "concurrent-4"
+        }
+      ],
+      "peak_dedicated_vram_bytes": 4631093248,
+      "peak_dedicated_vram_gib": 4.31
+    },
+    "7_governance_trace": {
+      "ok": true,
+      "trace_id": "swap-before",
+      "records_for_id": 1,
+      "frame_trace_ids": [
+        "swap-before"
+      ],
+      "route": "native",
+      "model": {
+        "correlation_id": "1637edc0d4ef4e73934d7c9f04baa95e",
+        "model_id": "qwen2.5-0.5b",
+        "profile_id": "qwen2.5-0.5b:v2:fe2338",
+        "provider": "native_llm",
+        "runtime_version": "b9205-dd7cad719"
+      },
+      "budget_max_context": 2048,
+      "persona_version": "v1",
+      "outcome": "ok"
+    },
+    "8_client_disconnect": {
+      "ok": true,
+      "trace_id": "disconnect-1",
+      "outcome": "cancelled",
+      "tokens_read_before_close": 3,
+      "llama_slots_idle": true,
+      "established_pids_on_8081": [],
+      "answer_chars": 0
+    },
+    "9_incremental_streaming": {
+      "ok": true,
+      "sse_headers": {
+        "content_type": "text/event-stream; charset=utf-8",
+        "cache_control": "no-cache",
+        "x_accel_buffering": "no",
+        "connection": "keep-alive",
+        "ok": true
+      },
+      "token_frames": 512,
+      "arrival_span_seconds": 10.752,
+      "first_gap_seconds": 0.025,
+      "median_gap_seconds": 0.02,
+      "max_gap_seconds": 1.099,
+      "distinct_arrival_instants": 383
+    },
+    "context_4096_rerun": {
+      "ok": true,
+      "server_n_ctx": 4096,
+      "history_included": 24,
+      "history_dropped": 6,
+      "history_included_at_2048": 7,
+      "used_tokens": 3223,
+      "available_tokens": 3584,
+      "prompt_tokens": 2539,
+      "peak_dedicated_vram_gib": 4.36,
+      "answer_chars": 357
+    }
+  },
+  "measurements": {
+    "server_ready": {
+      "qwen2.5-0.5b": {
+        "pid": 17568,
+        "n_ctx": 4096,
+        "build_info": "b9205-dd7cad719"
+      },
+      "qwen2.5-coder-3b": {
+        "pid": 25164,
+        "n_ctx": 4096,
+        "build_info": "b9205-dd7cad719"
+      }
+    },
+    "sse_headers": {
+      "content_type": "text/event-stream; charset=utf-8",
+      "cache_control": "no-cache",
+      "x_accel_buffering": "no",
+      "connection": "keep-alive",
+      "ok": true
+    },
+    "swap": {
+      "before_route": {
+        "type": "route",
+        "contract": "niblit.route/1",
+        "route": "native",
+        "confidence": 0.75,
+        "reason": "ordinary conversational turn",
+        "expert": null,
+        "trace_id": "swap-before",
+        "__at": 53464.812
+      },
+      "after_route": {
+        "type": "route",
+        "contract": "niblit.route/1",
+        "route": "native",
+        "confidence": 0.75,
+        "reason": "ordinary conversational turn",
+        "expert": null,
+        "trace_id": "swap-after",
+        "__at": 53488.7637
+      },
+      "route_diff": {},
+      "before_chars": 1713,
+      "after_chars": 1770
+    },
+    "context_2048": {
+      "server_n_ctx": 2048,
+      "budget_report": {
+        "contract": "niblit.context/1",
+        "max_context_tokens": 2048,
+        "reserve_output_tokens": 512,
+        "available_tokens": 1536,
+        "used_tokens": 1523,
+        "persona": {
+          "version": "v1",
+          "tokens": 370,
+          "truncated": false
+        },
+        "guidance": {
+          "chars": 0,
+          "tokens": 0,
+          "truncated": false
+        },
+        "user": {
+          "tokens": 149
+        },
+        "tools": {
+          "count": 0,
+          "tokens": 0
+        },
+        "memory": {
+          "items_included": 8,
+          "items_dropped": 0,
+          "tokens": 304,
+          "kept": [
+            {
+              "kind": "verified",
+              "provenance": "doc-0#1"
+            },
+            {
+              "kind": "verified",
+              "provenance": "doc-1#1"
+            },
+            {
+              "kind": "verified",
+              "provenance": "doc-2#1"
+            },
+            {
+              "kind": "verified",
+              "provenance": "doc-3#1"
+            },
+            {
+              "kind": "verified",
+              "provenance": "doc-4#1"
+            },
+            {
+              "kind": "verified",
+              "provenance": "doc-5#1"
+            },
+            {
+              "kind": "verified",
+              "provenance": "doc-6#1"
+            },
+            {
+              "kind": "verified",
+              "provenance": "doc-7#1"
+            }
+          ]
+        },
+        "summary": {
+          "included": false,
+          "dropped": false,
+          "tokens": 0
+        },
+        "history": {
+          "turns_included": 7,
+          "turns_dropped": 23,
+          "tokens": 700
+        },
+        "messages": 10
+      },
+      "prompt_tokens": 1234,
+      "completion_tokens": 64
+    },
+    "delegation": {
+      "expert_model": "qwen2.5-coder-3b",
+      "expert_chars": 527,
+      "expert_truncated": false,
+      "second_hop_refused": "delegation_limit: at most one expert hop per turn",
+      "native_model": "qwen2.5-0.5b",
+      "expert_answer": "To merge k sorted lists in O(N log k) using the `heapq` module in Python, we can follow these steps:\n\n1. Use `heapq.merge` to merge the lists. This function is designed to merge multiple sorted inputs into a single sorted output.\n2. The time complexity of `heapq.merge` is O(N log k), where N is the total number of elements across all lists and k is the number of lists.\n\nHere's the Python function to merge k sorted lists using `heapq.merge`:\n\n```python\nimport heapq\n\ndef merge_k_sorted_lists(lists):\n    # Use heapq.merge to",
+      "native_answer": "To merge k sorted lists in O(N log k) using the `heapq` module in Python, we can follow these steps:\n\n1. Use `heapq.merge` to merge the lists. This function is designed to merge multiple sorted inputs into a single sorted output.\n2. The time complexity of `heapq.merge` is O(N log k), where N is the total number of elements across all lists and k is the number of lists.\n\nHere's the Python function to merge k sorted lists using `heapq.merge`:\n\n```python\nimport heapq\n\ndef merge_k_sorted_lists(lists):\n    # Use heapq.merge to"
+    },
+    "dead_backend": {
+      "error": {
+        "type": "error",
+        "code": "upstream_interrupted",
+        "message": "The model backend closed the stream before finishing. Retry the turn.",
+        "retry": true,
+        "partial": true,
+        "detail": "InferenceError",
+        "trace_id": "kill-1",
+        "__at": 53548.3618
+      },
+      "partial_text": "Running language models locally is a fascinating and challenging task"
+    },
+    "stalled_backend": {
+      "seconds": 31.7,
+      "error": {
+        "type": "error",
+        "code": "upstream_timeout",
+        "message": "The model backend stopped sending without finishing. Retry the turn.",
+        "retry": true,
+        "partial": true,
+        "detail": "no data for 5.0s",
+        "trace_id": "stall-1",
+        "__at": 53607.2768
+      }
+    },
+    "concurrency": {
+      "wall_seconds": 1.66,
+      "sessions": [
+        {
+          "index": 0,
+          "ok": true,
+          "seconds": 0.64,
+          "chars": 33,
+          "model_id": "qwen2.5-0.5b",
+          "correlation_id": "concurrent-0"
+        },
+        {
+          "index": 1,
+          "ok": true,
+          "seconds": 1.66,
+          "chars": 35,
+          "model_id": "qwen2.5-0.5b",
+          "correlation_id": "concurrent-1"
+        },
+        {
+          "index": 2,
+          "ok": true,
+          "seconds": 1.66,
+          "chars": 64,
+          "model_id": "qwen2.5-0.5b",
+          "correlation_id": "concurrent-2"
+        },
+        {
+          "index": 3,
+          "ok": true,
+          "seconds": 0.64,
+          "chars": 33,
+          "model_id": "qwen2.5-0.5b",
+          "correlation_id": "concurrent-3"
+        },
+        {
+          "index": 4,
+          "ok": true,
+          "seconds": 1.66,
+          "chars": 43,
+          "model_id": "qwen2.5-0.5b",
+          "correlation_id": "concurrent-4"
+        }
+      ],
+      "peak_dedicated_vram_bytes": 4631093248
+    },
+    "governance": {
+      "trace_id": "swap-before",
+      "route": {
+        "confidence": 0.75,
+        "contract": "niblit.route/1",
+        "expert": null,
+        "reason": "ordinary conversational turn",
+        "route": "native"
+      },
+      "model": {
+        "correlation_id": "1637edc0d4ef4e73934d7c9f04baa95e",
+        "model_id": "qwen2.5-0.5b",
+        "profile_id": "qwen2.5-0.5b:v2:fe2338",
+        "provider": "native_llm",
+        "runtime_version": "b9205-dd7cad719"
+      },
+      "budget_max_context": 2048
+    },
+    "disconnect": {
+      "outcome": "cancelled",
+      "trace_id": "disconnect-1",
+      "tokens_read": 3,
+      "slots_idle": true
+    },
+    "incremental": {
+      "token_frames": 512,
+      "span_seconds": 10.752,
+      "median_gap_seconds": 0.02
+    },
+    "context_4096": {
+      "server_n_ctx": 4096,
+      "history_included": 24,
+      "history_dropped": 6,
+      "available_tokens": 3584,
+      "used_tokens": 3223,
+      "prompt_tokens": 2539,
+      "peak_dedicated_vram_bytes": 4682055680,
+      "answer_chars": 357
+    }
+  },
+  "summary": {
+    "release_checks": 9,
+    "total": 10,
+    "passed": 10,
+    "failed": [],
+    "skipped": false
+  }
+}
