@@ -27,12 +27,12 @@ R11 and the running r12 installation are retained untouched. The existing MT5 de
 - Rebuild from Android SDK + Java 17 installed on drive D succeeded (Gradle 33 up-to-date tasks, exit 0).
 - APK Signature Scheme v2 verification succeeded with one signer. Personal debug distribution, NOT Play Store signing.
 - Mobile gateway tests: 6 passed. Local gateway /mobile/ HTTP 200, unauthenticated /mobile/models and /mobile/me return HTTP 401.
-- Private tailnet delivery URL https://niblit.tail9bfde8.ts.net/mobile/apk was downloaded directly through the connected Windows host. The served APK matched the local APK SHA-256 exactly.
+- Private tailnet delivery URL https://niblit.example-tailnet.ts.net/mobile/apk was downloaded directly through the connected Windows host. The served APK matched the local APK SHA-256 exactly.
 - The Android app connects to Niblit Core/Cloud and approved Client Portal accounts, exposing read-only markets and AI chat, not broker order submission.
 - ADB devices list was empty, so physical installation, login/signup/admin approval, Android interaction, multi-turn LLM and mobile market observations remain unverified.
 
 ## Installation
-On the Android phone, sign in to the same private Tailscale tailnet, open https://niblit.tail9bfde8.ts.net/mobile/apk, install the debug app from a trusted file manager, and enter https://niblit.tail9bfde8.ts.net as the Gateway URL on the Account screen. Sign in with an administrator-approved Niblit Client Portal account.
+On the Android phone, sign in to the same private Tailscale tailnet, open https://niblit.example-tailnet.ts.net/mobile/apk, install the debug app from a trusted file manager, and enter https://niblit.example-tailnet.ts.net as the Gateway URL on the Account screen. Sign in with an administrator-approved Niblit Client Portal account.
 
 ## Live-money boundary
 R13 is not approved for real-money trading. Remaining blockers include the previously observed /api/trading/positions HTTP 503, unresolved historical EURUSD order state, Freqtrade engine/account-identity mismatch, and demo/dry-run-only execution implementations. Need full broker-native ownership, fill, restart/reconnect, partial-fill, fees/slippage, exit lifecycle and profitability evidence before live execution.
