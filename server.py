@@ -4700,9 +4700,11 @@ app.include_router(control_plane_api_router)
 app.include_router(market_api_router)
 from modules.artifacts.api import router as artifacts_api_router
 from modules.trading_control_api import router as trading_control_api_router
+from modules.executor_api import router as executor_api_router
 from modules.model_providers_api import router as model_providers_api_router
 app.include_router(artifacts_api_router)
 app.include_router(trading_control_api_router)
+app.include_router(executor_api_router)
 app.include_router(model_providers_api_router)
 app.include_router(internet_api_router)
 app.include_router(memory_api_router)
