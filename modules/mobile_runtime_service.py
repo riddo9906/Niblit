@@ -6,13 +6,14 @@ Never exposes raw Core API, arbitrary shell commands or funded trading.
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
 from typing import Literal
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from modules.runtime_doctor import system_doctor, reconcile_cloud_identity
@@ -346,11 +347,11 @@ def propose(body:DemoConfiguration,request:Request,authorization:str|None=Header
 @app.post("/mobile/trading/activate")
 def activate(body:Activation,request:Request,authorization:str|None=Header(default=None)):
     authorized(request,authorization,control=True)
-    raw=core_json("/api/trading/sessions/activate",body={
-        "id":body.id,"spec_hash":body.spec_hash,"acknowledgement":"ACTIVATE_BOUNDED_DEMO_SESSION"})
-    return {"id":raw.get("id"),"state":raw.get("state"),
-            "symbol":(raw.get("spec") or {}).get("symbol"),
-            "expires":raw.get("expires"),"real_money_enabled":False}
+    raise HTTPException(403, detail={
+        "code": "signed_p256_demo_approval_required",
+        "detail": "Demo activation is unavailable until Core consumes an expiring, single-use P-256 TRADING_DEMO_DISPATCH approval.",
+        "backend_default": "paper", "dispatched": False,
+    })
 
 
 @app.post("/mobile/trading/stop")
@@ -363,7 +364,7 @@ def stop(body:StopSession,request:Request,authorization:str|None=Header(default=
 @app.get("/mobile/apk")
 def apk(request:Request):
     require_local(request)
-    apk_path=Path(os.getenv("NIBLIT_MOBILE_APK_PATH", r"D:\NiblitAIOS\releases\mobile\NiblitAIOS-Android-v0.5.1-r49-debug.apk"))
+    apk_path=Path(os.getenv("NIBLIT_MOBILE_APK_PATH", r"D:\NiblitAIOS\releases\mobile\NiblitAIOS-Android-v0.5.5-r53-debug.apk"))
     if not apk_path.is_file(): raise HTTPException(503,"Mobile APK not yet built")
     return FileResponse(apk_path, filename=apk_path.name,
                         media_type="application/vnd.android.package-archive",
@@ -444,35 +445,492 @@ async def mobile_venue_create_intent(request: Request):
 
 
 @app.post("/mobile/venues/mt5/intents/{intent_id}/approve")
-async def mobile_venue_approve_intent(intent_id: str, request: Request):
+def mobile_venue_approve_intent(intent_id: str, request: Request):
     if not intent_id.startswith("ti_") or len(intent_id) > 40:
         raise HTTPException(400, "Invalid intent reference")
-    body = await request.json()
-    return venue_proxy(request, f"/api/venues/mt5/intents/{intent_id}/approve",
-                       method="POST", body=body, control=True)
+    authorized(request, request.headers.get("authorization"), control=True)
+    raise HTTPException(403, detail={
+        "code": "signed_p256_demo_approval_required",
+        "detail": "Plan-hash approval is not dispatch authority; Core requires a signed, single-use P-256 demo-dispatch approval.",
+        "backend_default": "paper", "dispatched": False,
+    })
 
 
 @app.post("/mobile/venues/mt5/intents/{intent_id}/execute")
-async def mobile_venue_execute_intent(intent_id: str, request: Request):
+def mobile_venue_execute_intent(intent_id: str, request: Request):
     if not intent_id.startswith("ti_") or len(intent_id) > 40:
         raise HTTPException(400, "Invalid intent reference")
-    body = await request.json()
-    return venue_proxy(request, f"/api/venues/mt5/intents/{intent_id}/execute",
-                       method="POST", body=body, control=True)
+    authorized(request, request.headers.get("authorization"), control=True)
+    raise HTTPException(403, detail={
+        "code": "signed_p256_demo_approval_required",
+        "detail": "Mobile demo dispatch is blocked until the exact intent, account, adapter, and arguments are bound to a consumed P-256 approval.",
+        "backend_default": "paper", "dispatched": False,
+    })
+
+
+def protected_broker_tickets() -> frozenset[str]:
+    """The protected broker tickets, read from Core's own authority.
+
+    The gateway keeps no copy of a ticket number. Core supplies the set. When
+    Core supplies none, a position action is refused with a clear reason rather
+    than allowed through.
+    """
+    from modules.market_api import protected_broker_ticket_ids
+
+    tickets = protected_broker_ticket_ids()
+    if not tickets:
+        raise HTTPException(503, detail={
+            "code": "protected_position_unknown",
+            "detail": "Core did not report a protected broker position, so this position action is refused.",
+            "backend_default": "paper", "dispatched": False,
+        })
+    return tickets
 
 
 @app.post("/mobile/venues/mt5/positions/{ticket}/close")
-async def mobile_venue_close_position(ticket: int, request: Request):
-    body = await request.json()
-    return venue_proxy(request, f"/api/venues/mt5/positions/{ticket}/close",
-                       method="POST", body=body, control=True)
+def mobile_venue_close_position(ticket: int, request: Request):
+    authorized(request, request.headers.get("authorization"), control=True)
+    if str(ticket) in protected_broker_tickets():
+        raise HTTPException(403, detail="Protected broker position is excluded from mobile controls")
+    raise HTTPException(403, detail={
+        "code": "signed_p256_demo_approval_required",
+        "detail": "Position actions are blocked until Core consumes a signed, single-use P-256 approval bound to the exact position and action.",
+        "backend_default": "paper", "dispatched": False,
+    })
 
 
-@app.post("/mobile/venues/emergency-stop")
-async def mobile_venue_emergency_stop(request: Request):
-    body = await request.json()
-    return venue_proxy(request, "/api/venues/emergency-stop", method="POST",
-                       body=body, control=True)
+# --------------------------------------------------------------------------- #
+# Authenticated Market Desk proxy. The Android app never calls Core's /market
+# surface directly: Portal identity is checked here, then Core's own control
+# guard is exercised over a loopback HTTP request. Only explicit routes below
+# are reachable; no arbitrary path forwarding or broker credential passthrough.
+# --------------------------------------------------------------------------- #
+MARKET_READ_ROUTES = frozenset({
+    "/market/overview", "/market/account", "/market/policy",
+    "/market/policy/history", "/market/strategies", "/market/orders",
+    "/market/positions", "/market/history", "/market/correlation",
+    "/market/snapshot", "/market/exposure", "/market/evaluations",
+    "/market/policies",
+})
+MARKET_CONTROL_ROUTES = {
+    ("PUT", "/market/policy"),
+    ("PATCH", "/market/strategies/{strategy_id}"),
+    ("POST", "/market/observe"),
+    ("POST", "/market/session/stop"),
+}
+
+
+def _mentions_protected(value, tickets: frozenset[str]) -> bool:
+    text = str(value)
+    return any(ticket in text for ticket in tickets)
+
+
+def _market_has_protected_position(value, tickets: frozenset[str]) -> bool:
+    if isinstance(value, dict):
+        return any(_mentions_protected(key, tickets)
+                   or _market_has_protected_position(item, tickets)
+                   for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_market_has_protected_position(item, tickets) for item in value)
+    return isinstance(value, (str, int)) and _mentions_protected(value, tickets)
+
+
+def _market_filter_protected(value, tickets: frozenset[str] | None = None):
+    if tickets is None:
+        tickets = protected_broker_tickets()
+    if isinstance(value, list):
+        return [_market_filter_protected(item, tickets) for item in value
+                if not _market_has_protected_position(item, tickets)]
+    if isinstance(value, dict):
+        if any(str(key).casefold() in {"ticket", "position_id", "position_ticket", "identifier"}
+               and _mentions_protected(item, tickets) for key, item in value.items()):
+            return None
+        result = {}
+        for key, item in value.items():
+            if _mentions_protected(key, tickets) or (
+                isinstance(item, (str, int)) and _mentions_protected(item, tickets)
+            ):
+                continue
+            cleaned = _market_filter_protected(item, tickets)
+            if cleaned is not None:
+                result[key] = cleaned
+        return result
+    if isinstance(value, str) and _mentions_protected(value, tickets):
+        return "[protected position redacted]"
+    return value
+
+
+def market_proxy(request: Request, path: str, *, method: str = "GET",
+                 body: dict | None = None, strategy_id: str | None = None) -> dict:
+    require_local(request)
+    account = authorized(request, request.headers.get("authorization"),
+                         control=(method, path) in MARKET_CONTROL_ROUTES
+                         or path == "/market/strategies/{strategy_id}")
+    if method == "GET":
+        if path not in MARKET_READ_ROUTES:
+            raise HTTPException(404, "Market route is not available on the mobile gateway")
+    elif (method, path) not in MARKET_CONTROL_ROUTES and path != "/market/strategies/{strategy_id}":
+        raise HTTPException(404, "Market control route is not available on the mobile gateway")
+    target = path.format(strategy_id=strategy_id) if strategy_id else path
+    headers = {
+        "x-niblit-actor": str(account.get("name") or "mobile-operator")[:80],
+        "x-niblit-portal-account": str(account.get("account_id") or "")[:80],
+    }
+    with httpx.Client(timeout=45, trust_env=False, follow_redirects=False) as client:
+        try:
+            response = client.request(
+                method, core_url() + target,
+                params=dict(request.query_params) if method == "GET" else None,
+                json=body if method != "GET" else None,
+                headers=headers,
+            )
+        except httpx.HTTPError as exc:
+            raise HTTPException(503, "Core Market Desk is unavailable") from exc
+    if response.status_code >= 400:
+        detail = "Core Market Desk declined the request"
+        try:
+            payload = response.json()
+            if isinstance(payload, dict):
+                detail = payload.get("detail", detail)
+        except ValueError:
+            pass
+        raise HTTPException(response.status_code, detail)
+    try:
+        result = response.json()
+    except ValueError as exc:
+        raise HTTPException(502, "Core Market Desk returned invalid JSON") from exc
+    if not isinstance(result, dict):
+        raise HTTPException(502, "Core Market Desk returned an invalid response")
+    filtered = _market_filter_protected(result)
+    filtered["operator"] = {
+        "name": str(account.get("name") or "mobile-operator")[:80],
+        "role": str(account.get("role") or "viewer")[:32],
+        "via": "authenticated_mobile_gateway",
+    }
+    filtered["backend_default"] = "paper"
+    filtered["dispatched"] = False
+    return filtered
+
+
+@app.get("/market/overview")
+def mobile_market_overview(request: Request):
+    return market_proxy(request, "/market/overview")
+
+
+@app.get("/market/account")
+def mobile_market_account(request: Request):
+    return market_proxy(request, "/market/account")
+
+
+@app.get("/market/policy")
+def mobile_market_policy(request: Request):
+    return market_proxy(request, "/market/policy")
+
+
+@app.get("/market/policy/history")
+def mobile_market_policy_history(request: Request):
+    return market_proxy(request, "/market/policy/history")
+
+
+@app.get("/market/strategies")
+def mobile_market_strategies(request: Request):
+    return market_proxy(request, "/market/strategies")
+
+
+@app.get("/market/orders")
+def mobile_market_orders(request: Request):
+    return market_proxy(request, "/market/orders")
+
+
+@app.get("/market/positions")
+def mobile_market_positions(request: Request):
+    return market_proxy(request, "/market/positions")
+
+
+@app.get("/market/history")
+def mobile_market_history(request: Request):
+    return market_proxy(request, "/market/history")
+
+
+@app.get("/market/correlation")
+def mobile_market_correlation(request: Request):
+    return market_proxy(request, "/market/correlation")
+
+
+@app.get("/market/snapshot")
+def mobile_market_snapshot(request: Request):
+    return market_proxy(request, "/market/snapshot")
+
+
+@app.get("/market/exposure")
+def mobile_market_exposure(request: Request):
+    return market_proxy(request, "/market/exposure")
+
+
+@app.get("/market/evaluations")
+def mobile_market_evaluations(request: Request):
+    return market_proxy(request, "/market/evaluations")
+
+
+@app.get("/market/policies")
+def mobile_market_policies(request: Request):
+    return market_proxy(request, "/market/policies")
+
+
+@app.put("/market/policy")
+async def mobile_market_update_policy(request: Request):
+    try:
+        body = await request.json()
+    except ValueError as exc:
+        raise HTTPException(400, "Market policy body must be JSON") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(422, "Market policy body must be an object")
+    return market_proxy(request, "/market/policy", method="PUT", body=body)
+
+
+@app.patch("/market/strategies/{strategy_id}")
+async def mobile_market_patch_strategy(strategy_id: str, request: Request):
+    if not strategy_id or len(strategy_id) > 80 or not strategy_id.replace("-", "").replace("_", "").isalnum():
+        raise HTTPException(422, "Invalid strategy identifier")
+    try:
+        body = await request.json()
+    except ValueError as exc:
+        raise HTTPException(400, "Strategy patch body must be JSON") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(422, "Strategy patch body must be an object")
+    return market_proxy(request, "/market/strategies/{strategy_id}", method="PATCH",
+                        body=body, strategy_id=strategy_id)
+
+
+@app.post("/market/observe")
+async def mobile_market_observe(request: Request):
+    try:
+        body = await request.json()
+    except ValueError as exc:
+        raise HTTPException(400, "Observation request must be JSON") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(422, "Observation request must be an object")
+    return market_proxy(request, "/market/observe", method="POST", body=body)
+
+
+@app.post("/market/session/stop")
+def mobile_market_stop(request: Request):
+    return market_proxy(request, "/market/session/stop", method="POST", body={})
+
+
+# ── Live Remote Desktop (through Core, under the same lease rules) ──────────
+# The phone is a client of Core, not of the desktop app. It reads at observe
+# level, and it needs a control lease before any input, exactly like the UI.
+# The old path called the desktop app directly with the operator token; that was
+# a second door with weaker locks and it is gone.
+PHONE_TOKEN_FILE = Path(os.getenv(
+    "NIBLIT_NDC_PHONE_TOKEN_FILE", r"D:\NiblitAIOS\runtime-state\ndc-phone.token"))
+
+
+def core_live_url() -> str:
+    return core_url() + "/api/ndc/live"
+
+
+def _phone_headers() -> dict[str, str]:
+    if not PHONE_TOKEN_FILE.is_file():
+        raise HTTPException(503, "Phone client credential is unavailable")
+    token = PHONE_TOKEN_FILE.read_text(encoding="utf-8").strip()
+    if not token:
+        raise HTTPException(503, "Phone client credential is empty")
+    return {"Authorization": f"Bearer {token}"}
+
+
+class DesktopControl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: str = Field(min_length=3, max_length=64)
+    params: dict = Field(default_factory=dict)
+    lease_id: str | None = Field(default=None, max_length=64)
+    holder_id: str | None = Field(default=None, max_length=128)
+    session_label: str | None = Field(default=None, max_length=128)
+
+
+class LeaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: str = Field(default="acquire", pattern="^(acquire|heartbeat|release)$")
+    holder_id: str | None = Field(default=None, max_length=128)
+    session_label: str | None = Field(default=None, max_length=128)
+    lease_id: str | None = Field(default=None, max_length=64)
+    reason: str = Field(default="disconnect", max_length=64)
+
+
+def _core_live_json(path: str, *, method: str = "GET", body: dict | None = None) -> Response:
+    """Forward one fixed live route to Core with the phone identity.
+
+    Core's status and its Retry-After are kept, so a refused view or a missing
+    lease reads on the phone exactly as it reads on the desktop.
+    """
+    try:
+        with httpx.Client(timeout=15, trust_env=False, follow_redirects=False) as client:
+            r = client.request(method, core_live_url() + path, json=body, headers=_phone_headers())
+            status = r.status_code
+            content = r.content
+            content_type = r.headers.get("content-type", "application/json")
+            retry_after = r.headers.get("retry-after")
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "Niblit Core live desktop path is unavailable") from exc
+    headers = {"Retry-After": retry_after} if retry_after else {}
+    try:
+        data = json.loads(content) if content else None
+    except ValueError:
+        data = None
+    if isinstance(data, (dict, list)):
+        return JSONResponse(status_code=status, content=data, headers=headers)
+    return Response(content=content, status_code=status, media_type=content_type, headers=headers)
+
+
+@app.get("/mobile/desktop/state")
+def mobile_desktop_state(request: Request, authorization: str | None = Header(default=None)):
+    authorized(request, authorization, control=True)
+    return _core_live_json("/state")
+
+
+@app.get("/mobile/desktop/overlay")
+def mobile_desktop_overlay(request: Request, authorization: str | None = Header(default=None)):
+    authorized(request, authorization, control=True)
+    return _core_live_json("/overlay")
+
+
+@app.get("/mobile/desktop/frame")
+def mobile_desktop_frame(
+    request: Request,
+    monitor: int = 0,
+    max_width: int = 1024,
+    quality: int = 60,
+    authorization: str | None = Header(default=None),
+):
+    authorized(request, authorization, control=True)
+    try:
+        with httpx.Client(timeout=10, trust_env=False, follow_redirects=False) as client:
+            r = client.get(
+                core_live_url() + "/frame",
+                params={"monitor": monitor, "max_width": max_width, "quality": quality},
+                headers=_phone_headers(),
+            )
+            status = r.status_code
+            content = r.content
+            pass_headers = {
+                k: v for k, v in r.headers.items()
+                if k.lower().startswith("x-monitor-") or k.lower().startswith("x-capture-")
+            }
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "Live view frame is unavailable") from exc
+    if status >= 400:
+        return Response(content=content, status_code=status, media_type="application/json")
+    pass_headers["Cache-Control"] = "no-store"
+    return Response(content=content, media_type="image/jpeg", headers=pass_headers)
+
+
+@app.get("/mobile/desktop/live/stream")
+async def mobile_desktop_live_stream(
+    request: Request,
+    monitor: int = 0,
+    fps: int = 8,
+    max_width: int = 1024,
+    quality: int = 60,
+    holder_id: str | None = None,
+    session_label: str | None = None,
+    authorization: str | None = Header(default=None),
+):
+    """Carry the one live view to the phone.
+
+    The view slot lives in Core and covers both viewers, so this request is
+    refused with 429 and Retry-After when the desktop already holds the view.
+    """
+    # The portal session check is a blocking HTTP call. This route is async and
+    # long-lived, so the check runs in a worker thread and never stalls the loop.
+    # https://www.starlette.io/concurrency/
+    from starlette.concurrency import run_in_threadpool
+
+    await run_in_threadpool(authorized, request, authorization, control=True)
+    client = httpx.AsyncClient(timeout=None, trust_env=False, follow_redirects=False)
+    try:
+        upstream = await client.send(
+            client.build_request(
+                "GET",
+                core_live_url() + "/stream",
+                params={
+                    "monitor": monitor, "fps": fps, "max_width": max_width,
+                    "quality": quality, "holder_id": holder_id,
+                    "session_label": session_label,
+                },
+                headers=_phone_headers(),
+            ),
+            stream=True,
+        )
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        raise HTTPException(503, "Live view stream is unavailable") from exc
+
+    if upstream.status_code >= 400:
+        try:
+            content = await upstream.aread()
+            content_type = upstream.headers.get("content-type", "application/json")
+            retry_after = upstream.headers.get("retry-after")
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+        headers = {"Retry-After": retry_after} if retry_after else {}
+        try:
+            data = json.loads(content) if content else None
+        except ValueError:
+            data = None
+        if isinstance(data, (dict, list)):
+            return JSONResponse(status_code=upstream.status_code, content=data, headers=headers)
+        return Response(content=content, status_code=upstream.status_code,
+                        media_type=content_type, headers=headers)
+
+    async def frames():
+        try:
+            async for chunk in upstream.aiter_bytes():
+                # The phone closing its view is a disconnect. Notice it here so
+                # Core ends the session at once instead of after a silence.
+                if await request.is_disconnected():
+                    break
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        frames(),
+        media_type=upstream.headers.get("content-type", "multipart/x-mixed-replace; boundary=frame"),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
+@app.post("/mobile/desktop/lease")
+def mobile_desktop_lease(
+    body: LeaseRequest, request: Request, authorization: str | None = Header(default=None),
+):
+    authorized(request, authorization, control=True)
+    return _core_live_json("/lease", method="POST", body=body.model_dump(exclude_none=True))
+
+
+@app.get("/mobile/desktop/lease")
+def mobile_desktop_lease_state(request: Request, authorization: str | None = Header(default=None)):
+    authorized(request, authorization, control=True)
+    return _core_live_json("/lease")
+
+
+@app.get("/mobile/desktop/sessions")
+def mobile_desktop_sessions(request: Request, authorization: str | None = Header(default=None)):
+    authorized(request, authorization, control=True)
+    return _core_live_json("/sessions?limit=25")
+
+
+@app.post("/mobile/desktop/control")
+def mobile_desktop_control(
+    body: DesktopControl,
+    request: Request,
+    authorization: str | None = Header(default=None),
+):
+    authorized(request, authorization, control=True)
+    return _core_live_json("/control", method="POST", body=body.model_dump(exclude_none=True))
 
 
 def start_mobile_gateway(*,emit=print,port:int=8214):

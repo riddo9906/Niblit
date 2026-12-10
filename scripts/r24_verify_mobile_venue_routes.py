@@ -31,7 +31,6 @@ expected = [
     "POST /mobile/venues/mt5/intents/{intent_id}/approve",
     "POST /mobile/venues/mt5/intents/{intent_id}/execute",
     "POST /mobile/venues/mt5/positions/{ticket}/close",
-    "POST /mobile/venues/emergency-stop",
 ]
 for route in expected:
     check(f"route registered {route}", route in routes, route)

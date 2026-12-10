@@ -90,7 +90,6 @@ Android never calls Core directly and never holds venue credentials.
 | `POST /mobile/venues/mt5/intents/{id}/approve` | session + owner role | approve |
 | `POST /mobile/venues/mt5/intents/{id}/execute` | session + owner role | execute |
 | `POST /mobile/venues/mt5/positions/{ticket}/close` | session + owner role | close |
-| `POST /mobile/venues/emergency-stop` | session + owner role | emergency stop |
 
 The gateway additionally enforces loopback client origin and a fixed symbol allow-list
 (`BTCUSDm`, `ETHUSDm`, `XAUUSDm`, `EURUSDm`).

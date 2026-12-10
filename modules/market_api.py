@@ -79,14 +79,20 @@ def _trading() -> Any:
 
 
 def control_state_core() -> Any:
-    """The bound Core instance, resolved lazily when a server owns one."""
+    """The already-bound Core instance, or None. Never constructs one.
+
+    Market reads must not boot the runtime: ``server.get_core()`` builds a full
+    NiblitCore, which starts schedulers and providers, so a GET could turn into
+    a side-effecting initialisation. Only a Core the host process (or a test)
+    has bound is eligible; otherwise the caller refuses with 503.
+    """
     bound = _BOUND_CORE[0]
     if bound is not None:
         return bound
     try:
         import server  # the FastAPI host that also owns the trading routes
 
-        return server.get_core()
+        return server.bound_core()
     except Exception:
         return None
 
@@ -284,6 +290,11 @@ def _project_orders(status: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 PROTECTED_BROKER_TICKETS = frozenset({"622748453"})
+
+
+def protected_broker_ticket_ids() -> frozenset[str]:
+    """The broker tickets Core refuses to act on. One source for every caller."""
+    return PROTECTED_BROKER_TICKETS
 
 
 def _mt5_position_boundary() -> HTTPException:

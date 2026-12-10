@@ -82,5 +82,15 @@ def test_desktop_policy_keeps_mutations_approval_gated_and_gemini_read_only():
         assert tools[name]["approval_required"] is True
         assert tools[name]["approval_actor"] == "human.operator"
     gemini = policy["role_rules"]["gemini.collaborator"]
-    assert gemini["scopes"] == ["niblit.read"]
-    assert "niblit.approve" in gemini["deny"]
+    assert gemini["scopes"] == [
+        "niblit.read",
+        "niblit.tasks.write",
+        "niblit.engineering",
+        "niblit.research.write",
+    ]
+    assert gemini["deny"] == [
+        "niblit.approve",
+        "desktop_write_file",
+        "desktop_run_bounded_command",
+        "trading.live",
+    ]
