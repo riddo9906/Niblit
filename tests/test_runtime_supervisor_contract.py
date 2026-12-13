@@ -68,7 +68,9 @@ def test_live_runtime_descriptor_validates(descriptor):
     _data, save = descriptor
     result = _run(save(), "validate")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "descriptor r23.5 is valid" in result.stdout
+    # The revision is the descriptor's own field: assert the reported revision
+    # matches the file instead of pinning an old value here.
+    assert f"descriptor {_data['revision']} is valid" in result.stdout
     assert "cloud -> lean" in result.stdout
 
 

@@ -16,10 +16,28 @@ from typing import Any
 
 import httpx
 
+from modules.runtime_descriptor import base_url, health_url
+
 ROOT = Path(__file__).resolve().parents[1]
 SUPERVISOR = ROOT / "scripts" / "niblit-runtime.ps1"
-CLOUD_URL = os.getenv("NIBLIT_CLOUD_SERVER_URL", "http://127.0.0.1:8791").rstrip("/")
-CORE_URL = f"http://127.0.0.1:{os.getenv('NIBLIT_API_PORT', '8801')}"
+
+
+def _cloud_url() -> str:
+    """Cloud origin. An explicit environment override wins; otherwise the descriptor."""
+    return os.getenv("NIBLIT_CLOUD_SERVER_URL", "").rstrip("/") or base_url("cloud")
+
+
+def _core_url() -> str:
+    """Core origin. An explicit port override wins; otherwise the descriptor."""
+    override = os.getenv("NIBLIT_API_PORT")
+    if override:
+        return f"http://127.0.0.1:{override}"
+    return base_url("core")
+
+
+def _health_route(service: str) -> str:
+    """The declared health route for one service."""
+    return health_url(service)
 
 
 def _powershell() -> str:
@@ -212,11 +230,13 @@ def _get_json(client: httpx.Client, url: str) -> dict[str, Any] | None:
 def system_doctor() -> dict[str, Any]:
     """Aggregate supervisor, Cloud model-registry, and Core runtime evidence."""
     supervisor = supervisor_doctor()
+    cloud_url = _cloud_url()
+    core_url = _core_url()
     with httpx.Client(timeout=5.0, trust_env=False, follow_redirects=False) as client:
-        cloud_health = _get_json(client, f"{CLOUD_URL}/health")
-        cloud_detail = _get_json(client, f"{CLOUD_URL}/v1/models/detail")
-        core_health = _get_json(client, f"{CORE_URL}/health")
-        core_runtime = _get_json(client, f"{CORE_URL}/api/runtime/state")
+        cloud_health = _get_json(client, _health_route("cloud"))
+        cloud_detail = _get_json(client, f"{cloud_url}/v1/models/detail")
+        core_health = _get_json(client, _health_route("core"))
+        core_runtime = _get_json(client, f"{core_url}/api/runtime/state")
 
     model_rows = []
     providers: dict[str, bool] = {}

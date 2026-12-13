@@ -6,11 +6,18 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from modules.runtime_descriptor import base_url, health_url  # noqa: E402
 
 EVIDENCE = Path(r"D:\NiblitAIOS\r24-evidence")
 EVIDENCE.mkdir(parents=True, exist_ok=True)
@@ -28,10 +35,11 @@ def get(url, timeout=25):
 def main() -> int:
     now = datetime.now(timezone.utc).isoformat()
 
-    core = get("http://127.0.0.1:8801/health")
-    cloud = get("http://127.0.0.1:8791/health")
-    adapter = get("http://127.0.0.1:8793/health")
-    venues = get("http://127.0.0.1:8801/api/venues/overview", timeout=40)
+    # Ports and health routes come from the one runtime descriptor.
+    core = get(health_url("core"))
+    cloud = get(health_url("cloud"))
+    adapter = get(health_url("mt5_adapter"))
+    venues = get(base_url("core") + "/api/venues/overview", timeout=40)
 
     apk = Path(r"D:\NiblitAIOS\releases\r24\niblit-mobile-v0.4.0-r24-debug.apk")
     apk_sha = hashlib.sha256(apk.read_bytes()).hexdigest() if apk.is_file() else None
@@ -42,7 +50,7 @@ def main() -> int:
         "core": core,
         "cloud": cloud,
         "mt5_adapter": adapter,
-        "freqtrade_api_http": "http://127.0.0.1:8080/api/v1/ping",
+        "freqtrade_api_http": health_url("freqtrade"),
         "notes": [
             "Core runs Python 3.14 which has no MetaTrader5 wheel; the official "
             "package lives in an isolated Python 3.10 environment exposed as a "

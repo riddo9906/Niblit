@@ -20,7 +20,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$ConfigPath = Join-Path $RepoRoot 'config/runtime.r23.json'
+Import-Module (Join-Path $PSScriptRoot 'NiblitRuntimeDescriptor.psm1') -Force
+$ConfigPath = (Resolve-Path -LiteralPath (Get-NiblitDescriptorPath)).Path
 $SecretsRoot = 'D:/NiblitAIOS/secrets'
 $LogRoot = 'D:/NiblitAIOS/logs/packaging-20261209'
 New-Item -ItemType Directory -Force -Path $LogRoot | Out-Null
@@ -29,7 +30,7 @@ if (-not (Test-Path -LiteralPath $ConfigPath)) {
     Write-Host "[stack][STOP] runtime config not found: $ConfigPath"
     exit 1
 }
-$Config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+$Config = Get-NiblitDescriptor
 
 function Write-Step([string]$Message) { Write-Host "[stack] $Message" }
 function Stop-Stack([string]$Message) {
@@ -109,15 +110,22 @@ if ($node) {
     else { Add-Check 'Node for UI dev server (>=18)' 'operator' "v$nodeVersion is too old" }
 } else { Add-Check 'Node for UI dev server (>=18)' 'operator' 'node is not on PATH' }
 
+# Host prerequisites are declared by the descriptor. They are not Niblit
+# services: PostgreSQL and PgBouncer run on the host, and this file never
+# starts them.
+$postgresql = Get-NiblitHostPrerequisite 'postgresql'
+$pgLabel = '{0} on {1}' -f [string]$postgresql.name, [int]$postgresql.port
 if (Get-Command pg_isready.exe -ErrorAction SilentlyContinue) {
-    $pg = & pg_isready.exe -h 127.0.0.1 -p 5432 2>&1
-    Add-Check 'PostgreSQL on 5432' 'checked' ([string]$pg)
-} elseif (Test-Tcp '127.0.0.1' 5432) {
-    Add-Check 'PostgreSQL on 5432' 'checked' 'TCP accept (pg_isready not on PATH)'
-} else { Add-Check 'PostgreSQL on 5432' 'operator' 'no listener on 127.0.0.1:5432' }
+    $pg = & pg_isready.exe -h ([string]$postgresql.host) -p ([int]$postgresql.port) 2>&1
+    Add-Check $pgLabel 'checked' ([string]$pg)
+} elseif (Test-Tcp ([string]$postgresql.host) ([int]$postgresql.port)) {
+    Add-Check $pgLabel 'checked' 'TCP accept (pg_isready not on PATH)'
+} else { Add-Check $pgLabel 'operator' ("no listener on {0}:{1}" -f $postgresql.host, $postgresql.port) }
 
-if (Test-Tcp '127.0.0.1' 6432) { Add-Check 'PgBouncer on 6432' 'checked' 'TCP accept' }
-else { Add-Check 'PgBouncer on 6432' 'operator' 'no listener on 127.0.0.1:6432' }
+$pgbouncer = Get-NiblitHostPrerequisite 'pgbouncer'
+$pgbLabel = '{0} on {1}' -f [string]$pgbouncer.name, [int]$pgbouncer.port
+if (Test-Tcp ([string]$pgbouncer.host) ([int]$pgbouncer.port)) { Add-Check $pgbLabel 'checked' 'TCP accept' }
+else { Add-Check $pgbLabel 'operator' ("no listener on {0}:{1}" -f $pgbouncer.host, $pgbouncer.port) }
 
 $envFiles = @('D:/NiblitAIOS/.env', 'D:/NiblitAIOS/repositories/niblit-cloud-server/.env', 'D:/NiblitAIOS/repositories/niblit-cloud-server/.env.local')
 $missingEnv = @($envFiles | Where-Object { -not (Test-Path -LiteralPath $_) })
@@ -142,8 +150,9 @@ else { Add-Check 'MT5 executor terminal binary' 'operator' "missing: $mt5Termina
 Add-Check 'MT5 terminals signed in' 'operator' 'A human must sign in the observer and the separate demo executor terminal.'
 
 $modelFile = 'D:/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf'
-if (Test-Path -LiteralPath $modelFile) { Add-Check 'GGUF model for llama.cpp 8766' 'checked' $modelFile }
-else { Add-Check 'GGUF model for llama.cpp 8766' 'operator' "missing: $modelFile" }
+$llamaLabel = 'GGUF model for llama.cpp on {0}' -f (Get-NiblitService -Name 'llama_cpp_8766').port
+if (Test-Path -LiteralPath $modelFile) { Add-Check $llamaLabel 'checked' $modelFile }
+else { Add-Check $llamaLabel 'operator' "missing: $modelFile" }
 Add-Check 'Cloud model manifest policy' 'operator' 'Cloud enforces NIBLIT_MODEL_MANIFEST_REQUIRED=1; the operator must approve the manifest.'
 
 $preflight | Format-Table -AutoSize | Out-String -Width 240 | Write-Host
@@ -257,12 +266,14 @@ function Start-ServiceItem([string]$Name) {
     return [pscustomobject]@{ service = $Name; port = $port; started_by = 'this file'; health = $probe.status; detail = $probe.body }
 }
 
-# 8799 must stay unused. This is a real check, not a comment.
-$reserved = @($Config.reserved_ports | Where-Object { $_.port -eq 8799 })
-if ($reserved.Count -gt 0) {
-    $pid8799 = Get-ListenerPid 8799
-    if ($pid8799) { Stop-Stack "port 8799 must stay unused, but PID $pid8799 is listening. The config calls 8799 reserved, not a service." }
-    Write-Step '8799 is unused, as config/reserved_ports requires'
+# Reserved ports must stay unused. This is a real check, not a comment.
+foreach ($reserved in @(Get-NiblitReservedPorts)) {
+    $reservedPort = [int]$reserved.port
+    $reservedPid = Get-ListenerPid $reservedPort
+    if ($reservedPid) {
+        Stop-Stack "port $reservedPort must stay unused, but PID $reservedPid is listening. The config calls $reservedPort reserved, not a service."
+    }
+    Write-Step "$reservedPort is unused, as config/reserved_ports requires"
 }
 
 $rows = @()
@@ -273,61 +284,68 @@ foreach ($name in @($Config.startup_order)) {
         $rows += [pscustomobject]@{ service = 'ui_dev'; port = [int]$svc.port; started_by = 'skipped (-WithUiDevServer not set)'; health = $probe.status; detail = 'dev server only' }
         continue
     }
+    $svcInfo = Get-NiblitService -Name $name
+
     if ($name -eq 'client_portal') {
         $svc = $Config.client_portal
         $listener = Get-ListenerPid ([int]$svc.port)
-        if (-not $listener) { Stop-Stack 'client_portal is not listening on 8768. It runs inside the mobile gateway process, so the mobile gateway did not start its portal thread.' }
+        if (-not $listener) { Stop-Stack "client_portal is not listening on $($svc.port). It runs inside the mobile gateway process, so the mobile gateway did not start its portal thread." }
         $probe = Test-Health ([string]$svc.health_url) 8
         if (-not $probe.ok) { Stop-Stack "client_portal is listening but $($svc.health_url) is not ready (HTTP $($probe.status))." }
-        Write-Step "client_portal ready: HTTP $($probe.status) on 8768 (served by the mobile gateway process)"
-        $rows += [pscustomobject]@{ service = 'client_portal'; port = [int]$svc.port; started_by = 'already up (mobile gateway thread)'; health = $probe.status; detail = 'shared process with 8214' }
+        Write-Step "client_portal ready: HTTP $($probe.status) on $($svc.port) (served by the mobile gateway process)"
+        $rows += [pscustomobject]@{ service = 'client_portal'; port = [int]$svc.port; started_by = 'already up (mobile gateway thread)'; health = $probe.status; detail = 'shared process with the mobile gateway' }
+        continue
+    }
+
+    if ($svcInfo.kind -ne 'managed' -and -not ($name -eq 'ui_dev' -and $WithUiDevServer)) {
+        # The descriptor says this service is external: an operator or another
+        # process owns it. This file observes it and never starts or waits for
+        # it. A start attempt here would measure someone else's boot time and
+        # fail the stack for a service it does not own. -WithUiDevServer is the
+        # one explicit operator instruction to start the external dev server.
+        $listener = Get-ListenerPid $svcInfo.port
+        $probe = Test-Health $svcInfo.health_url 3
+        $state = if ($listener -and $probe.ok) { 'up' } elseif ($listener) { 'listening without health' } else { 'down' }
+        Write-Step "$name is external (declared kind=external); not started by this file: $state on port $($svcInfo.port)"
+        $rows += [pscustomobject]@{ service = $name; port = $svcInfo.port; started_by = 'external (not started)'; health = $probe.status; detail = $state }
+        if ($svcInfo.required -and $state -ne 'up') {
+            Stop-Stack "$name is declared required and external, but it is $state at $($svcInfo.health_url). Start it with its owner; this file does not own it."
+        }
         continue
     }
 
     if ($name -eq 'cloud') {
-        if (-not (Get-ListenerPid 8791)) {
-            if (-not (Get-Command pg_isready.exe -ErrorAction SilentlyContinue) -and -not (Test-Tcp '127.0.0.1' 5432)) {
-                Stop-Stack 'Cloud needs PostgreSQL on 5432 before it starts, and nothing is listening there.'
+        if (-not (Get-ListenerPid $svcInfo.port)) {
+            if (-not (Get-Command pg_isready.exe -ErrorAction SilentlyContinue) -and -not (Test-Tcp ([string]$postgresql.host) ([int]$postgresql.port))) {
+                Stop-Stack "Cloud needs PostgreSQL on $($postgresql.port) before it starts, and nothing is listening there."
             }
-            if (-not (Test-Tcp '127.0.0.1' 6432)) {
-                Stop-Stack 'Cloud needs PgBouncer on 6432 before it starts, and nothing is listening there.'
+            if (-not (Test-Tcp ([string]$pgbouncer.host) ([int]$pgbouncer.port))) {
+                Stop-Stack "Cloud needs PgBouncer on $($pgbouncer.port) before it starts, and nothing is listening there."
             }
-            Write-Step 'Cloud prerequisites ready: PostgreSQL 5432 and PgBouncer 6432 accept connections'
+            Write-Step "Cloud prerequisites ready: PostgreSQL $($postgresql.port) and PgBouncer $($pgbouncer.port) accept connections"
         }
     }
-    if ($name -eq 'mt5_adapter' -and -not (Get-ListenerPid 8793)) {
-        # The adapter authorizes one Core process and reads its terminal from the
-        # runtime descriptor. Both values change per start, so they are set here.
-        $corePid = Get-ListenerPid 8801
-        if (-not $corePid) { Stop-Stack 'MT5 adapter needs the Core listener on 8801 to authorize it, and 8801 is down.' }
-        $coreExe = (Get-Process -Id $corePid -ErrorAction SilentlyContinue).Path
-        $adapterEnv = $Config.mt5_adapter.env
-        $adapterEnv | Add-Member -NotePropertyName NIBLIT_RUNTIME_DESCRIPTOR -NotePropertyValue $ConfigPath -Force
-        $adapterEnv | Add-Member -NotePropertyName NIBLIT_MT5_CORE_PID -NotePropertyValue ([string]$corePid) -Force
-        $adapterEnv | Add-Member -NotePropertyName NIBLIT_MT5_CORE_EXECUTABLE -NotePropertyValue ([string]$coreExe) -Force
-        $adapterEnv | Add-Member -NotePropertyName NIBLIT_MT5_ADAPTER_HOST -NotePropertyValue '127.0.0.1' -Force
-        $adapterEnv | Add-Member -NotePropertyName NIBLIT_MT5_ADAPTER_QUIET -NotePropertyValue '1' -Force
-    }
     if ($name -eq 'local_model_mcp') {
-        if (-not (Get-ListenerPid 8797)) {
-            $llama = Test-Health 'http://127.0.0.1:8766/health' 8
-            if (-not $llama.ok) { Stop-Stack "Local Model MCP needs llama.cpp on 8766, but /health returned HTTP $($llama.status). Start llama-server with the model file first." }
-            Write-Step 'Local Model MCP prerequisite ready: llama.cpp /health returned 200 on 8766'
+        if (-not (Get-ListenerPid $svcInfo.port)) {
+            $llamaInfo = Get-NiblitService -Name 'llama_cpp_8766'
+            $llama = Test-Health $llamaInfo.health_url 8
+            if (-not $llama.ok) { Stop-Stack "Local Model MCP needs llama.cpp on $($llamaInfo.port), but /health returned HTTP $($llama.status). Start llama-server with the model file first." }
+            Write-Step "Local Model MCP prerequisite ready: llama.cpp /health returned 200 on $($llamaInfo.port)"
         }
     }
     if ($name -eq 'lean_trading_runtime') {
         $svc = $Config.lean_trading_runtime
-        if (Get-ListenerPid 8100) {
+        if (Get-ListenerPid $svcInfo.port) {
             $probe = Test-Health ([string]$svc.health_url) 8
-            if (-not $probe.ok) { Stop-Stack "8100 is listening but /health is not ready (HTTP $($probe.status)). It was not touched." }
+            if (-not $probe.ok) { Stop-Stack "$($svcInfo.port) is listening but /health is not ready (HTTP $($probe.status)). It was not touched." }
             if ($probe.body -notmatch '"backend"\s*:\s*"paper"') {
-                Stop-Stack "8100 is not in paper mode. It was not touched. Refusing to continue with a non-paper trading runtime."
+                Stop-Stack "$($svcInfo.port) is not in paper mode. It was not touched. Refusing to continue with a non-paper trading runtime."
             }
-            Write-Step '8100 already up in paper mode; left running and unchanged'
-            $rows += [pscustomobject]@{ service = 'lean_trading_runtime'; port = 8100; started_by = 'already up (not touched)'; health = $probe.status; detail = 'paper mode confirmed' }
+            Write-Step "$($svcInfo.port) already up in paper mode; left running and unchanged"
+            $rows += [pscustomobject]@{ service = 'lean_trading_runtime'; port = $svcInfo.port; started_by = 'already up (not touched)'; health = $probe.status; detail = 'paper mode confirmed' }
             continue
         }
-        Write-Step '8100 is down; starting it in paper mode only (paper backend, observe mode, mock data)'
+        Write-Step "$($svcInfo.port) is down; starting it in paper mode only (paper backend, observe mode, mock data)"
     }
 
     $rows += Start-ServiceItem $name
