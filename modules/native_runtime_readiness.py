@@ -14,6 +14,31 @@ def check_readiness(values, root, *, transport=None):
     def record(name, passed, detail):
         checks.append({'name': name, 'passed': bool(passed), 'detail': detail})
 
+    cloud_url = (values.get('NIBLIT_CLOUD_SERVER_URL') or '').rstrip('/')
+    legacy_configured = bool(values.get('NIBLIT_ADMISSION_URL') or values.get('NIBLIT_PORTAL_GGUF_URL'))
+    if (
+        not legacy_configured
+        and values.get('NIBLIT_RUNTIME_SUPERVISOR_MANAGED') == '1'
+        and cloud_url in {'http://127.0.0.1:8791', 'http://localhost:8791'}
+    ):
+        record('NIBLIT_RUNTIME_SUPERVISOR_MANAGED', True, 'Supervised Core runtime active')
+        record('NIBLIT_ALE_LOCAL_SAFE', values.get('NIBLIT_ALE_LOCAL_SAFE', '1') == '1', 'Local-safe ALE mode')
+        with httpx.Client(timeout=5, trust_env=False, follow_redirects=False, transport=transport) as client:
+            try:
+                resp = client.get(f'{cloud_url}/health')
+                resp.raise_for_status()
+                body = resp.json()
+                cloud_ok = isinstance(body, dict) and body.get('status') in {'ok', 'healthy', 'ready'}
+                record('local_cloud_inference', cloud_ok, f'Cloud GGUF inference reachable at {cloud_url}')
+            except (httpx.HTTPError, ValueError):
+                record('local_cloud_inference', False, f'Cloud GGUF inference unavailable at {cloud_url}')
+        return {
+            'ready': all(item['passed'] for item in checks),
+            'checks': checks,
+            'inference_started': False,
+            'scope': 'Supervised Core + local Cloud GGUF readiness verified',
+        }
+
     required = {
         'NIBLIT_SHARED_ADMISSION': '1',
         'NIBLIT_ALE_LOCAL_SAFE': '1',

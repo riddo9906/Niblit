@@ -198,6 +198,7 @@ def test_research_tool_dispatched_with_observation():
                                                   {"query": "asyncio TaskGroup failure"})}}]}}]}
     final_resp = {"choices": [{"message": {"role": "assistant", "content": "done"}}]}
     loop = _loop_with_research(search_fn)
+    loop.single_pass_native = True
     scripted = [tool_resp, final_resp]
     loop.requests = []
 

@@ -121,9 +121,13 @@ class HFAdapter:
             except Exception:
                 text = str(resp)
 
-            # Persist to chat memory for cross-session context
+            # Persist to chat memory for cross-session context, with the model
+            # id the response itself reports ("" when it reports none).
+            reported_model = getattr(resp, "model", None)
+            if not isinstance(reported_model, str):
+                reported_model = (reported_model.get("id") if isinstance(reported_model, dict) else "") or ""
             if self.chat_memory and text:
-                self.chat_memory.add_exchange(prompt, text)
+                self.chat_memory.add_exchange(prompt, text, model=reported_model.strip())
 
             # optional: persist to DB if available
             if self.db and hasattr(self.db, "add_entry"):

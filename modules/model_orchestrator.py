@@ -930,6 +930,49 @@ class ModelOrchestrator:
 
         return self._qwen_selection(f"fallback to local (complexity={complexity:.2f})", skipped=skipped)
 
+    def select_for_guff_role(
+        self,
+        role: str,
+        task: Optional[Dict[str, Any]] = None,
+    ) -> ModelSelection:
+        """Select the best model for a GUFF specialist role.
+
+        Maps ``developer``, ``reasoner``, ``analyst``, ``planner``, ``vision``,
+        ``reviewer``, and ``council`` onto the orchestrator's verified roster.
+        """
+        role_key = str(role or "developer").strip().lower()
+        # guff_registry owns the declarative role table; routing keeps no second
+        # copy that could drift. If the registry cannot be imported, routing
+        # degrades to a neutral default instead of inventing role numbers.
+        try:
+            from modules.guff_registry import role_defaults as _guff_role_defaults
+
+            role_defaults: Dict[str, Dict[str, Any]] = _guff_role_defaults()
+        except Exception:
+            log.warning("[ModelOrchestrator] guff_registry unavailable; using neutral role defaults")
+            role_defaults = {}
+        if str(role_defaults.get("vision", {}).get("preferred")) == "cloud" and not _CLOUD_URL:
+            role_defaults["vision"]["preferred"] = "qwen"
+        merged_task = dict(
+            role_defaults.get(role_key)
+            or role_defaults.get("developer")
+            or {"complexity": 0.5, "intent": role_key, "preferred": "qwen"}
+        )
+        if str(merged_task.get("preferred")) == "llama3" and not _LLAMA_ENABLED:
+            merged_task["preferred"] = "qwen"
+        if task:
+            merged_task.update(task)
+        preferred = str(merged_task.get("preferred", "qwen"))
+        skipped: List[str] = []
+        if preferred != "qwen" and self._health_allows(preferred, skipped):
+            return self._make_selection(
+                preferred,
+                reason=f"guff role={role_key} -> {preferred}",
+                fallback="qwen",
+                skipped=skipped,
+            )
+        return self.select(task=merged_task)
+
     def _make_selection(
         self,
         model_id: str,

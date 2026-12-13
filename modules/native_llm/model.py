@@ -68,6 +68,11 @@ class NativeLLMConfig:
     projection_biases: bool = True
     norm_biases: bool = True
     layout_format: str = LAYOUT_FORMAT
+    # The profile file this config was loaded from, when it came from one. It is
+    # excluded from equality and repr, so a reloaded profile still compares equal
+    # on architecture alone, but the pipeline uses it to bind the memory bridge
+    # to the very file the config describes.
+    source_path: Optional[Path] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         self.validate()
@@ -129,7 +134,12 @@ class NativeLLMConfig:
 
     @classmethod
     def load(cls, path: str | Path) -> "NativeLLMConfig":
-        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+        target = Path(path)
+        config = cls.from_dict(json.loads(target.read_text(encoding="utf-8")))
+        # Frozen, so the association is attached after construction; it is not
+        # part of the architecture contract and is never serialised.
+        object.__setattr__(config, "source_path", target)
+        return config
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -439,6 +449,94 @@ class NativeParameterSet:
             digest.update(name.encode("utf-8"))
             digest.update(bytes.fromhex(tensor_sha256(self._biases[name].values)))
         return digest.hexdigest()
+
+    def inspection_manifest(self) -> Dict[str, Any]:
+        """Deterministic, JSON-safe identity for every parameter block.
+
+        ``fingerprint()`` deliberately covers weights and calibration only. This
+        manifest adds the routing offsets, per-block SHA-256 values and the
+        declared/live byte counts, so an inspection can prove that all four
+        routing domains are present and bounded without changing the fingerprint
+        used by existing checkpoints.
+        """
+        specs = build_parameter_specs(self.config)
+        records = self._weights.records()
+        counts = summarize_parameter_counts(specs)
+        entries: List[Dict[str, Any]] = []
+        calibration_digest = hashlib.sha256()
+
+        for spec in specs:
+            if spec.kind == WEIGHT:
+                record = records.get(spec.name)
+                if record is None:
+                    raise KeyError(f"missing weight tensor: {spec.name!r}")
+                values = self._weights.get(spec.name)
+                sha256 = record.sha256
+                nbytes = record.nbytes
+                peak = float(np.max(np.abs(values))) if values.size else 0.0
+                l2 = float(np.linalg.norm(values.ravel())) if values.size else 0.0
+            else:
+                vector = self._biases.get(spec.name)
+                if vector is None:
+                    raise KeyError(f"missing calibration block: {spec.name!r}")
+                values = vector.values
+                sha256 = tensor_sha256(values)
+                nbytes = int(values.nbytes)
+                peak = float(np.max(np.abs(values))) if values.size else 0.0
+                l2 = float(np.linalg.norm(values))
+                calibration_digest.update(spec.name.encode("utf-8"))
+                calibration_digest.update(bytes.fromhex(sha256))
+            entries.append(
+                {
+                    "name": spec.name,
+                    "kind": spec.kind,
+                    "role": spec.role,
+                    "shape": list(spec.shape),
+                    "sha256": sha256,
+                    "nbytes": int(nbytes),
+                    "declared_nbytes": int(spec.storage_bytes),
+                    "finite": bool(np.all(np.isfinite(values))),
+                    "l2": round(l2, 9),
+                    "peak": round(peak, 9),
+                }
+            )
+
+        routing_digest = hashlib.sha256()
+        routing_digest.update(f"cap={self._routing.cap:.12g}".encode("utf-8"))
+        routing_params = 0
+        for domain in sorted(self._routing.domains):
+            offsets = np.asarray(self._routing.offset_for(domain), dtype="float64")
+            routing_params += int(offsets.size)
+            routing_digest.update(domain.encode("utf-8"))
+            routing_digest.update(np.ascontiguousarray(offsets).tobytes())
+
+        identity = hashlib.sha256()
+        identity.update(self._weights.digest().encode("utf-8"))
+        identity.update(calibration_digest.hexdigest().encode("utf-8"))
+        identity.update(routing_digest.hexdigest().encode("utf-8"))
+
+        return {
+            "contract": "niblit.native-parameter-inspection/1",
+            "model_id": self.config.model_id,
+            "fingerprint": self.fingerprint(),
+            "identity_digest": identity.hexdigest(),
+            "weights_digest": self._weights.digest(),
+            "calibration_digest": calibration_digest.hexdigest(),
+            "routing_digest": routing_digest.hexdigest(),
+            "counts": {
+                **counts,
+                "spec_count": len(specs),
+                "weight_tensors": len(records),
+                "calibration_blocks": len(self._biases),
+                "routing_params": routing_params,
+                "total_with_routing": int(counts["total_params"]) + routing_params,
+            },
+            "routing": {
+                **self._routing.inspect(),
+                "params": routing_params,
+            },
+            "entries": entries,
+        }
 
     def save(self, directory: str | Path) -> Path:
         root = Path(directory)

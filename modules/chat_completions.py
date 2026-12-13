@@ -248,7 +248,7 @@ class ChatCompletions:
 
         # ── 4. Persist conversation turn ─────────────────────────────────
         if persist and response:
-            self._persist(question, response)
+            self._persist(question, response, getattr(self, "_last_model", ""))
 
         latency_ms = (time.monotonic() - t0) * 1000
 
@@ -464,11 +464,14 @@ class ChatCompletions:
 
     def _call_llm(self, prompt: str, system: str = "") -> Optional[str]:
         """Attempt LLM call via provider manager, then direct HFBrain fallback."""
+        # The id the answering provider reports for this answer, or "".
+        self._last_model = ""
         pm = self._get_provider_manager()
         if pm:
             try:
                 result = pm.ask(prompt, system=system)
                 if result and result.strip():
+                    self._last_model = str(getattr(pm, "last_answer_model", "") or "")
                     return result.strip()
             except Exception as exc:
                 log.debug("[ChatCompletions] PM.ask failed: %s", exc)
@@ -481,6 +484,7 @@ class ChatCompletions:
                 full_prompt = (system + "\n\n" + prompt) if system else prompt
                 result = hf.ask_single(full_prompt)
                 if result and result.strip():
+                    self._last_model = str(getattr(hf, "last_model", "") or "")
                     return result.strip()
         except Exception as exc:
             log.debug("[ChatCompletions] HFBrain fallback failed: %s", exc)
@@ -503,13 +507,13 @@ class ChatCompletions:
     # Internal: persistence
     # ------------------------------------------------------------------
 
-    def _persist(self, question: str, response: str) -> None:
-        """Persist one exchange to LLMChatMemory."""
+    def _persist(self, question: str, response: str, model: str = "") -> None:
+        """Persist one exchange to LLMChatMemory, with the reported model id."""
         mem = self._get_chat_memory()
         if mem is None:
             return
         try:
-            mem.add_exchange(question, response)
+            mem.add_exchange(question, response, model=model or "")
         except Exception as exc:
             log.debug("[ChatCompletions] persist failed: %s", exc)
 

@@ -35,9 +35,11 @@ class TestKnowledgeIngestionService:
         self.service = KnowledgeIngestionService(normalizer=self.normalizer)
 
     def test_ingest_new_document(self):
+        import uuid
+        uid = uuid.uuid4().hex
         doc = KnowledgeDocument(
-            content="New unique content",
-            source_uri="https://example.com/page1",
+            content=f"New unique content {uid}",
+            source_uri=f"https://example.com/page1/{uid}",
         )
         result = self.service.ingest(doc)
         assert result.stored is True
@@ -99,11 +101,14 @@ class TestKnowledgeIngestionService:
         assert result.document_id
 
     def test_versioning_same_uri_different_content(self):
+        import uuid
+        uid = uuid.uuid4().hex
+        uri = f"https://example.com/page/{uid}"
         # First ingest
         doc1 = KnowledgeDocument(
-            content="Original content",
-            source_uri="https://example.com/page",
-            canonical_uri="https://example.com/page",
+            content=f"Original content {uid}",
+            source_uri=uri,
+            canonical_uri=uri,
         )
         result1 = self.service.ingest(doc1)
         assert result1.stored is True
@@ -111,9 +116,9 @@ class TestKnowledgeIngestionService:
 
         # Second ingest with same URI but different content
         doc2 = KnowledgeDocument(
-            content="Updated content",
-            source_uri="https://example.com/page",
-            canonical_uri="https://example.com/page",
+            content=f"Updated content {uid}",
+            source_uri=uri,
+            canonical_uri=uri,
         )
         result2 = self.service.ingest(doc2, allow_update=True)
         assert result2.stored is True

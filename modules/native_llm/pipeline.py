@@ -18,7 +18,7 @@ import hashlib
 import json
 import math
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple, Union
 
@@ -49,6 +49,121 @@ PROPOSAL_CONTRACT = "niblit.memory-proposal/1"
 # The hashing embedder is a contract-compatible stand-in for the real e5 weights,
 # so every payload labels it. A fallback is never presented as a semantic match.
 EMBEDDING_FALLBACK = True
+
+class MemoryBridgeError(ValueError):
+    """The native memory bridge contract is missing, malformed or inconsistent."""
+
+
+@dataclass(frozen=True)
+class NativeMemoryBridge:
+    """Validated ``niblit.native-memory-bridge/1`` contract.
+
+    The config file is the authority for the bridge identity. Python constants
+    remain for compatibility, but they are checked against this contract at
+    pipeline construction so a profile edit cannot silently split Core and
+    Cloud into different embedding spaces.
+    """
+
+    contract: str
+    authority: str
+    derived: bool
+    embedding_dim: int
+    preprocessing_version: str
+    require_unit_norm: bool
+    query_prefix: str
+    passage_prefix: str
+    embedding_model: str = EMBEDDING_MODEL
+
+    @classmethod
+    def from_config(cls, path: str | Path | None = None) -> "NativeMemoryBridge":
+        target = Path(path) if path is not None else Path(default_config_path())
+        try:
+            payload = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise MemoryBridgeError(f"cannot read native memory bridge config: {target}") from exc
+        if not isinstance(payload, dict):
+            raise MemoryBridgeError("native memory bridge config must be an object")
+        bridge = payload.get("native_memory_bridge")
+        if not isinstance(bridge, dict):
+            raise MemoryBridgeError("native_memory_bridge block is required")
+        memory = payload.get("memory_contract")
+        if memory is not None and not isinstance(memory, dict):
+            raise MemoryBridgeError("memory_contract block must be an object")
+        memory = memory or {}
+
+        contract = str(bridge.get("contract", "")).strip()
+        if contract != "niblit.native-memory-bridge/1":
+            raise MemoryBridgeError(f"unsupported bridge contract: {contract!r}")
+        authority = str(bridge.get("authority", "")).strip()
+        if authority != "niblit-core":
+            raise MemoryBridgeError("only niblit-core may own the bridge authority")
+        if bridge.get("derived") is not True:
+            raise MemoryBridgeError("native memory bridge must be derived")
+        try:
+            dim = int(bridge.get("embedding_dim"))
+        except (TypeError, ValueError) as exc:
+            raise MemoryBridgeError("embedding_dim must be an integer") from exc
+        if dim != EMBEDDING_DIM:
+            raise MemoryBridgeError(
+                f"bridge embedding_dim {dim} does not match the {EMBEDDING_DIM}-d contract"
+            )
+        preprocessing = str(bridge.get("preprocessing_version", "")).strip()
+        if preprocessing != PREPROCESSING_VERSION:
+            raise MemoryBridgeError(
+                f"unsupported preprocessing_version: {preprocessing!r}"
+            )
+        if bridge.get("require_unit_norm") is not True:
+            raise MemoryBridgeError("the bridge must require unit-norm vectors")
+
+        if memory:
+            if str(memory.get("authority", "")).strip() != authority:
+                raise MemoryBridgeError("memory_contract authority disagrees with the bridge")
+            if memory.get("derived") is not True:
+                raise MemoryBridgeError("memory_contract must be derived")
+            try:
+                memory_dim = int(memory.get("embedding_dim", dim))
+            except (TypeError, ValueError) as exc:
+                raise MemoryBridgeError(
+                    "memory_contract embedding_dim must be an integer"
+                ) from exc
+            if memory_dim != dim:
+                raise MemoryBridgeError("memory_contract embedding_dim disagrees with the bridge")
+            if str(memory.get("preprocessing_version", preprocessing)).strip() != preprocessing:
+                raise MemoryBridgeError(
+                    "memory_contract preprocessing_version disagrees with the bridge"
+                )
+            if str(memory.get("embedding_model", EMBEDDING_MODEL)).strip() != EMBEDDING_MODEL:
+                raise MemoryBridgeError("memory_contract embedding_model is not the e5 contract")
+
+        query_prefix = str(memory.get("query_prefix", QUERY_PREFIX))
+        passage_prefix = str(memory.get("passage_prefix", PASSAGE_PREFIX))
+        if query_prefix != QUERY_PREFIX or passage_prefix != PASSAGE_PREFIX:
+            raise MemoryBridgeError("memory_contract prefixes disagree with the e5 contract")
+
+        return cls(
+            contract=contract,
+            authority=authority,
+            derived=True,
+            embedding_dim=dim,
+            preprocessing_version=preprocessing,
+            require_unit_norm=True,
+            query_prefix=query_prefix,
+            passage_prefix=passage_prefix,
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "contract": self.contract,
+            "authority": self.authority,
+            "derived": self.derived,
+            "embedding_dim": self.embedding_dim,
+            "preprocessing_version": self.preprocessing_version,
+            "require_unit_norm": self.require_unit_norm,
+            "query_prefix": self.query_prefix,
+            "passage_prefix": self.passage_prefix,
+            "embedding_model": self.embedding_model,
+        }
+
 
 PIPELINE_ADAPTATION_CONTRACT = "niblit.pipeline-adaptation/1"
 # The training layer already caps steps per call; this caps how many calls the
@@ -230,23 +345,36 @@ def _token_for_byte(byte: int, vocab_size: int) -> int:
     return token
 
 
-def embed_384(text: str, *, prefix: str = PASSAGE_PREFIX) -> Tuple[float, ...]:
-    """Deterministic 384-d hashing embedder for the rebuildable derivative index.
+def embed_384(
+    text: str,
+    *,
+    prefix: str = PASSAGE_PREFIX,
+    bridge: Optional[NativeMemoryBridge] = None,
+) -> Tuple[float, ...]:
+    """Deterministic hashing embedder for the rebuildable derivative index.
 
     This is a *contract-compatible* embedder, not a semantic model: it exists so
     Core and Cloud agree on dimensions, prefixes and normalisation while the
     real ``intfloat/multilingual-e5-small`` weights are absent. A fallback of
     this kind must be labelled as such by the caller, never presented as a
-    semantic match.
+    semantic match. When a validated ``bridge`` is supplied, its dimension and
+    prefixes are authoritative; the module constants are only the standalone
+    compatibility defaults.
     """
-    if prefix not in (QUERY_PREFIX, PASSAGE_PREFIX):
+    allowed_prefixes = (
+        (bridge.query_prefix, bridge.passage_prefix)
+        if bridge is not None
+        else (QUERY_PREFIX, PASSAGE_PREFIX)
+    )
+    dim = bridge.embedding_dim if bridge is not None else EMBEDDING_DIM
+    if prefix not in allowed_prefixes:
         raise ValueError(f"unsupported e5 prefix: {prefix!r}")
     payload = f"{prefix}{text}".encode("utf-8")
-    vector = [0.0] * EMBEDDING_DIM
+    vector = [0.0] * dim
     for offset in range(0, len(payload), 4):
         chunk = payload[offset : offset + 4]
         digest = hashlib.blake2b(chunk + offset.to_bytes(4, "big"), digest_size=8).digest()
-        index = int.from_bytes(digest[:4], "big") % EMBEDDING_DIM
+        index = int.from_bytes(digest[:4], "big") % dim
         sign = 1.0 if digest[4] & 1 else -1.0
         vector[index] += sign * (digest[5] / 255.0 + 0.05)
     norm = math.sqrt(sum(value * value for value in vector)) or 1.0
@@ -265,12 +393,17 @@ class MemoryProposal:
     source_doc_id: Optional[str] = None
     domain: str = "general"
     score: float = 0.0
+    bridge: Optional["NativeMemoryBridge"] = field(
+        default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
-        if self.authority != "niblit-core":
-            raise ValueError("only niblit-core may author memory proposals")
-        if len(self.vector) != EMBEDDING_DIM:
-            raise ValueError(f"embedding must be {EMBEDDING_DIM}-d")
+        expected_authority = self.bridge.authority if self.bridge is not None else "niblit-core"
+        if self.authority != expected_authority:
+            raise ValueError(f"only {expected_authority} may author memory proposals")
+        dim = self.bridge.embedding_dim if self.bridge is not None else EMBEDDING_DIM
+        if len(self.vector) != dim:
+            raise ValueError(f"embedding must be {dim}-d")
         if not self.doc_id.startswith("mem-") or len(self.doc_id) != 28:
             raise ValueError("doc_id must be 'mem-' + 24 hex characters")
         if self.derived and not self.source_doc_id:
@@ -279,6 +412,20 @@ class MemoryProposal:
             raise ValueError("an authoritative proposal must not claim a derived source")
         if not math.isfinite(self.score):
             raise ValueError("score must be finite")
+        if self.bridge is not None and self.bridge.require_unit_norm:
+            norm = math.sqrt(sum(value * value for value in self.vector))
+            if abs(norm - 1.0) > 1e-6:
+                raise ValueError("bridged memory proposal must be unit norm")
+
+    def _embedding_contract(self) -> Dict[str, Any]:
+        bridge = self.bridge
+        return {
+            "model": bridge.embedding_model if bridge is not None else EMBEDDING_MODEL,
+            "dim": bridge.embedding_dim if bridge is not None else EMBEDDING_DIM,
+            "query_prefix": bridge.query_prefix if bridge is not None else QUERY_PREFIX,
+            "passage_prefix": bridge.passage_prefix if bridge is not None else PASSAGE_PREFIX,
+            "fallback": EMBEDDING_FALLBACK,
+        }
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -287,13 +434,7 @@ class MemoryProposal:
             "derived": self.derived,
             "source_doc_id": self.source_doc_id,
             "text_sha256": self.text_sha256,
-            "embedding": {
-                "model": EMBEDDING_MODEL,
-                "dim": EMBEDDING_DIM,
-                "query_prefix": QUERY_PREFIX,
-                "passage_prefix": PASSAGE_PREFIX,
-                "fallback": True,
-            },
+            "embedding": self._embedding_contract(),
             "vector_norm": round(math.sqrt(sum(value * value for value in self.vector)), 9),
             "domain": self.domain,
             "score": round(self.score, 9),
@@ -320,12 +461,12 @@ class MemoryProposal:
                 math.sqrt(sum(value * value for value in self.vector)), 9
             ),
             "embedding": {
-                "model": EMBEDDING_MODEL,
-                "dim": EMBEDDING_DIM,
-                "preprocessing_version": PREPROCESSING_VERSION,
-                "query_prefix": QUERY_PREFIX,
-                "passage_prefix": PASSAGE_PREFIX,
-                "fallback": EMBEDDING_FALLBACK,
+                **self._embedding_contract(),
+                "preprocessing_version": (
+                    self.bridge.preprocessing_version
+                    if self.bridge is not None
+                    else PREPROCESSING_VERSION
+                ),
             },
         }
 
@@ -350,6 +491,37 @@ class RecordingMemoryPort:
         return len(self.proposals)
 
 
+def _architecture_source(config: NativeLLMConfig) -> Path:
+    """The profile file *config* describes, or the default profile.
+
+    A config built in memory has no file association, so the default profile
+    supplies the bridge contract. A config that *does* name a source must still
+    match that file: a mutated copy would otherwise be validated against, and
+    silently adopt, a bridge belonging to an architecture it no longer
+    describes. Refusing there is what keeps the bridge and the architecture
+    profile provably the same document.
+    """
+    source = config.source_path
+    if source is None:
+        return Path(default_config_path())
+    source = Path(source)
+    try:
+        recorded = NativeLLMConfig.load(source)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        # A missing file, invalid JSON, or undecodable bytes all mean the same
+        # thing here: the profile cannot be checked against this config, so the
+        # guard refuses rather than surfacing the decoder's raw error.
+        raise ValueError(
+            f"architecture profile for this config is unreadable: {source}"
+        ) from exc
+    if recorded != config:
+        raise ValueError(
+            "config no longer matches its architecture profile "
+            f"({source}); reload it from that file or pass config_path"
+        )
+    return source
+
+
 class NativeLLMPipeline:
     """Runnable native pipeline bound to one parameter set."""
 
@@ -357,13 +529,30 @@ class NativeLLMPipeline:
         self,
         config: Optional[NativeLLMConfig] = None,
         *,
+        config_path: str | Path | None = None,
         parameters: Optional[NativeParameterSet] = None,
         seed: Optional[int] = None,
         memory_port: Optional[MemoryPort] = None,
         adaptation: Optional[PipelineAdaptation] = None,
+        memory_bridge: Optional[NativeMemoryBridge] = None,
     ) -> None:
-        self.config = config if config is not None else NativeLLMConfig.load(default_config_path())
+        if config is not None and config_path is not None:
+            raise ValueError("pass either config or config_path, not both")
+        if config is not None:
+            # The bridge must come from the same file the config describes, not
+            # from whatever profile the default path happens to hold.
+            self.config = config
+            architecture_path = _architecture_source(config)
+        else:
+            architecture_path = (
+                Path(config_path) if config_path is not None else Path(default_config_path())
+            )
+            self.config = NativeLLMConfig.load(architecture_path)
         self.parameters = parameters if parameters is not None else build_parameters(self.config, seed=seed)
+        configured_bridge = NativeMemoryBridge.from_config(architecture_path)
+        if memory_bridge is not None and memory_bridge != configured_bridge:
+            raise MemoryBridgeError("explicit memory bridge disagrees with the architecture config")
+        self.memory_bridge = memory_bridge if memory_bridge is not None else configured_bridge
         self.memory_port: MemoryPort = memory_port if memory_port is not None else RecordingMemoryPort()
         self.adaptation: PipelineAdaptation = (
             adaptation if adaptation is not None else default_pipeline_adaptation()
@@ -406,14 +595,27 @@ class NativeLLMPipeline:
         """Score *text* and hand a provenance-complete proposal to the port."""
         summary = self.score(text, domain=domain)
         top = summary.get("top_tokens") or []
+        vector = embed_384(
+            text,
+            prefix=self.memory_bridge.passage_prefix,
+            bridge=self.memory_bridge,
+        )
+        if len(vector) != self.memory_bridge.embedding_dim:
+            raise MemoryBridgeError("proposal vector does not match the bridge dimension")
+        if self.memory_bridge.require_unit_norm:
+            norm = math.sqrt(sum(value * value for value in vector))
+            if abs(norm - 1.0) > 1e-6:
+                raise MemoryBridgeError("proposal vector is not unit norm")
         proposal = MemoryProposal(
             doc_id=memory_doc_id(text),
             text_sha256=text_sha256(text),
-            vector=embed_384(text, prefix=PASSAGE_PREFIX),
+            vector=vector,
+            authority=self.memory_bridge.authority,
             derived=derived,
             source_doc_id=source_doc_id,
             domain=domain,
             score=float(top[0]["probability"]) if top else 0.0,
+            bridge=self.memory_bridge,
         )
         self.memory_port.record(proposal)
         return proposal
@@ -691,10 +893,12 @@ __all__ = [
     "EMBEDDING_DIM",
     "EMBEDDING_MODEL",
     "MAX_ADAPTATION_HISTORY",
+    "MemoryBridgeError",
     "MemoryPort",
     "EMBEDDING_FALLBACK",
     "MemoryProposal",
     "NativeLLMPipeline",
+    "NativeMemoryBridge",
     "PASSAGE_PREFIX",
     "PIPELINE_ADAPTATION_CONTRACT",
     "PREPROCESSING_VERSION",

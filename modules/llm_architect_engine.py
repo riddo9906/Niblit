@@ -108,15 +108,19 @@ except ImportError:
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
 def _writable_path(filename: str, env_var: str = "") -> Path:
+    """Resolve a training artifact path under the native-model root.
+
+    An explicit environment override wins. Otherwise the path stays inside
+    ``native_directory()`` (default ``D:\\NiblitAIOS\\native-model``) rather than
+    falling back to the current directory, the user's home or system temp.
+    """
     if env_var:
         candidate = os.environ.get(env_var, "")
         if candidate:
             return Path(candidate)
-    for candidate in [Path.cwd(), Path(os.path.expanduser("~"))]:
-        if os.access(candidate, os.W_OK):
-            return candidate / filename
-    import tempfile
-    return Path(tempfile.gettempdir()) / filename
+    from modules.data_paths import native_directory
+
+    return native_directory() / filename
 
 _DATASET_PATH = _writable_path("niblit_sft_dataset.jsonl", "NIBLIT_SFT_DATASET_PATH")
 _PREF_DATASET_PATH = _writable_path("niblit_dpo_dataset.jsonl", "NIBLIT_DPO_DATASET_PATH")
@@ -244,6 +248,15 @@ class LLMArchitectEngine:
 
             if len(records) >= self._SFT_BATCH_MAX:
                 break
+
+        try:
+            from modules.agentic_sft_dataset import build_agentic_sft_examples, to_legacy_prompt_completion
+            for ex in build_agentic_sft_examples():
+                if len(records) >= self._SFT_BATCH_MAX:
+                    break
+                records.append(to_legacy_prompt_completion(ex))
+        except Exception as exc:
+            log.debug("[LLMArchitect] Agentic SFT curation skipped: %s", exc)
 
         return records[:self._SFT_BATCH_MAX]
 

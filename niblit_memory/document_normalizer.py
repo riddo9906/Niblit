@@ -12,11 +12,13 @@ This module provides deterministic normalization for:
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 import re
 from typing import Any, Dict, Optional
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 
 from niblit_memory.knowledge_document import (
     ContentFormat,
@@ -63,15 +65,15 @@ def _infer_language(text: str) -> str:
         return "zh"
     # Check for Japanese
     jp_chars = sum(1 for c in text if '\u3040' <= c <= '\u309f' or '\u30a0' <= c <= '\u30ff')
-    if jp_chars > 10:
+    if jp_chars / max(len(text), 1) > 0.1 or jp_chars > 10:
         return "ja"
     # Check for Korean
     ko_chars = sum(1 for c in text if '\uac00' <= c <= '\ud7af')
-    if ko_chars > 10:
+    if ko_chars / max(len(text), 1) > 0.1 or ko_chars > 10:
         return "ko"
     # Check for Arabic
     ar_chars = sum(1 for c in text if '\u0600' <= c <= '\u06ff')
-    if ar_chars > 10:
+    if ar_chars / max(len(text), 1) > 0.1 or ar_chars > 10:
         return "ar"
     # Default to English/Latin
     return "en"
@@ -94,7 +96,7 @@ def _clean_html_to_text(html_text: str) -> str:
     text = re.sub(r'<[^>]+>', ' ', text)
 
     # Decode HTML entities
-    text = text.replace('&nbsp;', ' ').replace('<', '<').replace('>', '>').replace('&', '&')
+    text = html.unescape(text).replace('\xa0', ' ')
 
     # Collapse whitespace
     text = re.sub(r'\s+', ' ', text).strip()

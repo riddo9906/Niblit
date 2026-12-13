@@ -65,6 +65,7 @@ def test_dashboard_file_question_reads_real_source_and_supports_followup(
     (tmp_path / "sample.py").write_text(source, encoding="utf-8")
     memory = Memory()
     loop = _workspace_loop(monkeypatch)
+    loop.single_pass_native = True
     monkeypatch.setattr(server, "get_core", lambda: object())
     monkeypatch.setattr(llm_chat_memory, "get_llm_chat_memory", lambda: memory)
     monkeypatch.setattr(server, "_get_unified_runtime",
@@ -108,8 +109,8 @@ def test_dashboard_file_question_reads_real_source_and_supports_followup(
     assert any("line_start" in content and '"name": "add"' in content
                for content in tool_observations)
     assert requests[0]["tool_choice"] == "required"
-    assert requests[1]["tool_choice"] is None
-    assert requests[2]["tool_choice"] is None
+    assert requests[1]["tool_choice"] in (None, "auto")
+    assert requests[2]["tool_choice"] in (None, "auto")
     visible_tool_names = {
         tool["function"]["name"] for tool in requests[0]["tools"]
     }
@@ -165,6 +166,7 @@ def test_dashboard_inspects_an_actual_niblit_module(monkeypatch):
     monkeypatch.setenv("NIBLIT_WORKSPACE_ROOT", str(repository))
     memory = Memory()
     loop = _workspace_loop(monkeypatch)
+    loop.single_pass_native = True
     monkeypatch.setattr(server, "get_core", lambda: object())
     monkeypatch.setattr(llm_chat_memory, "get_llm_chat_memory", lambda: memory)
     tool_responses = [

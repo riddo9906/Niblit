@@ -68,8 +68,12 @@ def _default_tokenizer_dir() -> Path:
     data_dir = os.environ.get("NIBLIT_DATA_DIR", "")
     if data_dir:
         return Path(data_dir) / "tokenizer"
-    # Fall back to a directory next to the project root
-    return Path(os.environ.get("NIBLIT_TOKENIZER_DIR", "niblit_tokenizer"))
+    explicit = os.environ.get("NIBLIT_TOKENIZER_DIR", "").strip()
+    if explicit:
+        return Path(explicit)
+    from modules.data_paths import native_directory
+
+    return native_directory() / "tokenizer"
 
 
 _VOCAB_SIZE = int(os.environ.get("NIBLIT_TOKENIZER_VOCAB_SIZE", "8000"))

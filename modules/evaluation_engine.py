@@ -177,6 +177,7 @@ class EvaluationEngine:
         self._history: List[EvaluationRecord] = []
         self._max_history = 200
         self._total_evals = 0
+        self._specialist_metrics: Dict[str, Dict[str, Any]] = {}
         log.info("[EvaluationEngine] Initialised — adaptive weight loop active")
 
     # ── Primary API ───────────────────────────────────────────────────────────
@@ -331,6 +332,63 @@ class EvaluationEngine:
         with self._lock:
             return self._history[-1].quality_score if self._history else None
 
+    def record_specialist_outcome(
+        self,
+        role: str,
+        passed: bool,
+        *,
+        defects_caught: int = 0,
+        latency_ms: float = 0.0,
+        overridden: bool = False,
+    ) -> Dict[str, Any]:
+        """Record measurable performance telemetry for a GUFF specialist role."""
+        key = str(role or "unknown").strip().lower()
+        with self._lock:
+            entry = self._specialist_metrics.setdefault(key, {
+                "calls": 0,
+                "passes": 0,
+                "failures": 0,
+                "defects_caught": 0,
+                "overrides": 0,
+                "total_latency_ms": 0.0,
+            })
+            entry["calls"] += 1
+            if passed:
+                entry["passes"] += 1
+            else:
+                entry["failures"] += 1
+            entry["defects_caught"] += max(0, int(defects_caught))
+            if overridden:
+                entry["overrides"] += 1
+            entry["total_latency_ms"] += max(0.0, float(latency_ms))
+            calls = entry["calls"]
+            return {
+                "role": key,
+                "calls": calls,
+                "pass_rate": round(entry["passes"] / calls, 4),
+                "defects_caught": entry["defects_caught"],
+                "override_rate": round(entry["overrides"] / calls, 4),
+                "avg_latency_ms": round(entry["total_latency_ms"] / calls, 2),
+            }
+
+    def get_specialist_metrics(self) -> Dict[str, Dict[str, Any]]:
+        """Return per-specialist pass rate, defect catches, latency, and override rate."""
+        with self._lock:
+            snapshot: Dict[str, Dict[str, Any]] = {}
+            for key, entry in self._specialist_metrics.items():
+                calls = max(1, entry["calls"])
+                snapshot[key] = {
+                    "calls": entry["calls"],
+                    "passes": entry["passes"],
+                    "failures": entry["failures"],
+                    "pass_rate": round(entry["passes"] / calls, 4),
+                    "defects_caught": entry["defects_caught"],
+                    "overrides": entry["overrides"],
+                    "override_rate": round(entry["overrides"] / calls, 4),
+                    "avg_latency_ms": round(entry["total_latency_ms"] / calls, 2),
+                }
+            return snapshot
+
     def status(self) -> Dict[str, Any]:
         """Return engine statistics and current weights."""
         with self._lock:
@@ -347,6 +405,16 @@ class EvaluationEngine:
                 "outcome_counts": outcome_counts,
                 "avg_quality": round(avg_quality, 3),
                 "history_len": len(self._history),
+                "specialists": {
+                    k: {
+                        "calls": v["calls"],
+                        "pass_rate": round(v["passes"] / max(1, v["calls"]), 4),
+                        "defects_caught": v["defects_caught"],
+                        "override_rate": round(v["overrides"] / max(1, v["calls"]), 4),
+                        "avg_latency_ms": round(v["total_latency_ms"] / max(1, v["calls"]), 2),
+                    }
+                    for k, v in self._specialist_metrics.items()
+                },
             }
 
     # ── Internal helpers ──────────────────────────────────────────────────────

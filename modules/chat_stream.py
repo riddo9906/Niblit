@@ -593,9 +593,18 @@ async def _frames(
             trace_state["budget_report"] = dict(result.get("budget_report") or {})
             trace_state["persona_version"] = str(result.get("persona_version") or "")
         if isinstance(result, dict) and result.get("error"):
-            yield _frame("error", code="chat_error", message=str(result.get("error"))[:300])
+            # Core names the cause as {code, message}. A bare string is the older
+            # shape and still works; neither may be flattened to "chat_error".
+            error_value = result.get("error")
+            if isinstance(error_value, dict):
+                error_code = str(error_value.get("code") or "chat_error")[:80]
+                error_message = str(error_value.get("message") or error_code)
+            else:
+                error_code = "chat_error"
+                error_message = str(error_value)
+            yield _frame("error", code=error_code, message=error_message[:300])
             finished = True
-            _finish("failed", "chat_error")
+            _finish("failed", error_code)
             yield _frame("usage", frames=frames, output_chars=output_chars)
             yield _frame("done", streaming=False, frames=0, error=True, model=result.get("model"))
             return

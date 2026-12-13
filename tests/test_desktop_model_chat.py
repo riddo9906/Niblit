@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -29,6 +30,7 @@ def test_greeting_uses_selected_model_but_core_commands_stay_local(monkeypatch):
     runtime.dispatch_command.return_value = "actual Core status"
     cloud = Mock()
     cloud._request_json.return_value = {"model": "selected-local", "choices": [{"message": {"content": "Hello, how can I help?"}}]}
+    cloud.chat_completion_sync.side_effect = lambda p: cloud._request_json("/v1/chat/completions", p)
     memory = Mock()
     memory.load_messages.return_value = []
     monkeypatch.setattr(server, "get_core", lambda: core)
@@ -64,3 +66,72 @@ def test_model_failure_is_explicit_and_never_looks_like_a_knowledge_reply(monkey
     assert result.status_code == 502
     assert "private upstream detail" not in result.text
     memory.add_exchange.assert_not_called()
+
+@pytest.mark.parametrize("model", ["niblit", "openai/gpt-4o-mini"])
+@pytest.mark.parametrize("text", [
+    "Create a spreadsheet template for a weekly training schedule in the designated workspace.",
+    "create a spreadsheet template for a weekly traing schedule in the designated workpace",
+    "Create a weekly trading schedule spreadsheet",
+    "Create a weekly study schedule",
+])
+def test_artifact_intents_enter_governed_chat_route(monkeypatch, text, model):
+    import server
+
+    core = SimpleNamespace(command_registry=None)
+    calls = []
+    monkeypatch.setattr(server, "get_core", lambda: core)
+    monkeypatch.setattr(
+        server, "_run_governed_agent_chat",
+        lambda selected_core, prompt, model, workspace_id=None, request_id=None,
+               principal_context=None: (
+            calls.append((selected_core, prompt, model, workspace_id, request_id))
+            or {"reply": "governed", "tool_trace": []}
+        ),
+    )
+
+    result = server._chat_sync(server.ChatBody(
+        text=text, model=model, use_model=True, workspace_id="chat"
+    ))
+
+    assert result["reply"] == "governed"
+    expected_model = None if model == "niblit" else model
+    assert calls == [(core, text, expected_model, "chat", None)]
+
+
+def test_governed_chat_registers_one_time_approval_for_artifact_mutation(monkeypatch):
+    import server
+    from modules import core_tool_runtime
+
+    core = SimpleNamespace()
+    fake = SimpleNamespace(chat=lambda **kwargs: {
+        "text": "Waiting for operator approval.",
+        "trace": [{
+            "tool_call_id": "call-write",
+            "tool": "workspace_write_spreadsheet",
+            "arguments": {"path": "approval_test.xlsx", "headers": ["Day"], "rows": []},
+            "status": "authorization_required",
+            "error": "approval_required: workspace.write",
+        }],
+        "receipts": [],
+        "niblit_model": {"executed_model": "qwen2.5-coder-3b"},
+    })
+    monkeypatch.setattr(core_tool_runtime, "get_governed_tool_loop", lambda getter: fake)
+
+    result = server._run_governed_agent_chat(
+        core, "Create a weekly training schedule spreadsheet", "openai/gpt-4o-mini",
+        workspace_id="chat",
+        principal_context={"principal_id": "human.local_operator",
+                           "role": "niblit.operator", "client_id": "niblit.local.ui",
+                           "scopes": ["workspace.write"], "workspaces": ["chat"],
+                           "auth_method": "local_operator_origin"},
+    )
+
+    assert result["model"] == "qwen2.5-coder-3b"
+    trace = result["tool_trace"][0]
+    assert trace["status"] == "authorization_required"
+    assert trace["approval_id"]
+    pending = server._AGENT_TOOL_APPROVALS[trace["approval_id"]]
+    assert pending["tool"] == "workspace_write_spreadsheet"
+    assert pending["arguments"]["path"] == "approval_test.xlsx"
+    assert pending["workspace_id"] == "chat"
+    server._AGENT_TOOL_APPROVALS.pop(trace["approval_id"], None)

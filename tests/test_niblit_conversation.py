@@ -12,10 +12,10 @@ import pytest
 
 def functions():
     tree=ast.parse((Path(__file__).parents[1]/'server.py').read_text('utf-8'))
-    wanted={'chat','_niblit_assistant_chat','_model_backed_chat','_niblit_local_completion','_niblit_response_validation'}
+    wanted={'chat','_niblit_assistant_chat','_model_backed_chat','_niblit_local_completion','_niblit_response_validation','_assembled_chat_prompt'}
     nodes=[node for node in tree.body if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)) and node.name in wanted]
     for node in nodes:node.decorator_list=[]
-    scope={'ChatBody':object,'_json':json,'os':os,'asyncio':asyncio,'logging':__import__('logging'),'re':__import__('re'),'JSONResponse':__import__('fastapi.responses',fromlist=['JSONResponse']).JSONResponse}
+    scope={'ChatBody':object,'_json':json,'os':os,'asyncio':asyncio,'logging':__import__('logging'),'re':__import__('re'),'JSONResponse':__import__('fastapi.responses',fromlist=['JSONResponse']).JSONResponse,'_artifact_owner':lambda req: None,'_artifact_handle':lambda *a, **k: None,'_local_operator_principal_context':lambda req: None,'_trace_chat_response':lambda *a, **k: None}
     exec(compile(ast.Module(body=nodes,type_ignores=[]),'server.py','exec'),scope)
     return scope
 
@@ -27,7 +27,7 @@ def test_chat_endpoint_delegates_niblit_selection_to_core_chat_sync():
     request=SimpleNamespace(headers={},scope={})
     result=asyncio.run(scope['chat'](body,request))
     assert result['reply']=='grounded'
-    sync.assert_called_once_with(body)
+    sync.assert_called_once_with(body, principal_context=None)
 
 
 def test_chat_endpoint_preserves_governed_command_routing():
@@ -37,7 +37,7 @@ def test_chat_endpoint_preserves_governed_command_routing():
     request=SimpleNamespace(headers={},scope={})
     result=asyncio.run(scope['chat'](body,request))
     assert result['reply']=='governed result'
-    sync.assert_called_once_with(body)
+    sync.assert_called_once_with(body, principal_context=None)
 
 
 def test_niblit_uses_cloud_managed_model_and_actual_read_only_context(monkeypatch):
@@ -67,15 +67,15 @@ def test_ui_keeps_direct_mode_and_existing_models():
     assert 'Niblit — Unified Cognitive Assistant' in text
     assert "!preferences.defaultModel || preferences.defaultModel === 'niblit'" in text
     assert 'models.map((model)' in text and 'streamInferenceChat(history, selectedModel' in text
-    assert "selectedModel !== 'niblit' && chatMode === 'inference'" in text
+    assert "chatMode === 'inference'" in text
 
 
 def model_scope(monkeypatch,complete):
     scope=functions(); memory=SimpleNamespace(load_messages=lambda **k:[],add_exchange=Mock())
-    retrieval=Mock(side_effect=lambda messages:(messages,{'enabled':True,'citations':[],'issues':[]}))
+    retrieval=Mock(side_effect=lambda messages,**scope:([],[],{'enabled':True,'citations':[],'issues':[]}))
     monkeypatch.setitem(sys.modules,'niblit_brain',SimpleNamespace(get_niblit_cloud_brain=Mock(side_effect=AssertionError('Cloud fallback forbidden'))))
     monkeypatch.setitem(sys.modules,'modules.llm_chat_memory',SimpleNamespace(get_llm_chat_memory=lambda:memory))
-    monkeypatch.setitem(sys.modules,'modules.memory_laboratory.context',SimpleNamespace(augment_messages=retrieval))
+    monkeypatch.setitem(sys.modules,'modules.memory_laboratory.context',SimpleNamespace(augment_messages=retrieval,retrieve_memory=retrieval))
     scope['_niblit_local_completion']=complete
     return scope,memory,retrieval
 

@@ -88,7 +88,8 @@ class TestEndToEndIngestion:
 
     def test_deduplication(self):
         """Test that duplicate content is detected."""
-        content = "This is a unique test content."
+        import uuid
+        content = f"This is a unique test content {uuid.uuid4().hex}."
 
         # First ingestion
         doc1 = KnowledgeDocument(content=content, source_uri="https://example.com/1")

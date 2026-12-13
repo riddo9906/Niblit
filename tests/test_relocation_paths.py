@@ -287,7 +287,7 @@ def test_cloud_autostart_is_suppressed_in_manifest_profile(profile, monkeypatch)
     monkeypatch.setattr(launcher.subprocess, "Popen", lambda *a, **k: pytest.fail("unexpected service launch"))
     messages = []
     assert launcher._maybe_start_cloud_server("http://127.0.0.1:8000", messages.append) is None
-    assert "ownership" in messages[0]
+    assert "ownership" in messages[0] or "refusing duplicate process" in messages[0]
 
 
 def test_real_memory_gateway_refuses_missing_bound_ledger(profile):

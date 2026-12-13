@@ -68,6 +68,7 @@ def test_uploaded_pdf_reaches_selected_model_without_workspace_path_guessing(sto
     monkeypatch.setattr(server, '_answer_project_file_question', lambda *a: pytest.fail('Upload routed to workspace guessing'))
     cloud = Mock()
     cloud._request_json.return_value = {'model':'local-test', 'choices':[{'message':{'content':'The document value is 9876 (page 2).'}}]}
+    cloud.chat_completion_sync.side_effect = lambda p: cloud._request_json('/v1/chat/completions', p)
     monkeypatch.setattr(niblit_brain, 'get_niblit_cloud_brain', lambda: cloud)
     memory = Mock()
     memory.load_messages.return_value = []

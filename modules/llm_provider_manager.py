@@ -203,11 +203,34 @@ class LLMProviderManager:
                     latency_ms=latency_ms,
                 )
                 if result:
+                    # The model id the answering provider reports, for the record.
+                    self.last_answer_model = self._reported_model(provider_name)
                     return result
             except Exception as exc:
                 role = "Primary" if idx == 0 else "Fallback"
                 log.debug("[LLMProviderManager] %s (%s) error: %s", role, provider_name, exc)
         return None
+
+    def _reported_model(self, provider_name: str) -> str:
+        """The model id the named provider reports, or "" when it reports none."""
+        source = {
+            "hf": self._hf_brain,
+            "anthropic": self._claude,
+            "qwen": self._local_brain,
+            "llama3": self._local_brain,
+            "ruflo": self._ruflo,
+        }.get(provider_name)
+        if source is None:
+            return ""
+        for attr in ("last_model", "model_name", "model"):
+            value = getattr(source, attr, None)
+            if not isinstance(value, str):
+                continue
+            clean = value.strip()
+            # Placeholders are not model ids: leave the turn as "no model".
+            if clean and clean.casefold() not in {"n/a", "na", "none", "null", "unknown"}:
+                return clean
+        return ""
 
     def record_provider_feedback(
         self,

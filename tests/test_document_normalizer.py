@@ -33,7 +33,7 @@ class TestCleanHtmlToText:
         assert "World" in text
 
     def test_decodes_entities(self):
-        html = "<p>& < > &nbsp;</p>"
+        html = "<p>&amp; &lt; &gt; &nbsp;</p>"
         text = _clean_html_to_text(html)
         assert "&" in text
         assert "<" in text

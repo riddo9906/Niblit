@@ -461,7 +461,7 @@ class NativeInferenceGateway:
     def _prepare(self, messages: Any, max_tokens: int, temperature: float,
                  timeout_seconds: int, correlation_id: str | None,
                  expected_model_id: str | None = None) -> tuple[
-                     list[dict[str, str]], InferenceBinding, str, int, int]:
+                     list[dict[str, str]], InferenceBinding, str, int, int, str]:
         clean = self.validate_messages(messages)
         cid = (correlation_id or "").strip() or uuid.uuid4().hex
         tokens, timeout = self.bounds(max_tokens=max_tokens, timeout_seconds=timeout_seconds)
@@ -491,7 +491,10 @@ class NativeInferenceGateway:
                 correlation_id=cid,
                 detail={"loaded_model_id": loaded, "profile_id": binding.profile_id},
             )
-        return clean, binding, cid, tokens, timeout
+        # The runtime's own name for the model it has loaded. The payload must
+        # use it: an endpoint (Cloud) serves its alias, and a 404 "unknown
+        # model" is a naming refusal, not a missing model.
+        return clean, binding, cid, tokens, timeout, loaded
 
     def _verify_binding(self, binding: InferenceBinding, cid: str) -> None:
         """Verify the shard hash once per (path, mtime, size) before serving.
@@ -544,10 +547,11 @@ class NativeInferenceGateway:
 
     def _payload(self, messages: list[dict[str, str]], binding: InferenceBinding,
                  tokens: int, temperature: float, stream: bool,
-                 *, response_format: dict[str, Any] | None = None,
+                 *, served_model_id: str = "",
+                 response_format: dict[str, Any] | None = None,
                  tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {
-            "model": binding.model_id,
+            "model": served_model_id or binding.model_id,
             "messages": messages,
             "max_tokens": tokens,
             "temperature": max(0.0, min(2.0, float(temperature))),
@@ -596,7 +600,7 @@ class NativeInferenceGateway:
         tools: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         try:
-            clean, binding, cid, tokens, timeout = self._prepare(
+            clean, binding, cid, tokens, timeout, served = self._prepare(
                 messages, max_tokens, temperature, timeout_seconds, correlation_id,
                 expected_model_id,
             )
@@ -630,6 +634,7 @@ class NativeInferenceGateway:
                 resp = client.post(
                     f"{binding.endpoint}{_CHAT_PATH}",
                     json=self._payload(clean, binding, tokens, temperature, False,
+                                       served_model_id=served,
                                        response_format=response_format, tools=tools),
                 )
         except httpx.TimeoutException as exc:
@@ -697,7 +702,7 @@ class NativeInferenceGateway:
     ) -> Iterator[dict[str, Any]]:
         """Yield ``start``/``delta``/``done`` events; record ``cancelled`` on disconnect."""
         try:
-            clean, binding, cid, tokens, timeout = self._prepare(
+            clean, binding, cid, tokens, timeout, served = self._prepare(
                 messages, max_tokens, temperature, timeout_seconds, correlation_id,
             )
         except InferenceError as exc:
@@ -728,7 +733,8 @@ class NativeInferenceGateway:
                 with client.stream(
                     "POST",
                     f"{binding.endpoint}{_CHAT_PATH}",
-                    json=self._payload(clean, binding, tokens, temperature, True),
+                    json=self._payload(clean, binding, tokens, temperature, True,
+                                       served_model_id=served),
                 ) as resp:
                     if resp.status_code >= 400:
                         raw = resp.read().decode("utf-8", "replace")

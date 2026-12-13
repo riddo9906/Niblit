@@ -93,13 +93,16 @@ class LLMChatMemory:
     list in any OpenAI-compatible chat-completions call.
     """
 
+    # `model` records the id the provider reported for that answer. Rows written
+    # before this column existed migrate to '' ("no model"), never to a guess.
     _CREATE_SQL = """
         CREATE TABLE IF NOT EXISTS chat_history (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
             role       TEXT    NOT NULL,
             content    TEXT    NOT NULL,
             ts         REAL    NOT NULL,
-            session_id TEXT    DEFAULT ''
+            session_id TEXT    DEFAULT '',
+            model      TEXT    NOT NULL DEFAULT ''
         );
     """
 
@@ -121,6 +124,11 @@ class LLMChatMemory:
             with self._connect() as conn:
                 conn.execute(self._CREATE_SQL)
                 conn.execute(self._CREATE_MARKERS_SQL)
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(chat_history)")}
+                if "model" not in columns:
+                    # Old database: add the column in place. Existing rows keep ''.
+                    conn.execute("ALTER TABLE chat_history ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+                    log.info("[LLMChatMemory] Migrated chat_history with the model column")
         except Exception as exc:
             log.warning("[LLMChatMemory] DB init failed: %s", exc)
 
@@ -140,12 +148,13 @@ class LLMChatMemory:
 
     # ── public API ────────────────────────────────────────────────────────────
 
-    def add(self, role: str, content: str) -> None:
+    def add(self, role: str, content: str, model: str = "") -> None:
         """Persist a single chat message.
 
         Args:
             role:    ``"user"`` or ``"assistant"`` (also accepts ``"system"``).
             content: The message text.
+            model:   The model id the provider reported, or ``""`` when none did.
         """
         if not content or not content.strip():
             return
@@ -154,23 +163,29 @@ class LLMChatMemory:
             try:
                 with self._connect() as conn:
                     conn.execute(
-                        "INSERT INTO chat_history (role, content, ts, session_id) "
-                        "VALUES (?, ?, ?, ?)",
-                        (role, content.strip(), time.time(), self._session_id),
+                        "INSERT INTO chat_history (role, content, ts, session_id, model) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (role, content.strip(), time.time(), self._session_id, (model or "").strip()),
                     )
             except Exception as exc:
                 log.debug("[LLMChatMemory] add failed: %s", exc)
 
-    def add_exchange(self, user: str, assistant: str) -> bool:
-        """Commit a completed turn atomically; never persist half an exchange."""
+    def add_exchange(self, user: str, assistant: str, model: str = "") -> bool:
+        """Commit a completed turn atomically; never persist half an exchange.
+
+        *model* is the id the provider reported for this answer. The user row
+        stores ``""``: a question has no answering model.
+        """
         if not user or not user.strip() or not assistant or not assistant.strip():
             return False
+        answer_model = (model or "").strip()
         with self._lock:
             try:
                 with self._connect() as conn:
                     conn.executemany(
-                        "INSERT INTO chat_history (role, content, ts, session_id) VALUES (?, ?, ?, ?)",
-                        [(role, text.strip(), time.time(), self._session_id)
+                        "INSERT INTO chat_history (role, content, ts, session_id, model) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        [(role, text.strip(), time.time(), self._session_id, answer_model if role == "assistant" else "")
                          for role, text in (("user", user), ("assistant", assistant))],
                     )
                 return True
@@ -207,6 +222,32 @@ class LLMChatMemory:
                 )
             except Exception as exc:
                 log.debug("[LLMChatMemory] load_messages failed: %s", exc)
+                return []
+
+    def load_records(self, limit: int = _DEFAULT_CONTEXT_LIMIT) -> List[Dict[str, Any]]:
+        """Return the most recent *limit* stored turns with their model id.
+
+        Unlike :meth:`load_messages`, this is the display record: it keeps the
+        reported ``model`` so a restored transcript can show which model
+        answered. A row with no recorded model reports ``""``, never a name.
+        """
+        if limit <= 0:
+            return []
+        with self._lock:
+            try:
+                with self._connect() as conn:
+                    rows = conn.execute(
+                        "SELECT role, content, model FROM chat_history "
+                        "ORDER BY id DESC LIMIT ?",
+                        (limit,),
+                    ).fetchall()
+                return [
+                    {"role": row[0], "content": readable_history_content(row[1]),
+                     "model": row[2] or ""}
+                    for row in reversed(rows)
+                ]
+            except Exception as exc:
+                log.debug("[LLMChatMemory] load_records failed: %s", exc)
                 return []
 
     def message_count(self) -> int:

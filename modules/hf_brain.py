@@ -46,6 +46,8 @@ class HFBrain:
 
         # KEEP YOUR MODEL — configurable via NIBLIT_LLM_MODEL env var
         self.model = os.getenv("NIBLIT_LLM_MODEL") or "moonshotai/Kimi-K2-Instruct-0905"
+        # Model id the last answer reported; "" when the provider reported none.
+        self.last_model = ""
 
         self.enabled = True
 
@@ -330,11 +332,13 @@ class HFBrain:
 
             data = r.json()
             response = data["choices"][0]["message"]["content"].strip()
+            # The id this provider reports for the answer. Empty when it reports none.
+            self.last_model = str(data.get("model") or "").strip() if isinstance(data, dict) else ""
 
             if response:
                 # Persist both sides to the chat memory (cross-session)
                 if self.chat_memory:
-                    self.chat_memory.add_exchange(prompt, response)
+                    self.chat_memory.add_exchange(prompt, response, model=self.last_model)
 
                 # Also persist to the general KnowledgeDB for other modules
                 self.db.add_interaction("user", prompt)

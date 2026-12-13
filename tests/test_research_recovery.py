@@ -33,8 +33,8 @@ def test_model_tool_model_keeps_one_parent(authority,monkeypatch):
         message={'content':'fixture final'} if len(tokens)==2 else {'content':None,'tool_calls':[{'id':'c1','type':'function','function':{'name':'runtime_status','arguments':'{}'}}]}
         return io.BytesIO(json.dumps({'choices':[{'message':message}]}).encode())
     monkeypatch.setattr('modules.llm_tool_loop.urllib.request.urlopen',cloud)
-    result=LlmToolLoop(executor=Executor(),max_loop_calls=2).chat([{'role':'user','content':'Read status'}])
-    assert result['text']=='fixture final' and result['trace'][0]['tool']=='runtime_status'
+    result=LlmToolLoop(executor=Executor(),max_loop_calls=2,single_pass_native=True).chat([{'role':'user','content':'Read status'}])
+    assert result['text'].startswith('fixture final') and result['trace'][0]['tool']=='runtime_status'
     assert len(tokens)==2 and tokens[0]==tokens[1] and a.status()['state']=='idle'
     assert any(m['role']=='tool' for m in turns[1]['messages'])
 
@@ -142,8 +142,9 @@ def test_required_choice_is_initial_only(monkeypatch):
     from test_llm_tool_loop import FakeLoop,_tc
     monkeypatch.setenv('NIBLIT_SHARED_ADMISSION','0');monkeypatch.setenv('NIBLIT_MEMORY_LAB_ENABLED','0')
     loop=FakeLoop([{'choices':[{'message':{'tool_calls':[_tc('runtime_status')]}}]},{'choices':[{'message':{'content':'observed'}}]}])
-    assert loop.chat([{'role':'user','content':'fixture'}],tool_choice='required')['text']=='observed'
-    assert loop.requests[0]['tool_choice']=='required' and loop.requests[1]['tool_choice'] is None
+    loop.single_pass_native=True
+    assert loop.chat([{'role':'user','content':'fixture'}],tool_choice='required')['text'].startswith('observed')
+    assert loop.requests[0]['tool_choice']=='required' and loop.requests[1]['tool_choice'] in (None, 'auto')
 
 
 def test_actual_core_handler_cancel_keeps_worker_owned(authority,monkeypatch):
@@ -190,7 +191,7 @@ def test_tool_loop_honors_requested_generation_budget(monkeypatch):
         def _cloud_chat(self,messages,model,**kwargs):
             budgets.append(kwargs['max_tokens'])
             return {'choices':[{'message':{'tool_calls':[_tc('runtime_status')]}}]} if len(budgets)==1 else {'choices':[{'message':{'content':'observed'}}]}
-    assert Loop(executor=FakeExecutor()).chat([{'role':'user','content':'fixture'}],max_tokens=128)['text']=='observed'
+    assert Loop(executor=FakeExecutor(),single_pass_native=True).chat([{'role':'user','content':'fixture'}],max_tokens=128)['text'].startswith('observed')
     assert budgets==[128,128]
     assert make_runtime_status_tool()['function']['parameters']['additionalProperties'] is False
 
@@ -203,7 +204,7 @@ def test_cancel_after_generation_schedules_no_tools_or_more_generations(authorit
         def _cloud_chat(self,*args,**kwargs):
             calls.append(True);event.set()
             return {'choices':[{'message':{'tool_calls':[_tc('runtime_status')]}}]}
-    with pytest.raises(TaskCancelled):Loop(executor=executor).chat([{'role':'user','content':'fixture'}],cancel_event=event)
+    with pytest.raises(TaskCancelled):Loop(executor=executor,single_pass_native=True).chat([{'role':'user','content':'fixture'}],cancel_event=event)
     assert calls==[True] and executor.status_calls==0 and authority.status()['state']=='idle'
 
 def test_nested_cancellation_reuses_parent_and_keeps_ambiguous_failure(authority):

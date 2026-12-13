@@ -68,7 +68,10 @@ def test_local_model_workspace_roots_exclude_secrets_data_and_models():
     assert selection["workspace_roots"]["ui"] == "niblit-ui"
     assert selection["workspace_roots"]["integrations"] == "niblit-integrations"
     assert selection["workspace_roots"]["bountyforge"] == "bountyforge"
-    assert {"niblit-ui", "niblit-integrations", "bountyforge"} <= set(selection["allowed_root_ids"])
+    assert selection["workspace_roots"]["chat"] == "niblit-workspace"
+    assert {"niblit-ui", "niblit-integrations", "bountyforge", "niblit-workspace"} <= set(selection["allowed_root_ids"])
+    local_profile = _json("config/mcp_client_profiles.v1.json")["profiles"]["localmodel.agent"]
+    assert "niblit-workspace" in local_profile["allowed_root_ids"]
     repositories = _json("config/repositories.json")["repositories"]
     assert repositories["niblit-ui"]["path"].replace("/", "\\") == r"D:\NiblitAIOS\repositories\niblit-ui"
     assert all("secrets" not in str(path).lower() for path in ROOTS.values())

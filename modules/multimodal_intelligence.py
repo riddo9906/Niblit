@@ -42,7 +42,7 @@ class MultimodalIntelligence:
     - mixed      : auto-detect the dominant modality and delegate
     """
 
-    SUPPORTED_MODALITIES = ["text", "code", "json", "numeric", "mixed"]
+    SUPPORTED_MODALITIES = ["text", "code", "json", "numeric", "image", "mixed"]
 
     def __init__(self, db=None):
         self.db = db
@@ -73,6 +73,7 @@ class MultimodalIntelligence:
             "code": self._process_code,
             "json": self._process_json,
             "numeric": self._process_numeric,
+            "image": self._process_image,
         }
 
         processor = processors.get(modality, self._process_text)
@@ -196,12 +197,91 @@ class MultimodalIntelligence:
         )
         return ModalityResult("numeric", description, {"count": n, "min": mn, "max": mx, "mean": mean})
 
+    def _process_image(self, content: Any, context: Optional[str] = None) -> ModalityResult:
+        """Inspect an image file, raw bytes, or NDC live-frame payload."""
+        import base64
+        import os
+        import struct
+
+        meta: Dict[str, Any] = {"context": context or ""}
+        raw_bytes: bytes = b""
+        source_label = "bytes"
+
+        if isinstance(content, (bytes, bytearray)):
+            raw_bytes = bytes(content)
+        elif isinstance(content, dict):
+            if content.get("hwnd") is not None:
+                meta["hwnd"] = content.get("hwnd")
+            if content.get("monitor") is not None:
+                meta["monitor"] = content.get("monitor")
+            if content.get("path"):
+                source_label = str(content["path"])
+                if os.path.isfile(source_label):
+                    with open(source_label, "rb") as fh:
+                        raw_bytes = fh.read()
+            elif content.get("base64"):
+                source_label = "base64"
+                try:
+                    raw_bytes = base64.b64decode(str(content["base64"]).split(",")[-1])
+                except Exception:
+                    raw_bytes = b""
+            elif isinstance(content.get("frame_bytes"), (bytes, bytearray)):
+                source_label = "ndc_frame"
+                raw_bytes = bytes(content["frame_bytes"])
+        elif isinstance(content, str):
+            source_label = content.strip()
+            if os.path.isfile(source_label):
+                with open(source_label, "rb") as fh:
+                    raw_bytes = fh.read()
+
+        fmt = "unknown"
+        width: Optional[int] = None
+        height: Optional[int] = None
+        if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n") and len(raw_bytes) >= 24:
+            fmt = "png"
+            width, height = struct.unpack(">II", raw_bytes[16:24])
+        elif raw_bytes.startswith(b"\xff\xd8\xff"):
+            fmt = "jpeg"
+            idx = 2
+            while idx + 9 < len(raw_bytes):
+                if raw_bytes[idx] != 0xFF:
+                    break
+                marker = raw_bytes[idx + 1]
+                if marker in (0xC0, 0xC1, 0xC2) and idx + 8 < len(raw_bytes):
+                    height, width = struct.unpack(">HH", raw_bytes[idx + 5 : idx + 9])
+                    break
+                if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+                    idx += 2
+                else:
+                    seg_len = struct.unpack(">H", raw_bytes[idx + 2 : idx + 4])[0]
+                    idx += 2 + max(2, seg_len)
+        elif raw_bytes[:6] in (b"GIF87a", b"GIF89a") and len(raw_bytes) >= 10:
+            fmt = "gif"
+            width, height = struct.unpack("<HH", raw_bytes[6:10])
+
+        meta.update({
+            "source": source_label,
+            "format": fmt,
+            "width": width,
+            "height": height,
+            "size_bytes": len(raw_bytes),
+        })
+        dims = f"{width}x{height}" if width and height else "unknown dimensions"
+        description = f"Image [{fmt}] ({dims}, {len(raw_bytes)} bytes) from {source_label}"
+        return ModalityResult("image", description, meta)
+
     # ─────────────────────────────────────────────────────
     # Auto-detection helpers
     # ─────────────────────────────────────────────────────
 
     def _detect_modality(self, content: Any) -> str:
         """Heuristically detect the most likely modality."""
+        if isinstance(content, (bytes, bytearray)):
+            return "image"
+        if isinstance(content, dict) and any(k in content for k in ("frame_bytes", "image_path", "base64", "hwnd")):
+            return "image"
+        if isinstance(content, str) and content.strip().lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")):
+            return "image"
         if isinstance(content, (int, float)):
             return "numeric"
         if isinstance(content, (list, tuple)) and all(isinstance(x, (int, float)) for x in content):
