@@ -217,3 +217,12 @@ runtime/client-portal/cloudflare-tunnel-token
 
 # Private key material (public keys/certificates should use explicit, reviewed filenames).
 *.key
+# Private machine/runtime evidence; keep out of publishable commits.
+/docs/runtime-evidence/2026-12-08/
+
+# Local runtime data, config backups and logs (not source).
+config/*.bak-*
+trading_intents.db
+outputs/mcp_desktop_approvals.json
+weekly_training_schedule.xlsx
+diagnostics/**/*.log
