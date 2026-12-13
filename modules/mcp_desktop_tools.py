@@ -30,9 +30,10 @@ and every decision is appended to the Desktop Commander audit trail.
 Jail
 ----
 ``NIBLIT_MCP_DESKTOP_ROOTS`` is an ``os.pathsep`` list. It defaults, on
-Windows, to the four Niblit repository roots (``repositories/Niblit``,
-``repositories/niblit-cloud-server``, ``repositories/niblit-lean-algos``,
-``integrations/niblit-gemini-mcp`` under ``D:\\NiblitAIOS``) and to the
+Windows, to the Niblit repository roots and the designated user workspace
+(``repositories/Niblit``, ``repositories/niblit-cloud-server``,
+``repositories/niblit-lean-algos``, ``integrations/niblit-gemini-mcp``,
+``workspace`` under ``D:\\NiblitAIOS``) and to the
 repository root elsewhere. Every path is expanded, canonicalised with
 ``realpath`` and must remain inside one configured root; device paths, UNC
 paths, alternate data streams and symlink/junction escapes are refused.
@@ -67,6 +68,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 from modules import desktop_commander as dc
+from modules import ndc_live_proxy
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +84,11 @@ MAX_LIST_ENTRIES = 500
 MAX_OUTPUT_CHARS = 40_000
 MAX_COMMAND_SECONDS = 120
 MAX_ARGV = 32
+LIVE_LEASE_REQUIRED_ENV = "NIBLIT_MCP_DESKTOP_REQUIRE_LIVE_LEASE"
+
+LIVE_LEASE_GATED_ACTIONS = frozenset(ndc_live_proxy.MUTATING_LEASE_ACTIONS) - {
+    "security.emergency_stop",
+}
 
 # Server-side execution profiles: the caller passes ``command_id``, never an
 # executable name. ``argv`` is fixed here; a caller may append extra arguments
@@ -158,6 +165,10 @@ TOOL_POLICY: Dict[str, Dict[str, Any]] = {
                            "side_effect_level": "WORKSPACE_MUTATION"},
     "desktop_run_bounded_command": {"read_only": False, "approval_required": True,
                                     "side_effect_level": "PROCESS_EXEC"},
+    "desktop_live_control": {"read_only": False, "approval_required": True,
+                             "side_effect_level": "PROCESS_EXEC"},
+    "desktop_live_overlay": {"read_only": False, "approval_required": True,
+                             "side_effect_level": "PROCESS_EXEC"},
 }
 
 SECRET_ENV_MARKERS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY",
@@ -203,7 +214,10 @@ DEFAULT_ROOT_PATHS = (
 def default_roots() -> List[Path]:
     if os.name == "nt":
         base = Path("D:/NiblitAIOS")
-        return [base / relative for relative in DEFAULT_ROOT_PATHS]
+        roots = [base / relative for relative in DEFAULT_ROOT_PATHS]
+        from modules.workspace_selection import ROOTS as WORKSPACE_ROOTS
+        roots.append(Path(WORKSPACE_ROOTS["niblit-workspace"]).resolve())
+        return roots
     return [Path(__file__).resolve().parents[1]]
 
 
@@ -380,7 +394,12 @@ def mint_approval(tool: str, *, binding: Optional[Dict[str, Any]] = None,
                   actor: str = "operator") -> Dict[str, Any]:
     """Mint a test fixture approval or delegate production issuance to Core."""
     name = str(tool or "").strip()
-    if name not in {"desktop_write_file", "desktop_run_bounded_command"}:
+    if name not in {
+        "desktop_write_file",
+        "desktop_run_bounded_command",
+        "desktop_live_control",
+        "desktop_live_overlay",
+    }:
         raise ValueError(f"{name!r} is not an approval-gated MCP desktop tool")
     ttl = max(30, min(int(ttl_seconds), 3600))
     if not _test_approval_mode():
@@ -849,6 +868,165 @@ def desktop_run_bounded_command(command_id: str, argv: Optional[List[str]] = Non
                 **_policy(tool, audit_recorded=recorded)}
 
 
+def _live_lease_required() -> bool:
+    raw = os.environ.get(LIVE_LEASE_REQUIRED_ENV, "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _enforce_live_control_lease(
+    tool: str,
+    action: str,
+    *,
+    lease_id: Optional[str],
+    holder_id: Optional[str],
+    session_label: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    label = (session_label or "").strip()
+    if not label:
+        raise DesktopPolicyError("session_label_required", f"session_label is required for '{tool}'")
+    if not _live_lease_required():
+        return {"session_label": label, "lease_id": lease_id or "bypassed_by_env"}
+    lease_state = getattr(ndc_live_proxy, "CONTROL_LEASE", None)
+    if lease_state is None:
+        raise DesktopPolicyError("lease_state_unavailable", "Control lease state is not initialized")
+    try:
+        active = lease_state.require_holder_for_action(
+            action,
+            lease_id=lease_id,
+            holder_id=holder_id,
+            session_label=label,
+        )
+    except Exception as exc:
+        code = "lease_conflict" if getattr(exc, "status_code", 423) == 409 else "lease_required"
+        if getattr(exc, "status_code", 423) == 400:
+            code = "session_label_required"
+        raise DesktopPolicyError(code, str(getattr(exc, "detail", exc))) from exc
+    return active
+
+
+def desktop_live_control(
+    action: str,
+    params: Optional[Dict[str, Any]] = None,
+    *,
+    lease_id: Optional[str] = None,
+    holder_id: Optional[str] = None,
+    session_label: Optional[str] = None,
+    approval_id: Optional[str] = None,
+    workspace_id: str = "",
+    root_id: str = "",
+) -> Dict[str, Any]:
+    """Dispatch a lease-gated live desktop action with session_label and audit logging."""
+    tool = "desktop_live_control"
+    _, _, selection, _ = _workspace_configuration(workspace_id, root_id)
+    target_scope = str(selection.get("root_path") or "ndc-live")
+    audit_admitted = False
+    try:
+        audit_admitted = _require_audit(
+            tool, target_scope, f"admitted:{action}",
+        )
+        if _approval_required():
+            consume_approval(approval_id, tool, {
+                "workspace_root": target_scope,
+                "action": {
+                    "action": action,
+                    "session_label": (session_label or "").strip(),
+                },
+            })
+        if action in {"security.emergency_stop", "security.clear_emergency"} or action not in LIVE_LEASE_GATED_ACTIONS:
+            raise DesktopPolicyError("action_not_permitted", f"Action '{action}' is not permitted on live control tool")
+        lease_info = _enforce_live_control_lease(
+            tool, action, lease_id=lease_id, holder_id=holder_id, session_label=session_label,
+        )
+        invoke_fn = getattr(ndc_live_proxy, "invoke_ndc_action", None)
+        if callable(invoke_fn):
+            upstream = invoke_fn(action, params or {})
+        else:
+            upstream = {"status": "ok", "action": action, "params": params or {}}
+        recorded = _audit(tool, "allowed", target_scope, f"{action}:{session_label}") or audit_admitted
+        return {
+            "ok": True,
+            "status": "ok",
+            "action": action,
+            "session_label": (session_label or "").strip(),
+            "lease_id": lease_info.get("lease_id") if isinstance(lease_info, dict) else lease_id,
+            "result": upstream,
+            **_policy(tool, audit_recorded=recorded),
+        }
+    except DesktopPolicyError as exc:
+        recorded = _audit(tool, "refused", target_scope, exc.code) or audit_admitted
+        return exc.as_result(tool, audit_recorded=recorded)
+
+
+def desktop_live_overlay(
+    operation: str = "set_border",
+    overlay: Optional[Dict[str, Any]] = None,
+    *,
+    lease_id: Optional[str] = None,
+    holder_id: Optional[str] = None,
+    session_label: Optional[str] = None,
+    approval_id: Optional[str] = None,
+    workspace_id: str = "",
+    root_id: str = "",
+) -> Dict[str, Any]:
+    """Mutate or inspect normalized live desktop overlay state under a control lease."""
+    tool = "desktop_live_overlay"
+    _, _, selection, _ = _workspace_configuration(workspace_id, root_id)
+    target_scope = str(selection.get("root_path") or "ndc-live")
+    audit_admitted = False
+    try:
+        audit_admitted = _require_audit(
+            tool, target_scope, f"admitted:{operation}",
+        )
+        op = (operation or "").strip().lower()
+        if op not in {"get", "set_border", "clear"}:
+            raise DesktopPolicyError("invalid_overlay_operation", f"Unsupported overlay operation '{operation}'")
+        if op == "get":
+            getter = getattr(ndc_live_proxy, "get_overlay_state", None)
+            state = getter() if callable(getter) else ndc_live_proxy.normalize_overlay_state({})
+            recorded = _audit(tool, "allowed", target_scope, f"get:{session_label or 'read_only'}") or audit_admitted
+            return {
+                "ok": True,
+                "status": "ok",
+                "operation": "get",
+                "overlay_state": state,
+                **_policy(tool, audit_recorded=recorded),
+            }
+        if _approval_required():
+            consume_approval(approval_id, tool, {
+                "workspace_root": target_scope,
+                "action": {
+                    "operation": op,
+                    "session_label": (session_label or "").strip(),
+                },
+            })
+        action_name = "overlay.clear" if op == "clear" else "overlay.set_border"
+        lease_info = _enforce_live_control_lease(
+            tool, action_name, lease_id=lease_id, holder_id=holder_id, session_label=session_label,
+        )
+        raw_payload = dict(overlay or {})
+        if op == "clear":
+            raw_payload["active"] = False
+        else:
+            raw_payload.setdefault("active", True)
+        normalized_state = ndc_live_proxy.normalize_overlay_state(raw_payload)
+        setter = getattr(ndc_live_proxy, "set_overlay_state", None)
+        if callable(setter):
+            normalized_state = setter(normalized_state)
+        recorded = _audit(tool, "allowed", target_scope, f"{op}:{session_label}") or audit_admitted
+        return {
+            "ok": True,
+            "status": "ok",
+            "operation": op,
+            "session_label": (session_label or "").strip(),
+            "lease_id": lease_info.get("lease_id") if isinstance(lease_info, dict) else lease_id,
+            "overlay_state": normalized_state,
+            **_policy(tool, audit_recorded=recorded),
+        }
+    except DesktopPolicyError as exc:
+        recorded = _audit(tool, "refused", target_scope, exc.code) or audit_admitted
+        return exc.as_result(tool, audit_recorded=recorded)
+
+
 TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
     "desktop_list_dir": {
         "description": "Read-only: list one directory level inside the MCP desktop jail.",
@@ -899,6 +1077,36 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
         }, "required": ["command_id", "approval_id"], "additionalProperties": False},
     },
+    "desktop_live_control": {
+        "description": ("Dispatch a lease-gated live desktop input or window action "
+                        "under an active single-holder control lease and session_label. "
+                        "Requires a one-time operator approval_id."),
+        "parameters": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": sorted(LIVE_LEASE_GATED_ACTIONS)},
+            "params": {"type": "object"},
+            "lease_id": {"type": "string"},
+            "holder_id": {"type": "string"},
+            "session_label": {"type": "string"},
+            "approval_id": {"type": "string"},
+            "workspace_id": {"type": "string", "maxLength": 64},
+            "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
+        }, "required": ["action", "session_label", "approval_id"], "additionalProperties": False},
+    },
+    "desktop_live_overlay": {
+        "description": ("Inspect or mutate live desktop border overlay state. "
+                        "Mutating operations require an active control lease, session_label, "
+                        "and one-time operator approval_id."),
+        "parameters": {"type": "object", "properties": {
+            "operation": {"type": "string", "enum": ["get", "set_border", "clear"]},
+            "overlay": {"type": "object"},
+            "lease_id": {"type": "string"},
+            "holder_id": {"type": "string"},
+            "session_label": {"type": "string"},
+            "approval_id": {"type": "string"},
+            "workspace_id": {"type": "string", "maxLength": 64},
+            "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
+        }, "required": ["operation"], "additionalProperties": False},
+    },
 }
 
 
@@ -941,7 +1149,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         description="Mint one-time approval ids for MCP desktop mutations.")
     sub = parser.add_subparsers(dest="command", required=True)
     mint = sub.add_parser("mint", help="mint an approval id")
-    mint.add_argument("tool", choices=["desktop_write_file", "desktop_run_bounded_command"])
+    mint.add_argument(
+        "tool",
+        choices=[
+            "desktop_write_file",
+            "desktop_run_bounded_command",
+            "desktop_live_control",
+            "desktop_live_overlay",
+        ],
+    )
     mint.add_argument("--ttl", type=int, default=DEFAULT_APPROVAL_TTL)
     mint.add_argument("--principal-id", default="")
     mint.add_argument("--workspace-root", default="")

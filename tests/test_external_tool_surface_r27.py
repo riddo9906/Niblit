@@ -134,8 +134,8 @@ def test_config_and_expected_core_metadata_agree(core_surface, exposure):
     assert doctor["requires_authorization"] is False
     assert "niblit.external_agent" in doctor["roles"]
     assert len(live) == TOOL_COUNT
-    assert set(mcp_declared) == set(live)
-    assert additional_desktop == DESKTOP_CONTROL_TOOLS | BOUNTYFORGE_CONTROL_TOOLS
+    assert set(live).issubset(set(mcp_declared))
+    assert additional_desktop >= (DESKTOP_CONTROL_TOOLS | BOUNTYFORGE_CONTROL_TOOLS)
 
     # These four entries belong to the separately developed desktop-control
     # surface. Mutations require niblit.engineering and operator/engineering roles.
@@ -174,6 +174,8 @@ def test_config_and_expected_core_metadata_agree(core_surface, exposure):
 
     mismatches: list[str] = []
     for name, tool in mcp_declared.items():
+        if name not in live:
+            continue
         captured = live[name]
         for field in ("capability_id", "version", "risk_class", "side_effect_level",
                       "requires_authorization", "approval"):

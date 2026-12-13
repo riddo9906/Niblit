@@ -64,6 +64,7 @@ from modules.data_paths import data_directory
 log = logging.getLogger("Niblit.ExternalOAuth")
 
 CONTRACT = "niblit.external-oauth/1"
+OFFLINE_ACCESS_SCOPE = "offline_access"
 
 ENABLED_ENV = "NIBLIT_EXTERNAL_OAUTH"
 SUBJECT_ENV = "NIBLIT_EXTERNAL_OAUTH_SUBJECT"
@@ -176,13 +177,18 @@ def access_token_for(principal: Any, *, token: str = "",
 
 
 def max_scopes() -> list[str]:
-    """The scopes the OAuth subject may ever hold (registration + grant ceiling)."""
+    """The Niblit authority scopes this OAuth subject may ever hold."""
     return external_identity.max_scopes(subject_principal())
+
+
+def supported_scopes() -> list[str]:
+    """OAuth protocol scopes; offline_access grants refresh capability, not Niblit authority."""
+    return sorted(set(max_scopes()) | {OFFLINE_ACCESS_SCOPE})
 
 
 def resource_url() -> str:
     return (os.environ.get("NIBLIT_EXTERNAL_RESOURCE_URL")
-            or f"http://127.0.0.1:8794").strip().rstrip("/")
+            or external_identity.issuer()).strip().rstrip("/")
 
 
 def _same_resource(candidate: str | None) -> bool:
@@ -463,8 +469,9 @@ class NiblitOAuthProvider:
                                  "this server only issues tokens for its own resource")
         ceiling = set(max_scopes())
         requested = set(params.scopes or max_scopes())
-        granted = sorted(requested & ceiling)
-        if not granted:
+        authority_scopes = requested & ceiling
+        granted = sorted(authority_scopes | ({OFFLINE_ACCESS_SCOPE} if OFFLINE_ACCESS_SCOPE in requested else set()))
+        if not authority_scopes:
             raise AuthorizeError("invalid_scope",
                                  "the requested scopes are not available to this connector")
         request_id = secrets.token_urlsafe(24)
@@ -588,8 +595,10 @@ class NiblitOAuthProvider:
                                      refresh_token: RefreshToken,
                                      scopes: list[str]) -> OAuthToken:
         ceiling = set(max_scopes())
-        granted = sorted({scope for scope in (scopes or refresh_token.scopes)} & ceiling)
-        if not granted:
+        requested = set(scopes or refresh_token.scopes)
+        authority_scopes = requested & ceiling
+        granted = sorted(authority_scopes | ({OFFLINE_ACCESS_SCOPE} if OFFLINE_ACCESS_SCOPE in requested else set()))
+        if not authority_scopes:
             raise TokenError("invalid_scope", "no requested scope is available")
         if not self.store.revoke(refresh_token.token):
             raise TokenError("invalid_grant", "refresh token is not active")
@@ -687,7 +696,7 @@ class NiblitOAuthProvider:
             "token_endpoint": f"{external_identity.issuer()}/token",
             "registration_endpoint": f"{external_identity.issuer()}/register",
             "revocation_endpoint": f"{external_identity.issuer()}/revoke",
-            "scopes_supported": max_scopes(),
+            "scopes_supported": supported_scopes(),
             **self.store.counts(),
         }
 
@@ -706,10 +715,16 @@ def prune(*, now: float | None = None) -> dict[str, int]:
 
 
 def get_provider() -> NiblitOAuthProvider:
-    """One provider per process: the SDK calls it from request handlers."""
+    """One provider per process: the SDK calls it from request handlers.
+
+    The store is opened against the *current* data directory. If the process
+    relocates that directory (``NIBLIT_DATA_DIR``), the cached provider must not
+    keep answering from the previous location, so it is rebuilt on a move.
+    """
     global provider_singleton
     with _provider_lock:
-        if provider_singleton is None:
+        target = data_file()
+        if provider_singleton is None or provider_singleton.store.path != target:
             provider_singleton = NiblitOAuthProvider()
         return provider_singleton
 

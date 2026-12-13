@@ -1,0 +1,16 @@
+{
+  "skill_id": "niblit.skill.mcp_operations",
+  "name": "Niblit MCP Operations",
+  "version": "1.0.0",
+  "description": "Authenticated MCP topology, OAuth lifecycle, VPS-primary and desktop-fallback operations.",
+  "domain": "architecture_governance",
+  "instructions": "SKILL.md",
+  "trust_state": "first_party",
+  "enabled": true,
+  "allowed_workspaces": ["chat", "command", "code", "architecture", "research", "planning"],
+  "required_capabilities": [],
+  "optional_capabilities": ["niblit_security_status", "niblit_list_capabilities", "niblit_list_repositories"],
+  "permissions": ["runtime.status.read", "mcp.registry.read"],
+  "constraints": ["MCP transport never owns identity, approvals or audit authority", "Never expose broker adapters or operator credentials", "Never weaken OAuth or consent to bypass a failed flow", "Do not change endpoint exposure or restart services without operator approval", "Keep VPS and desktop execution authorities separate"],
+  "success_criteria": ["MCP endpoint and source/runtime identity are evidenced", "OAuth metadata and PKCE flow are verified", "Refresh and revocation are verified", "A read-only tool call produces a Core audit receipt", "Primary and fallback authority boundaries are preserved"]
+}

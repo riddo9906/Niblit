@@ -147,6 +147,31 @@
                                                                    "research",
                                                                    "command"
                                                                ]
-                                            }
+                                            },
+                   "claude-svc-01": {
+                           "role":  "niblit.engineering_operator",
+                           "client_id":  "claude",
+                           "description":  "Claude service agent. Separate revocable identity for governed Niblit collaboration; may read approved context and submit task, engineering and research proposals. Cannot approve, self-approve, execute desktop commands, deploy, access secrets or place broker orders.",
+                           "enabled":  true,
+                           "limits":  {
+                                          "requests_per_minute":  60,
+                                          "requests_per_day":  2000
+                                      },
+                           "scopes":  [
+                                          "niblit.read",
+                                          "niblit.tasks.write",
+                                          "niblit.engineering",
+                                          "niblit.research.write"
+                                      ],
+                           "workspaces":  [
+                                              "chat",
+                                              "command",
+                                              "research",
+                                              "market",
+                                              "planning",
+                                              "code",
+                                              "architecture"
+                                          ]
+                       }
                    }
 }

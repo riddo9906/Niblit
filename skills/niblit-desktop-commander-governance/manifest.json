@@ -1,0 +1,16 @@
+{
+  "skill_id": "niblit.skill.desktop_commander_governance",
+  "name": "Niblit Desktop Commander Governance",
+  "version": "1.0.0",
+  "description": "Permission-tiered desktop control, designated-workspace boundaries and audit receipts.",
+  "domain": "desktop_operations",
+  "instructions": "SKILL.md",
+  "trust_state": "first_party",
+  "enabled": true,
+  "allowed_workspaces": ["chat", "command", "code", "architecture", "planning"],
+  "required_capabilities": [],
+  "optional_capabilities": ["niblit_security_status", "niblit_list_capabilities"],
+  "permissions": ["desktop.observe", "desktop.navigate"],
+  "constraints": ["Default to observe and navigate", "Modify only within the designated workspace", "Execute and admin require explicit per-action approval", "Never disclose credentials or private data", "External Desktop Commander is not the native Niblit authority layer"],
+  "success_criteria": ["Device and account identity are verified", "Permission tier is explicit", "Workspace boundary is enforced", "Mutations produce digest-bound approvals and audit receipts"]
+}

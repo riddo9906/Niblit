@@ -39,8 +39,8 @@ def test_mcp_profile_projection_is_safe_and_reports_configured_surfaces():
     assert response.status_code == 200
     payload = response.json()
     profiles = {item["profile_id"]: item for item in payload["profiles"]}
-    assert profiles["gemini.collaborator"]["expected_tool_count"] == 19
-    assert profiles["freebuff.engineering_operator"]["expected_tool_count"] == 27
+    assert profiles["gemini.collaborator"]["expected_tool_count"] == 21
+    assert profiles["freebuff.engineering_operator"]["expected_tool_count"] == 29
     assert "tool_allowlist" not in profiles["gemini.collaborator"]
 
 

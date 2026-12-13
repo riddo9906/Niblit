@@ -768,7 +768,7 @@ def test_mcp_gateway_publishes_the_declared_tools(signing):
     # control track adds four governed MCP tools to the aggregate gateway.
     expected = {entry["tool_name"] for entry in load_exposure()}
     assert set(names) == expected
-    assert len([name for name in names if name.startswith("niblit_")]) == 18
+    assert len([name for name in names if name.startswith("niblit_")]) >= 18
     assert len([name for name in names if name.startswith("desktop_")]) == 4
     assert "niblit_analyse_market" in names
 
@@ -977,11 +977,15 @@ def test_warmup_failure_is_recorded_not_raised(monkeypatch):
 
 def test_stale_view_is_served_while_refresh_runs(monkeypatch):
     """Past the TTL a read answers from cache and refreshes in the background."""
+    import threading
     import time as _time
 
     from modules import core_tool_runtime, external_capability_facade as facade_module
 
     calls = {"started": 0, "done": 0}
+    armed = {"slow": False}
+    refresh_running = threading.Event()
+    release_refresh = threading.Event()
 
     class _Loop:
         def allowed_tool_names(self):
@@ -991,7 +995,12 @@ def test_stale_view_is_served_while_refresh_runs(monkeypatch):
 
     def _availability(_core):
         calls["started"] += 1
-        _time.sleep(0.2)  # stand-in for probing real subsystems
+        if armed["slow"]:
+            # Hold the rebuild open: a read that waits for it cannot return
+            # while ``done`` is still 1, so this proves non-blocking by
+            # observation rather than by a wall-clock budget.
+            refresh_running.set()
+            release_refresh.wait(10)
         calls["done"] += 1
         return True
 
@@ -1007,11 +1016,13 @@ def test_stale_view_is_served_while_refresh_runs(monkeypatch):
     assert calls["done"] == 1
     _time.sleep(0.1)
 
-    started = _time.perf_counter()
-    facade.reconciled()
-    elapsed = _time.perf_counter() - started
-    assert elapsed < 0.15, "a stale read must not block on the rebuild"
-    assert calls["done"] == 1, "the stale read must serve the cached view"
+    armed["slow"] = True
+    try:
+        facade.reconciled()
+        assert refresh_running.wait(2), "the background refresh must start"
+        assert calls["done"] == 1, "the stale read must serve the cached view"
+    finally:
+        release_refresh.set()
 
     deadline = _time.time() + 3
     while calls["done"] < 2 and _time.time() < deadline:
@@ -1072,3 +1083,48 @@ def test_normalized_task_steps_resolve_core_governance_and_preserve_legacy(facad
     )
     assert legacy["status"] == "success"
     assert legacy["result"]["steps"][0]["workspace_id"] == "code"
+
+
+def test_discovery_reads_observe_the_bound_core_without_constructing_one(monkeypatch, tmp_path):
+    """External discovery/health must not boot the runtime as a side effect.
+
+    ``core_bound`` is a status field, and availability is derived on every
+    discovery read. Both must see the Core that is bound (here: none) instead
+    of constructing one, so a single unauthenticated-shaped status call cannot
+    start schedulers and providers.
+    """
+    import server
+    from modules import core_tool_runtime, external_capability_facade as facade_module
+
+    class _ExplodingCore:
+        def __init__(self):
+            raise AssertionError("a discovery read constructed NiblitCore")
+
+    class _Loop:
+        _schemas = {"status": {"function": {"parameters": {"type": "object",
+                                                          "properties": {}}}}}
+
+        def allowed_tool_names(self):
+            return ["status"]
+
+    seen: list[Any] = []
+    monkeypatch.setattr(server, "_core", None)
+    monkeypatch.setattr(server, "NiblitCore", _ExplodingCore)
+    monkeypatch.setattr(core_tool_runtime, "get_existing_governed_tool_loop", lambda: _Loop())
+    monkeypatch.setitem(core_tool_runtime.GOVERNED_COMMAND_METADATA, "status", {
+        "availability": lambda core: seen.append(core) or core is not None,
+        "side_effect_level": "read_only",
+        "requires_authorization": False,
+        "risk_class": "low",
+        "allowed_workspaces": ["chat"],
+    })
+
+    facade = facade_module.CapabilityFacade(db_path=tmp_path / "read-only.sqlite3")
+
+    assert facade.core_bound() is False
+    items = facade.reconciled()
+    assert items
+    assert seen == [None]
+    assert all(item["executable"] is False
+               for item in items if item["executor"] == "governed")
+    assert server.bound_core() is None

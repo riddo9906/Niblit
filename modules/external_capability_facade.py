@@ -177,6 +177,22 @@ def load_exposure(path: Path | None = None) -> list[dict[str, Any]]:
     return cleaned
 
 
+def _core_principal_context(principal: Any) -> dict[str, Any]:
+    """Copy only fields from the verified external Principal object."""
+    if callable(getattr(principal, "as_dict", None)):
+        value = dict(principal.as_dict())
+    else:
+        value = {
+            "principal_id": getattr(principal, "principal_id", ""),
+            "role": getattr(principal, "role", ""),
+            "client_id": getattr(principal, "client_id", ""),
+            "scopes": list(getattr(principal, "scopes", ()) or ()),
+            "workspaces": list(getattr(principal, "workspaces", ()) or ()),
+        }
+    value["auth_method"] = "external_identity"
+    return value
+
+
 class CapabilityFacade:
     """Policy + dispatch shared by the REST router and the MCP gateway."""
 
@@ -186,7 +202,12 @@ class CapabilityFacade:
                  dispatch: Callable[..., dict[str, Any]] | None = None,
                  commands: Callable[[], dict[str, dict[str, Any]]] | None = None,
                  task_engine: Any | None = None) -> None:
+        # Execution may lazily construct Core (the external surface is allowed
+        # to be the first thing a process serves). Reads may not: discovery and
+        # health are how a caller asks whether the runtime is up, so they must
+        # observe the bound Core only.
         self._core_getter = core_getter or _default_core
+        self._read_core_getter = core_getter or _bound_core
         self._exposure_path = exposure_path
         self._db_path = Path(db_path or _default_db_path())
         self._dispatch = dispatch
@@ -370,8 +391,9 @@ class CapabilityFacade:
         return commands
 
     def _core(self) -> Any:
+        """The already-bound Core for read paths; never constructs one."""
         try:
-            return self._core_getter()
+            return self._read_core_getter()
         except Exception:
             return None
 
@@ -397,7 +419,9 @@ class CapabilityFacade:
         state = "ready"
         try:
             step = time.perf_counter()
-            self._core()
+            # Start-up is the one place that deliberately builds Core ahead of
+            # the first request, so it uses the constructing getter explicitly.
+            self._core_getter()
             stages["core_ms"] = round((time.perf_counter() - step) * 1000, 1)
 
             step = time.perf_counter()
@@ -428,16 +452,23 @@ class CapabilityFacade:
 
     def _dispatch_governed(self, *, command: str, arguments: dict[str, Any],
                            workspace_id: str, principal: Any, request_id: str) -> dict[str, Any]:
-        if self._dispatch is not None:
-            return self._dispatch(command=command, arguments=arguments,
-                                  workspace_id=workspace_id,
-                                  actor_id=principal.principal_id, request_id=request_id)
-        from modules.core_tool_runtime import execute_governed_command
+        from modules.core_tool_runtime import command_scope, execute_governed_command
 
-        return execute_governed_command(
-            self._core_getter, name=command, arguments=arguments,
-            request_id=request_id, workspace_id=workspace_id,
-            actor_id=principal.principal_id)
+        # This principal was produced by external_api.authenticate_request and
+        # external_identity; do not reconstruct it from tool arguments.
+        with command_scope(
+            workspace_id=workspace_id, request_id=request_id,
+            principal_context=_core_principal_context(principal),
+        ):
+            if self._dispatch is not None:
+                return self._dispatch(
+                    command=command, arguments=arguments,
+                    workspace_id=workspace_id,
+                    actor_id=principal.principal_id, request_id=request_id)
+            return execute_governed_command(
+                self._core_getter, name=command, arguments=arguments,
+                request_id=request_id, workspace_id=workspace_id,
+                actor_id=principal.principal_id)
 
     # ── discovery ────────────────────────────────────────────────────────
     def exposure(self) -> list[dict[str, Any]]:
@@ -1176,7 +1207,7 @@ class CapabilityFacade:
                 return engine.cancel(task_id, reason=f"cancelled by {principal.principal_id}")
             if action == "recover":
                 return {"recovered": engine.recover_stale()}
-            invoke = self._governed_invoke()
+            invoke = self._governed_invoke(principal)
             return engine.run(task_id, invoke)
         except KeyError as exc:
             raise FacadeError("task_not_found", status=404) from exc
@@ -1185,16 +1216,21 @@ class CapabilityFacade:
             # conflict with the recorded state, not a server fault.
             raise FacadeError("invalid_task_state", status=409, detail=str(exc)) from exc
 
-    def _governed_invoke(self):
+    def _governed_invoke(self, principal: Any):
         def invoke(capability: str, arguments: dict[str, Any],
                    context: Mapping[str, Any] | None = None) -> dict[str, Any]:
-            from modules.core_tool_runtime import execute_governed_command
+            from modules.core_tool_runtime import command_scope, execute_governed_command
 
             workspace_id = str((context or {}).get("workspace_id") or "command")
-            return execute_governed_command(
-                self._core_getter, name=capability, arguments=arguments,
-                request_id=uuid.uuid4().hex, workspace_id=workspace_id,
-                actor_id=f"task.{OPERATOR_ROLE}")
+            request_id = uuid.uuid4().hex
+            with command_scope(
+                workspace_id=workspace_id, request_id=request_id,
+                principal_context=_core_principal_context(principal),
+            ):
+                return execute_governed_command(
+                    self._core_getter, name=capability, arguments=arguments,
+                    request_id=request_id, workspace_id=workspace_id,
+                    actor_id=principal.principal_id)
         return invoke
 
     def recent_audit(self, limit: int = 100) -> list[dict[str, Any]]:
@@ -1226,6 +1262,21 @@ def _default_core() -> Any:
         import server
 
         return server.get_core()
+    except Exception:
+        return None
+
+
+def _bound_core() -> Any:
+    """The Core already bound in this process; never initializes one.
+
+    Reporting whether the runtime is bound must not be what binds it, so the
+    read paths use this instead of ``_default_core``.
+    """
+    try:
+        import server
+
+        getter = getattr(server, "bound_core", None)
+        return getter() if callable(getter) else None
     except Exception:
         return None
 

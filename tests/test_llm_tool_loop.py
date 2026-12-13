@@ -481,3 +481,133 @@ def test_planner_final_with_empty_string_also_completes_in_a_no_tool_turn():
                     tools=[make_runtime_status_tool()])
     assert out["text"] == "Direct answer."
     assert out["stopped"] == "final_answer"
+
+
+def test_single_pass_native_tool_call_skips_two_stage_planner():
+    tool_resp = {
+        "choices": [{
+            "message": {"role": "assistant", "content": "",
+                        "tool_calls": [_tc("runtime_status", {}, "call_sp_1")]},
+        }],
+    }
+    final_resp = {"choices": [{"message": {"role": "assistant",
+                                          "content": "Core is healthy."}}]}
+    loop = FakeLoop([tool_resp, final_resp])
+    out = loop.chat([{"role": "user", "content": "What is the runtime status?"}],
+                    tools=[make_runtime_status_tool()], single_pass_native=True)
+    assert out["text"].startswith("Core is healthy.")
+    assert out["stopped"] == "grounded_final_answer"
+    assert loop.executor.status_calls == 1
+    assert len(loop.requests) == 2
+    assert loop.requests[0]["tool_choice"] == "auto"
+    assert loop.requests[0]["response_format"] is None
+
+
+def test_single_pass_structured_json_fallback_executes_governed_tool():
+    tool_resp = {
+        "choices": [{
+            "message": {"role": "assistant",
+                        "content": '```json\n{"name": "runtime_status", "arguments": {}}\n```'},
+        }],
+    }
+    final_resp = {"choices": [{"message": {"role": "assistant",
+                                          "content": "Runtime checked."}}]}
+    loop = FakeLoop([tool_resp, final_resp])
+    out = loop.chat([{"role": "user", "content": "What is the runtime status?"}],
+                    tools=[make_runtime_status_tool()], single_pass_native=True)
+    assert out["trace"][0]["call_form"] == "structured_json"
+    assert out["trace"][0]["tool"] == "runtime_status"
+    assert loop.executor.status_calls == 1
+
+
+def test_single_pass_direct_answer_uses_one_model_call():
+    direct_resp = {"choices": [{"message": {"role": "assistant", "content": "4"}}]}
+    loop = FakeLoop([direct_resp])
+    out = loop.chat([{"role": "user", "content": "What is 2 + 2?"}],
+                    tools=[make_runtime_status_tool()], single_pass_native=True)
+    assert out["text"] == "4"
+    assert out["stopped"] == "final_answer"
+    assert out["trace"] == []
+    assert len(loop.requests) == 1
+
+
+def test_layer8_policy_vetoes_direct_invoke_before_tool_side_effect(monkeypatch):
+    from types import SimpleNamespace
+    from modules import core_tool_runtime
+
+    loop = LlmToolLoop(executor=FakeExecutor())
+    called = []
+    schema = {
+        "type": "function",
+        "function": {
+            "name": "dangerous_mutation",
+            "description": "test mutation",
+            "parameters": {
+                "type": "object", "properties": {"target": {"type": "string"}},
+                "required": ["target"], "additionalProperties": False,
+            },
+        },
+    }
+    loop.register_capability(
+        "dangerous_mutation",
+        lambda **kwargs: called.append(kwargs) or {"changed": True},
+        schema,
+        metadata={"side_effect_level": "mutation", "requires_authorization": True},
+    )
+    loop._layer8_policy_enforced = True
+    monkeypatch.setattr(
+        core_tool_runtime, "evaluate_layer8_tool",
+        lambda name, args: SimpleNamespace(allow=False, reason="policy_test_denied"),
+    )
+    result = loop.invoke("dangerous_mutation", {"target": "outside"})
+    assert result["status"] == "authorization_required"
+    assert called == []
+
+
+def test_layer8_policy_vetoes_chat_tool_dispatch(monkeypatch):
+    from types import SimpleNamespace
+    from modules import core_tool_runtime
+
+    tool_response = {
+        "choices": [{
+            "message": {
+                "role": "assistant", "content": "",
+                "tool_calls": [_tc("dangerous_mutation", {"target": "outside"})],
+            },
+        }],
+    }
+    final_response = {"choices": [{"message": {"role": "assistant", "content": "Not executed."}}]}
+    loop = FakeLoop([
+        _plan_tool("dangerous_mutation"), tool_response,
+        _plan_final("Not executed."), final_response,
+    ])
+    called = []
+    schema = {
+        "type": "function",
+        "function": {
+            "name": "dangerous_mutation",
+            "description": "test mutation",
+            "parameters": {
+                "type": "object", "properties": {"target": {"type": "string"}},
+                "required": ["target"], "additionalProperties": False,
+            },
+        },
+    }
+    loop.register_capability(
+        "dangerous_mutation",
+        lambda **kwargs: called.append(kwargs) or {"changed": True},
+        schema,
+        metadata={"side_effect_level": "mutation", "requires_authorization": True},
+    )
+    loop._layer8_policy_enforced = True
+    monkeypatch.setattr(
+        core_tool_runtime, "evaluate_layer8_tool",
+        lambda name, args: SimpleNamespace(allow=False, reason="policy_test_denied"),
+    )
+    result = loop.chat(
+        [{"role": "user", "content": "perform the mutation"}],
+        tools=[schema],
+    )
+    assert result["trace"][0]["status"] == "authorization_required"
+    assert "policy_test_denied" in result["trace"][0]["error"]
+    assert called == []

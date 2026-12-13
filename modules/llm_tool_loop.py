@@ -20,10 +20,15 @@ import re
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from modules.niblit_tool_executor import MAX_TOOL_CALLS_PER_TURN, NiblitToolExecutor
 from modules.agent_capability_index import retrieve_capabilities
+from modules.llm_tool_contract import (
+    ToolSchemaError,
+    parse_tool_call,
+    validate_arguments,
+)
 
 log = logging.getLogger("Niblit.LlmToolLoop")
 
@@ -58,6 +63,9 @@ TOOLS AND GOVERNANCE
 - Prefer Core workspace tools for repository-scoped work; use Desktop Commander for
   broader desktop, filesystem, search and process tasks; use Git for status/history/
   diffs; use Docker tools for Docker Desktop; use document tools for PDF/XLSX.
+- When asked to create a file, template, CSV, or spreadsheet (.xlsx/.csv) in the
+  designated workspace, call workspace_write_spreadsheet or workspace_write directly
+  rather than giving manual instructions; Core will request operator approval if needed.
 - Mutating actions require explicit one-time operator approval. If a tool returns
   authorization_required, stop that action and present the approval request. Never
   bypass approval, grant persistent permissions, or disguise a mutation as a read.
@@ -80,6 +88,27 @@ TRADING SAFETY
 Trading capabilities are observation-only unless a separate, explicitly authorized
 execution workflow is enabled. Never place, modify or cancel an order on your own.
 """
+
+
+_REFUSAL_PROSE_RE = re.compile(
+    r"^(?:i(?:'m| am) sorry,?\s*(?:but )?i (?:can't|cannot|am unable to)\b|i apologize,?\s*(?:but )?i (?:can't|cannot|am unable to|unable)\b)",
+    re.I,
+)
+_WORKSPACE_CREATE_INTENT_RE = re.compile(
+    r"(?:\b(?:create|write|generate|save|export|make|build|prepare|produce|add|update|edit|append|modify|put)\b"
+    r"[^\n]{0,140}\b(?:pdf|document|docx|file|template|csv|spreadsheet|"
+    r"workbook|xlsx|presentation|pptx|schedule|planner|checklist|worksheet|there)\b"
+    r"|\b(?:pdf|document|docx|spreadsheet|xlsx|workbook|file)\b"
+    r"[^\n]{0,140}\b(?:add|update|edit|append|modify|put|write|create)\b)",
+    re.I,
+)
+
+
+def _looks_like_ungrounded_refusal(text: str) -> bool:
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return False
+    return bool(_REFUSAL_PROSE_RE.match(cleaned))
 
 
 def _ensure_agent_system_message(messages):
@@ -113,6 +142,31 @@ def _receipt_excerpt(result: Any) -> str:
             payload = inner
     text = json.dumps(payload, ensure_ascii=False, default=str)
     return text[:900]
+
+
+def _delegation_record(tool, tool_call_id, arguments, result, status,
+                       duration_ms, error=None):
+    """Compact, trace-safe record of one expert hop (never the full answer)."""
+    payload = result if isinstance(result, dict) else {}
+    answer = str(payload.get("answer") or "")
+    record = {
+        "contract": str(payload.get("contract") or ""),
+        "tool": str(tool or ""),
+        "tool_call_id": str(tool_call_id or ""),
+        "expert": str((arguments or {}).get("expert") or payload.get("expert") or ""),
+        "want": str((arguments or {}).get("want") or payload.get("want") or "answer"),
+        "status": str(status or ""),
+        "question_chars": len(str((arguments or {}).get("question") or "")),
+        "answer_chars": int(payload.get("chars") or 0),
+        "truncated": bool(payload.get("truncated")),
+        "correlation_id": str(payload.get("correlation_id") or ""),
+        "model_id": str(payload.get("model_id") or ""),
+        "answer_excerpt": answer[:400],
+        "duration_ms": round(float(duration_ms or 0.0), 1),
+    }
+    if error:
+        record["error"] = str(error)[:400]
+    return record
 
 
 def _publish_agent_tool_event(event_type, request_id, tool, tool_call_id,
@@ -171,14 +225,23 @@ class ToolAuthorizationError(ToolCallError):
 class LlmToolLoop:
 
     def __init__(self, executor=None, cloud_root=None, max_loop_calls=15, timeout=300.0,
-                 memory_gateway=None, memory_scope=None):
+                 memory_gateway=None, memory_scope=None, single_pass_native=None):
         self.cloud_root = (cloud_root or _resolve_cloud_root()).rstrip("/")
         self.executor = executor or NiblitToolExecutor()
         self.max_loop_calls = max_loop_calls
         self.timeout = timeout
         self.memory_gateway = memory_gateway
         self.memory_scope = memory_scope
+        if single_pass_native is None:
+            env_flag = (os.environ.get("NIBLIT_TOOL_LOOP_SINGLE_PASS") or "").strip().lower()
+            self.single_pass_native = env_flag in {"1", "true", "yes", "on"}
+        else:
+            self.single_pass_native = bool(single_pass_native)
         self._tool_map = {"runtime_status": self.executor.niblit_status}
+        # Capability name -> per-turn handler factory. A delegation budget
+        # is created per turn, never shared across concurrent requests.
+        self._delegation_factories: dict[str, Any] = {}
+        self._layer8_policy_enforced = False
         self._tool_metadata: dict[str, dict[str, Any]] = {
             "runtime_status": {
                 "provider": "niblit_core",
@@ -205,6 +268,21 @@ class LlmToolLoop:
         self._schemas = getattr(self, "_schemas", {})
         self._schemas[name] = schema
         self._tool_metadata[name] = dict(metadata or {})
+
+    def register_delegation_tool(self, name, factory, schema, metadata=None):
+        """Register a one-hop capability that the model is offered as a tool.
+
+        ``factory`` builds a fresh handler (with its own hop budget) for each
+        turn. The loop withdraws the tool from the offered surface as soon as a
+        hop is consumed, so the one-hop rule holds where the tool is offered,
+        not only inside the handler's own refusal.
+        """
+        merged = dict(metadata or {})
+        merged["delegation"] = True
+        self.register_capability(
+            name, lambda **arguments: factory()(**arguments), schema, merged,
+        )
+        self._delegation_factories[name] = factory
 
     def prevalidate(self, name, arguments=None):
         """Phase 5E: schema-validate a call WITHOUT dispatching it.
@@ -251,7 +329,9 @@ class LlmToolLoop:
         t0 = time.perf_counter()
         try:
             validated_name, args = self._validate_call(call, allowed)
-            self._require_authorization(validated_name)
+            if not self._layer8_policy_enforced:
+                self._require_authorization(validated_name)
+            self._require_layer8_policy(validated_name, args)
             result = self._tool_map[validated_name](**args)
             duration = round((time.perf_counter() - t0) * 1000, 1)
             if isinstance(result, dict) and result.get("error"):
@@ -281,6 +361,8 @@ class LlmToolLoop:
         except json.JSONDecodeError as exc:
             raise ToolCallError(f"malformed arguments JSON for {name}: {exc}") from exc
         schema = allowed_schemas[name].get("function", {}).get("parameters", {})
+        if not isinstance(schema, dict):
+            schema = {}
         props = schema.get("properties", {})
         required = set(schema.get("required", []))
         if not isinstance(args, dict):
@@ -291,7 +373,24 @@ class LlmToolLoop:
         missing = required - set(args)
         if missing:
             raise ToolCallError(f"invalid arguments for {name}: missing {sorted(missing)}")
+        try:
+            args = validate_arguments(schema, args, tool=name)
+        except ToolSchemaError as exc:
+            raise ToolCallError(f"invalid arguments for {name}: {exc.message}") from exc
         return name, args
+
+    def _require_layer8_policy(self, name: str, arguments: Mapping[str, Any]) -> None:
+        if not getattr(self, "_layer8_policy_enforced", False):
+            return
+        try:
+            from modules.core_tool_runtime import evaluate_layer8_tool
+            decision = evaluate_layer8_tool(name, arguments)
+        except Exception as exc:
+            raise ToolAuthorizationError(
+                f"Layer 8 policy is unavailable ({type(exc).__name__})") from exc
+        if decision is not None and not decision.allow:
+            raise ToolAuthorizationError(
+                f"Layer 8 policy denied this capability: {decision.reason}")
 
     @staticmethod
     def _require_authorization(name: str) -> None:
@@ -355,6 +454,12 @@ class LlmToolLoop:
         names = retrieve_capabilities(
             query, allowed, self._tool_metadata, top_k=max(1, min(top_k, len(allowed))),
         )
+        for delegation_tool in getattr(self, "_delegation_factories", {}):
+            if delegation_tool in allowed and delegation_tool not in names:
+                # The escalation path stays visible even when lexical ranking
+                # pushes it out of the top-k; the per-turn cap, not ranking,
+                # bounds its use.
+                names.append(delegation_tool)
         if not names:
             raise ToolCallError(
                 "No registered capability is eligible for the requested provider/path scope"
@@ -507,43 +612,17 @@ class LlmToolLoop:
         the arguments must be a JSON object, and the normal schema validation
         then runs unchanged. Anything else is rejected; prose is never a call.
         """
-        content = message.get("content")
-        if not isinstance(content, str) or not content.strip():
-            return None
-        text = content.strip()
-        fence = re.match(r"^```(?:json|JSON)?\s*(.*?)\s*```$", text, re.S)
-        if fence:
-            text = fence.group(1).strip()
-        try:
-            payload = json.loads(text)
-        except (TypeError, ValueError):
-            return None
-        if not isinstance(payload, dict):
-            return None
-        name = payload.get("name") or payload.get("tool_name") or payload.get("tool")
-        if not isinstance(name, str) or name != selected_name:
-            return None
-        arguments = payload.get("arguments")
-        if arguments is None:
-            arguments = payload.get("parameters", payload.get("args"))
-        if isinstance(arguments, str):
-            try:
-                arguments = json.loads(arguments)
-            except (TypeError, ValueError):
-                return None
-        if not isinstance(arguments, dict):
-            return None
-        return {
-            "id": "call_structured_0",
-            "type": "function",
-            "function": {"name": name,
-                         "arguments": json.dumps(arguments, ensure_ascii=False)},
-        }
+        return parse_tool_call(message, selected_name=selected_name)
+
+    @staticmethod
+    def _structured_content_call_any(message: dict, allowed: Dict[str, Any]) -> Optional[dict]:
+        """Parse a single-pass model tool call emitted as strict JSON content."""
+        return parse_tool_call(message, allowed=allowed)
 
     @task_owned('core_tool_loop')
     def chat(self, messages, tools=None, model="qwen2.5-coder-3b",
              tool_choice=None, max_tokens=512, cancel_event=None,
-             request_id=None):
+             request_id=None, single_pass_native=None, prebuilt_messages=None):
         turn_started = time.perf_counter()
         timings_ms = {
             "memory_retrieval_ms": 0.0,
@@ -578,9 +657,17 @@ class LlmToolLoop:
             tools = [allowed[name] for name in requested_names]
         from modules.memory_laboratory.context import augment_messages
         memory_started = time.perf_counter()
-        working, memory_retrieval = augment_messages(
-            _ensure_agent_system_message(messages),
-            gateway=self.memory_gateway, scope=self.memory_scope)
+        if prebuilt_messages is not None:
+            # The caller already shaped this prompt through the single
+            # assembler; adding a system prompt or a memory block here would
+            # duplicate both. The tool surface below is unchanged.
+            working = [dict(message) for message in prebuilt_messages]
+            memory_retrieval = {"enabled": False, "citations": [], "issues": [],
+                                "reason": "prebuilt_prompt"}
+        else:
+            working, memory_retrieval = augment_messages(
+                _ensure_agent_system_message(messages),
+                gateway=self.memory_gateway, scope=self.memory_scope)
         timings_ms["memory_retrieval_ms"] += (time.perf_counter() - memory_started) * 1000
         for stage, duration in (memory_retrieval.get("timings_ms") or {}).items():
             timings_ms[f"memory_{stage}"] = round(float(duration), 1)
@@ -593,8 +680,39 @@ class LlmToolLoop:
         final_turn_reason = None
         repeat_counts: Dict[str, int] = {}
         tools_disabled = tool_choice == "none" or not allowed
+        # Per-turn delegation state: a fresh handler (and hop budget) per turn,
+        # the record of what was delegated, and the delegation tools withdrawn
+        # from the offered surface once their hop is spent.
+        delegations: List[Dict[str, Any]] = []
+        delegation_handlers: Dict[str, Any] = {}
+        consumed_delegations: set[str] = set()
+        for _name, _factory in getattr(self, "_delegation_factories", {}).items():
+            if _name not in allowed:
+                continue
+            try:
+                delegation_handlers[_name] = _factory()
+            except Exception as exc:  # a broken factory must not break chat
+                log.debug("Delegation capability %s unavailable: %s",
+                          _name, type(exc).__name__)
+
+        def _offered(surface: Dict[str, Any]) -> Dict[str, Any]:
+            return {key: value for key, value in surface.items()
+                    if key not in consumed_delegations}
+        raw_latest_text = self._request_text(messages).strip().casefold().rstrip("!.?")
+        is_simple_greeting = raw_latest_text in {
+            "hi", "hello", "hey", "yo", "sup", "thanks", "thank you",
+            "good morning", "good afternoon", "good evening", "ok", "okay",
+        }
+        if not tools_disabled and tool_choice is None and is_simple_greeting:
+            tools_disabled = True
         guard_triggered = False
+        refusal_retry_used = False
         initial_tool_choice = tool_choice
+        use_single_pass = (
+            self.single_pass_native
+            if single_pass_native is None
+            else bool(single_pass_native)
+        )
 
         for _ in range(self.max_loop_calls):
             check_cancelled()
@@ -608,136 +726,187 @@ class LlmToolLoop:
                 last_niblit_model = body.get("niblit_model") or last_niblit_model
                 choice = (body.get("choices") or [{}])[0]
                 final = choice.get("message", {}).get("content") or ""
+                if is_simple_greeting and _looks_like_ungrounded_refusal(final):
+                    clean_greeting = [
+                        {"role": "system", "content": "You are Niblit, a helpful local AI assistant. Reply warmly and concisely to the user's greeting."},
+                        {"role": "user", "content": self._request_text(messages)},
+                    ]
+                    retry_body = self._cloud_chat(clean_greeting, model=model, tools=None, max_tokens=min(max_tokens or 256, 256))
+                    retry_choice = (retry_body.get("choices") or [{}])[0]
+                    final = retry_choice.get("message", {}).get("content") or final
                 stopped = "repetition_guard" if guard_triggered else "final_answer"
                 break
 
             forced_choice = isinstance(initial_tool_choice, dict)
+            try:
+                default_top_k = max(1, min(12, int(os.getenv("NIBLIT_CHAT_TOOL_TOP_K", "6"))))
+            except (TypeError, ValueError):
+                default_top_k = 6
+            offerable = _offered(allowed)
+            if not offerable:
+                # The only tool for this turn was a delegation that is already
+                # spent: remove the tool surface instead of offering it again.
+                tools_disabled = True
+                working.append({"role": "system", "content": (
+                    "No tool remains available this turn. Answer now from "
+                    "the observations already collected.")})
+                continue
             capability_started = time.perf_counter()
             candidate_allowed = self._candidate_tool_schemas(
                 working,
-                allowed,
-                top_k=(len(allowed) if forced_choice else 12),
+                offerable,
+                top_k=(len(allowed) if forced_choice else default_top_k),
             )
             timings_ms["capability_retrieval_ms"] += (time.perf_counter() - capability_started) * 1000
-            if forced_choice:
-                selected_name = (
-                    initial_tool_choice.get("function", {}).get("name")
-                    if initial_tool_choice.get("type") == "function" else None
-                )
-                if not isinstance(selected_name, str) or selected_name not in allowed:
-                    raise ToolCallError("explicit tool_choice is not a registered capability")
-                if selected_name not in candidate_allowed:
-                    raise ToolCallError(
-                        "explicit tool_choice violates the registered provider/path scope"
-                    )
-                planner_body = None
-            elif initial_tool_choice == "required" and len(candidate_allowed) == 1:
-                # A required action with exactly one eligible registered
-                # capability is already a deterministic choice. Preserve the
-                # model's native schema-constrained argument generation and
-                # every downstream governance check; skip only the redundant
-                # model call that would select the sole possible tool.
-                selected_name = next(iter(candidate_allowed))
-                planner_body = None
-            else:
-                if initial_tool_choice not in (None, "auto", "required"):
-                    raise ToolCallError(f"unsupported tool_choice value: {initial_tool_choice!r}")
-                planner_started = time.perf_counter()
-                selection, planner_body = self._select_tool_action(
-                    working, model, candidate_allowed,
-                    require_tool=(initial_tool_choice == "required"),
-                    # The planner must emit a JSON object that includes a reason
-                    # over a catalog of up to 12 described capabilities. With the
-                    # answer-sized budget the object can be truncated mid-string,
-                    # which reads as "invalid constrained JSON". A floor keeps the
-                    # selection response whole; the answer turn is unaffected.
-                    max_tokens=max(max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else 512, 768),
-                )
-                decision_elapsed_ms = (time.perf_counter() - planner_started) * 1000
-                timings_ms["decision_inference_ms"] += decision_elapsed_ms
-                decision_stage = (
-                    "post_tool_decision_inference_ms" if trace
-                    else "tool_selection_inference_ms"
-                )
-                timings_ms[decision_stage] += decision_elapsed_ms
-                last_niblit_model = planner_body.get("niblit_model") or last_niblit_model
-                if selection["action"] == "final":
-                    initial_tool_choice = None
-                    if trace:
-                        # The planner selects; it does not answer. Now that a
-                        # real tool observation exists, the answer is generated
-                        # in a dedicated turn that sees that observation, so a
-                        # small model cannot answer from memory and contradict
-                        # the actual execution result.
-                        final_turn_reason = "grounded_final"
-                        break
-                    if selection.get("final_answer"):
-                        final = selection["final_answer"]
-                        stopped = ("repetition_guard" if guard_triggered
-                                   else "final_answer")
-                        break
-                    # No tool is needed and the planner supplied no answer
-                    # text of its own: answer in a dedicated text turn below.
-                    final_turn_reason = "planner_final_without_text"
-                    break
-                selected_name = selection["tool_name"]
 
-            # The second inference call uses the documented function-specific
-            # tool_choice object. llama-cpp-python derives a JSON grammar from
-            # this function's parameter schema and returns native tool_calls.
-            selected_schema = candidate_allowed[selected_name]
-            call_messages = [dict(message) for message in working]
-            insert_at = 1 if call_messages and call_messages[0].get("role") == "system" else 0
-            call_messages.insert(insert_at, {
-                "role": "system",
-                "content": (
-                    f"Invoke exactly the registered function {selected_name!r} "
-                    "with arguments matching its supplied JSON Schema. Do not "
-                    "answer in prose and do not invent another function."
-                ),
-            })
-            # Argument generation is a model output and small models occasionally
-            # answer in prose instead of emitting the call. That is a transient
-            # generation failure, not a policy decision, so it gets ONE bounded
-            # retry. Nothing downstream is relaxed: the retried turn uses the
-            # same schema, the same forced tool_choice, and every call still
-            # passes the identical validation, permission and dispatch steps.
-            argument_started = time.perf_counter()
+            single_pass_handled = False
             tool_calls: List[Dict[str, Any]] = []
             call_form = "native"
-            body: Dict[str, Any] = {}
-            for _attempt in range(2):
-                body = self._cloud_chat(
-                    call_messages,
+            message: Dict[str, Any] = {}
+
+            if use_single_pass and not forced_choice and initial_tool_choice in (None, "auto", "required"):
+                sp_started = time.perf_counter()
+                sp_body = self._cloud_chat(
+                    working,
                     model=model,
-                    tools=[selected_schema],
-                    tool_choice={"type": "function", "function": {"name": selected_name}},
+                    tools=list(candidate_allowed.values()),
+                    tool_choice=("required" if initial_tool_choice == "required" else "auto"),
                     max_tokens=max_tokens,
                 )
+                sp_elapsed = (time.perf_counter() - sp_started) * 1000
+                timings_ms["decision_inference_ms"] += sp_elapsed
+                timings_ms["post_tool_decision_inference_ms" if trace else "tool_selection_inference_ms"] += sp_elapsed
                 check_cancelled()
-                choices = body.get("choices")
-                if not isinstance(choices, list) or not choices:
-                    continue
-                message = choices[0].get("message", {})
-                candidate = message.get("tool_calls") or []
-                if isinstance(candidate, list) and len(candidate) == 1:
-                    tool_calls, call_form = candidate, "native"
-                    break
-                structured = self._structured_content_call(message, selected_name)
-                if structured is not None:
-                    tool_calls, call_form = [structured], "structured_json"
-                    break
-            timings_ms["structured_argument_inference_ms"] += (time.perf_counter() - argument_started) * 1000
+                last_niblit_model = sp_body.get("niblit_model") or last_niblit_model
+                sp_choices = sp_body.get("choices")
+                if isinstance(sp_choices, list) and sp_choices:
+                    message = sp_choices[0].get("message", {}) or {}
+                    candidate = message.get("tool_calls") or []
+                    if isinstance(candidate, list) and candidate:
+                        tool_calls = candidate[:MAX_TOOL_CALLS_PER_TURN]
+                        call_form = "native"
+                        single_pass_handled = True
+                    else:
+                        structured = self._structured_content_call_any(message, candidate_allowed)
+                        if structured is not None:
+                            tool_calls = [structured]
+                            call_form = "structured_json"
+                            single_pass_handled = True
+                        elif initial_tool_choice != "required" and isinstance(message.get("content"), str) and message["content"].strip():
+                            candidate_reply = message["content"].strip()
+                            if (
+                                not trace
+                                and not refusal_retry_used
+                                and _looks_like_ungrounded_refusal(candidate_reply)
+                                and _WORKSPACE_CREATE_INTENT_RE.search(self._request_text(working))
+                            ):
+                                refusal_retry_used = True
+                                working.append({
+                                    "role": "system",
+                                    "content": (
+                                        "Do not refuse in prose or claim missing approval before calling a tool. "
+                                        "Select and invoke the appropriate workspace/file tool now; Core will "
+                                        "enforce permissions and request one-time approval if required."
+                                    ),
+                                })
+                                continue
+                            final = candidate_reply
+                            stopped = "grounded_final_answer" if trace else "final_answer"
+                            break
+
+            if not single_pass_handled:
+                if forced_choice:
+                    selected_name = (
+                        initial_tool_choice.get("function", {}).get("name")
+                        if initial_tool_choice.get("type") == "function" else None
+                    )
+                    if not isinstance(selected_name, str) or selected_name not in allowed:
+                        raise ToolCallError("explicit tool_choice is not a registered capability")
+                    if selected_name not in candidate_allowed:
+                        raise ToolCallError(
+                            "explicit tool_choice violates the registered provider/path scope"
+                        )
+                    planner_body = None
+                elif initial_tool_choice == "required" and len(candidate_allowed) == 1:
+                    selected_name = next(iter(candidate_allowed))
+                    planner_body = None
+                else:
+                    if initial_tool_choice not in (None, "auto", "required"):
+                        raise ToolCallError(f"unsupported tool_choice value: {initial_tool_choice!r}")
+                    planner_started = time.perf_counter()
+                    selection, planner_body = self._select_tool_action(
+                        working, model, candidate_allowed,
+                        require_tool=(initial_tool_choice == "required"),
+                        max_tokens=max(max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else 512, 768),
+                    )
+                    decision_elapsed_ms = (time.perf_counter() - planner_started) * 1000
+                    timings_ms["decision_inference_ms"] += decision_elapsed_ms
+                    decision_stage = (
+                        "post_tool_decision_inference_ms" if trace
+                        else "tool_selection_inference_ms"
+                    )
+                    timings_ms[decision_stage] += decision_elapsed_ms
+                    last_niblit_model = planner_body.get("niblit_model") or last_niblit_model
+                    if selection["action"] == "final":
+                        initial_tool_choice = None
+                        if trace:
+                            final_turn_reason = "grounded_final"
+                            break
+                        if selection.get("final_answer"):
+                            final = selection["final_answer"]
+                            stopped = ("repetition_guard" if guard_triggered
+                                       else "final_answer")
+                            break
+                        final_turn_reason = "planner_final_without_text"
+                        break
+                    selected_name = selection["tool_name"]
+
+                selected_schema = candidate_allowed[selected_name]
+                call_messages = [dict(m) for m in working]
+                insert_at = 1 if call_messages and call_messages[0].get("role") == "system" else 0
+                call_messages.insert(insert_at, {
+                    "role": "system",
+                    "content": (
+                        f"Invoke exactly the registered function {selected_name!r} "
+                        "with arguments matching its supplied JSON Schema. Do not "
+                        "answer in prose and do not invent another function."
+                    ),
+                })
+                argument_started = time.perf_counter()
+                body: Dict[str, Any] = {}
+                for _attempt in range(2):
+                    body = self._cloud_chat(
+                        call_messages,
+                        model=model,
+                        tools=[selected_schema],
+                        tool_choice={"type": "function", "function": {"name": selected_name}},
+                        max_tokens=max_tokens,
+                    )
+                    check_cancelled()
+                    choices = body.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    message = choices[0].get("message", {})
+                    candidate = message.get("tool_calls") or []
+                    if isinstance(candidate, list) and len(candidate) == 1:
+                        tool_calls, call_form = candidate, "native"
+                        break
+                    structured = self._structured_content_call(message, selected_name)
+                    if structured is not None:
+                        tool_calls, call_form = [structured], "structured_json"
+                        break
+                timings_ms["structured_argument_inference_ms"] += (time.perf_counter() - argument_started) * 1000
+                last_niblit_model = body.get("niblit_model") or last_niblit_model
+                if not tool_calls:
+                    raise ToolCallError(
+                        "selected function did not produce exactly one structured tool call "
+                        "(no native tool_calls array and no schema-matching JSON content)"
+                    )
+                emitted_name = tool_calls[0].get("function", {}).get("name")
+                if emitted_name != selected_name:
+                    raise ToolCallError("model returned a tool_call different from the selected function")
+
             initial_tool_choice = None
-            last_niblit_model = body.get("niblit_model") or last_niblit_model
-            if not tool_calls:
-                raise ToolCallError(
-                    "selected function did not produce exactly one structured tool call "
-                    "(no native tool_calls array and no schema-matching JSON content)"
-                )
-            emitted_name = tool_calls[0].get("function", {}).get("name")
-            if emitted_name != selected_name:
-                raise ToolCallError("model returned a tool_call different from the selected function")
             if len(tool_calls) > MAX_TOOL_CALLS_PER_TURN:
                 raise ToolCallError(
                     f"tool_calls {len(tool_calls)} exceeds MAX_TOOL_CALLS_PER_TURN ({MAX_TOOL_CALLS_PER_TURN})"
@@ -754,20 +923,25 @@ class LlmToolLoop:
                 tc_id = call.get("id") or f"call_{len(trace)}"
                 name, args = "?", {}
                 call_started_at = time.perf_counter()
+                dispatched_name, dispatched_args = "", {}
                 try:
-                    active_allowed = {} if tools_disabled else allowed
+                    active_allowed = {} if tools_disabled else _offered(allowed)
                     name, args = self._validate_call(call, active_allowed)
+                    dispatched_name, dispatched_args = name, args
                     _publish_agent_tool_event(
                         "agent.tool.started", request_id, name, tc_id,
                         "started", argument_keys=sorted(args.keys()),
                     )
-                    self._require_authorization(name)
+                    if not self._layer8_policy_enforced:
+                        self._require_authorization(name)
+                    self._require_layer8_policy(name, args)
                     signature = f"{name}:{json.dumps(args, sort_keys=True, default=str)}"
                     repeat_counts[signature] = repeat_counts.get(signature, 0) + 1
                     if (repeat_counts[signature] > MAX_IDENTICAL_TOOL_CALLS
                             and not tools_disabled):
                         repeat_detected = True
-                    result = self._tool_map[name](**args)
+                    handler = delegation_handlers.get(name, self._tool_map[name])
+                    result = handler(**args)
                     if isinstance(result, dict) and result.get("error"):
                         status = "error"
                         call_error = str(result["error"])
@@ -791,6 +965,14 @@ class LlmToolLoop:
                     status = "error"
                     call_error = str(exc)
                 duration_ms = (time.perf_counter() - call_started_at) * 1000
+                if dispatched_name and dispatched_name in delegation_handlers:
+                    # The hop is spent whether the expert answered or refused:
+                    # a second consultation is not offered in this turn.
+                    consumed_delegations.add(dispatched_name)
+                    delegations.append(_delegation_record(
+                        dispatched_name, tc_id, dispatched_args, result,
+                        status, duration_ms, call_error,
+                    ))
                 event_type = {
                     "success": "agent.tool.completed",
                     "authorization_required": "agent.tool.approval_required",
@@ -810,7 +992,7 @@ class LlmToolLoop:
                     "duration_ms": round(duration_ms, 1),
                     **({"error": call_error} if call_error else {}),
                 })
-                if status == "success":
+                if status == "success" and name not in delegation_handlers:
                     receipts.append({
                         "tool": name,
                         "arguments": dict(args),
@@ -914,6 +1096,7 @@ class LlmToolLoop:
             request_id or "untracked", model, timings_ms, len(trace),
         )
         return {"text": final, "trace": trace, "receipts": receipts,
+                "delegations": delegations,
                 "memory_retrieval": memory_retrieval,
                 "memory_stats": memory_stats,
                 "timings_ms": timings_ms,

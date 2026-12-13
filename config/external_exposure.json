@@ -1044,6 +1044,74 @@
         "qwen",
         "llama"
       ]
+    },
+    {
+      "tool_name": "guff_code_review",
+      "capability_id": "niblit.guff.code_review",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "guff_code_review",
+      "description": "Run native GUFF Code Review over a target repository, files, or diff text. Read-only.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "architecture",
+        "planning",
+        "research"
+      ],
+      "timeout_seconds": 120,
+      "quota_weight": 2,
+      "keywords": [
+        "guff",
+        "code review",
+        "diff",
+        "ast",
+        "quality"
+      ]
+    },
+    {
+      "tool_name": "guff_council_run",
+      "capability_id": "niblit.guff.council_run",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "guff_council_run",
+      "description": "Convene the GUFF Council across specialist roles over a shared session state. Read-only.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "architecture",
+        "planning",
+        "research"
+      ],
+      "timeout_seconds": 180,
+      "quota_weight": 3,
+      "keywords": [
+        "guff",
+        "council",
+        "specialists",
+        "reasoner",
+        "verdict"
+      ]
     }
   ]
 }

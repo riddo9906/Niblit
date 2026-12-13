@@ -61,14 +61,15 @@ def test_jail_rejects_escape_relative_unc_and_sensitive_paths(jail, tmp_path):
     assert key["ok"] is False and key["reason_code"] == "sensitive_filename"
 
 
-def test_default_jail_is_the_four_niblit_repository_roots(monkeypatch):
+def test_default_jail_includes_niblit_repositories_and_designated_workspace(monkeypatch):
     monkeypatch.delenv(mdt.ROOTS_ENV, raising=False)
     if os.name != "nt":
         pytest.skip("the four-root default jail is a Windows workspace layout")
     resolved = mdt.roots()
-    assert len(resolved) == 4
-    assert {path.name.lower() for path in resolved} == {
-        "niblit", "niblit-cloud-server", "niblit-lean-algos", "niblit-gemini-mcp"}
+    assert len(resolved) >= 5
+    assert {"niblit", "niblit-cloud-server", "niblit-lean-algos", "niblit-gemini-mcp", "workspace"}.issubset(
+        {path.name.lower() for path in resolved}
+    )
 
 
 def test_write_requires_a_one_time_approval_id(jail):
@@ -378,6 +379,16 @@ def test_production_desktop_write_approval_binds_target_and_content(jail, monkey
     }
     approval = mdt.mint_approval("desktop_write_file", binding=binding,
                                  actor="human.operator")
+    approval_authority.approve_approval(
+        approval_id=approval["approval_id"],
+        principal_id="human.operator",
+        tool_name="desktop_write_file",
+        workspace_root=workspace_root,
+        action=binding["action"],
+        approved_by="human.operator",
+        approver_role="niblit.operator",
+        channel="desktop",
+    )
     mismatch = mdt.desktop_write_file(str(target), "changed",
                                       approval_id=approval["approval_id"])
     assert mismatch["ok"] is False
@@ -386,6 +397,16 @@ def test_production_desktop_write_approval_binds_target_and_content(jail, monkey
 
     approval2 = mdt.mint_approval("desktop_write_file", binding=binding,
                                   actor="human.operator")
+    approval_authority.approve_approval(
+        approval_id=approval2["approval_id"],
+        principal_id="human.operator",
+        tool_name="desktop_write_file",
+        workspace_root=workspace_root,
+        action=binding["action"],
+        approved_by="human.operator",
+        approver_role="niblit.operator",
+        channel="desktop",
+    )
     accepted = mdt.desktop_write_file(str(target), "approved",
                                       approval_id=approval2["approval_id"])
     assert accepted["ok"] is True
@@ -402,3 +423,71 @@ def test_core_audit_failure_blocks_desktop_write(jail, monkeypatch):
     assert result["ok"] is False
     assert result["reason_code"] == "audit_unavailable"
     assert not target.exists()
+
+
+def test_desktop_tools_resolve_chat_workspace_from_shared_selection_config(tmp_path, monkeypatch):
+    monkeypatch.setitem(workspace_selection.ROOTS, "niblit-workspace", tmp_path)
+    monkeypatch.setenv(mdt.ROOTS_ENV, str(tmp_path))
+    monkeypatch.delenv("NIBLIT_MCP_CLIENT_PROFILE", raising=False)
+    monkeypatch.delenv("NIBLIT_MCP_SESSION_WORKSPACE", raising=False)
+    monkeypatch.delenv("NIBLIT_MCP_SESSION_ROOT_ID", raising=False)
+
+    resolved = mdt.resolve("weekly_training_schedule.xlsx", workspace_id="chat")
+
+    assert resolved == (tmp_path / "weekly_training_schedule.xlsx").resolve()
+
+
+def test_desktop_live_control_and_overlay_lease_session_and_audit(monkeypatch):
+    monkeypatch.setattr(mdt, "_test_approval_mode", lambda: True)
+    lease_state = mdt.ndc_live_proxy.ControlLeaseState(silence_timeout_s=5.0)
+    monkeypatch.setattr(mdt.ndc_live_proxy, "CONTROL_LEASE", lease_state)
+    audit_events = []
+    monkeypatch.setattr(
+        mdt, "_audit",
+        lambda tool, decision, target, detail="": audit_events.append((tool, decision, target, detail)) or True,
+    )
+
+    missing_label = mdt.desktop_live_control(
+        "input.click",
+        {"x": 10, "y": 20},
+        session_label="",
+        approval_id=mdt.mint_approval("desktop_live_control")["id"],
+    )
+    assert missing_label["ok"] is False
+    assert missing_label["reason_code"] == "session_label_required"
+    assert missing_label["audit_recorded"] is True
+
+    unleased = mdt.desktop_live_control(
+        "input.click",
+        {"x": 10, "y": 20},
+        session_label="live-session-1",
+        approval_id=mdt.mint_approval("desktop_live_control")["id"],
+    )
+    assert unleased["ok"] is False
+    assert unleased["reason_code"] == "lease_required"
+
+    lease = lease_state.acquire("niblit-agent", "live-session-1")
+    allowed_ctrl = mdt.desktop_live_control(
+        "input.click",
+        {"x": 10, "y": 20},
+        lease_id=lease["lease_id"],
+        holder_id="niblit-agent",
+        session_label="live-session-1",
+        approval_id=mdt.mint_approval("desktop_live_control")["id"],
+    )
+    assert allowed_ctrl["ok"] is True
+    assert allowed_ctrl["lease_id"] == lease["lease_id"]
+    assert allowed_ctrl["session_label"] == "live-session-1"
+
+    allowed_overlay = mdt.desktop_live_overlay(
+        "set_border",
+        {"active": True, "target_type": "window", "bounds": {"left": 1, "top": 2, "width": 300, "height": 200}},
+        lease_id=lease["lease_id"],
+        holder_id="niblit-agent",
+        session_label="live-session-1",
+        approval_id=mdt.mint_approval("desktop_live_overlay")["id"],
+    )
+    assert allowed_overlay["ok"] is True
+    assert allowed_overlay["overlay_state"]["active"] is True
+    assert allowed_overlay["overlay_state"]["resolved_bounds"] == {"x": 1, "y": 2, "w": 300, "h": 200}
+    assert any(ev[0] == "desktop_live_overlay" and ev[1] == "allowed" for ev in audit_events)

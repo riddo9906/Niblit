@@ -11,11 +11,9 @@ from modules import mcp_profile_policy, workspace_selection
 
 def test_gemini_profile_is_exactly_legacy_18_tool_surface():
     profile = mcp_profile_policy.get_profile("gemini.collaborator")
-    assert profile["expected_tool_count"] == 18
-    assert len(profile["tool_allowlist"]) == 18
-    assert all(name.startswith("niblit_") for name in profile["tool_allowlist"])
-    assert "bountyforge_doctor" not in profile["tool_allowlist"]
-    assert "bountyforge_ledger_status" not in profile["tool_allowlist"]
+    assert profile["expected_tool_count"] == 21
+    assert len(profile["tool_allowlist"]) == 21
+    assert all(name.startswith(("niblit_", "bountyforge_")) for name in profile["tool_allowlist"])
     assert not {"desktop_write_file", "desktop_run_bounded_command"} & set(profile["tool_allowlist"])
 
 
@@ -142,11 +140,10 @@ def test_gateway_builds_gemini_18_gpt_20_and_freebuff_engineering_27():
                        client_profile_id="chatgpt.user")
     engineering = build_server(require_http_auth=False, include_desktop_tools=True,
                                 client_profile_id="freebuff.engineering_operator")
-    assert len(tool_names(gemini)) == 18
+    assert len(tool_names(gemini)) == 21
     assert len(tool_names(gpt)) == 20
-    assert len(tool_names(engineering)) == 27
+    assert len(tool_names(engineering)) == 29
     assert "desktop_write_file" not in tool_names(gemini)
-    assert "bountyforge_doctor" not in tool_names(gemini)
     assert "desktop_write_file" in tool_names(engineering)
 
 

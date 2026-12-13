@@ -239,7 +239,34 @@ def test_registration_accepts_loopback_and_metadata_is_consistent(oauth):
     assert health["revocation_endpoint"].endswith("/revoke")
     assert health["clients"] >= 1
     assert "niblit.read" in health["scopes_supported"]
+    assert "offline_access" in health["scopes_supported"]
 
+
+
+def test_offline_access_is_protocol_only_and_survives_refresh(oauth):
+    import asyncio
+
+    client = _client(oauth)
+    _url, request_id, _ = _authorize(
+        oauth, client, scope="niblit.read offline_access")
+    record = oauth.pending(request_id)
+    assert set(record["scopes"]) == {"niblit.read", "offline_access"}
+
+    code = oauth.approve(request_id).split("code=")[1].split("&")[0]
+    issued = asyncio.run(oauth.exchange_authorization_code(
+        client, asyncio.run(oauth.load_authorization_code(client, code))))
+    access = asyncio.run(oauth.load_access_token(issued.access_token))
+    assert access is not None
+    assert set(access.scopes) == {"niblit.read", "offline_access"}
+
+    principal = oauth.resolve(issued.access_token)
+    assert principal is not None
+    assert principal.scopes == frozenset({"niblit.read"})
+    assert not principal.has_scope("offline_access")
+
+    refresh = asyncio.run(oauth.load_refresh_token(client, issued.refresh_token))
+    rotated = asyncio.run(oauth.exchange_refresh_token(client, refresh, []))
+    assert set(rotated.scope.split()) == {"niblit.read", "offline_access"}
 
 def test_niblit_credentials_still_verify_through_the_same_loader(oauth):
     import asyncio

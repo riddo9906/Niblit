@@ -1,0 +1,16 @@
+{
+  "skill_id": "niblit.skill.release_acceptance",
+  "name": "Niblit Release Acceptance",
+  "version": "1.0.0",
+  "description": "Evidence-led build, integration, runtime, packaging and end-to-end release verification.",
+  "domain": "software_engineering",
+  "instructions": "SKILL.md",
+  "trust_state": "first_party",
+  "enabled": true,
+  "allowed_workspaces": ["chat", "command", "code", "architecture", "planning"],
+  "required_capabilities": [],
+  "optional_capabilities": ["niblit_list_repositories", "niblit_inspect_repository", "niblit_runtime_doctor"],
+  "permissions": ["repository.read", "runtime.status.read"],
+  "constraints": ["Preserve existing worktree changes", "Never claim unrun tests or unverified artifacts", "Separate source, configured and live evidence", "No live trading or external deployment without explicit approval"],
+  "success_criteria": ["All relevant repositories and diffs are inspected", "Changed contracts have targeted test evidence", "Runtime process and service identity are verified", "Exact packaged artifact is inspected", "End-to-end acceptance and known blockers are reported"]
+}

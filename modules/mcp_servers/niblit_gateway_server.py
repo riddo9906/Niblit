@@ -1,4 +1,4 @@
-"""R27: Niblit MCP gateway (inbound server for ChatGPT, Freebuff and others).
+﻿"""R27: Niblit MCP gateway (inbound server for ChatGPT, Freebuff and others).
 
 This is a transport adapter. It owns no capability logic: every tool forwards
 the caller's verified bearer credential and arguments to Core's
@@ -37,6 +37,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -283,15 +284,16 @@ def build_server(*, require_http_auth: bool = True,
             token_verifier = NiblitOnlyVerifier()
 
         resource = (os.environ.get("NIBLIT_EXTERNAL_RESOURCE_URL")
-                    or f"http://{DEFAULT_HOST}:{DEFAULT_PORT}").rstrip("/")
-        scopes = external_oauth.max_scopes() if external_oauth.enabled() else []
+                    or external_oauth.resource_url()).rstrip("/")
+        scopes = external_oauth.supported_scopes() if external_oauth.enabled() else []
         auth_settings = AuthSettings(
             issuer_url=external_identity.issuer(),
             resource_server_url=resource,
             # The provider enforces issuer, audience and resource binding itself.
             validate_token_resource=True,
             client_registration_options=ClientRegistrationOptions(
-                enabled=external_oauth.enabled(), valid_scopes=scopes, default_scopes=scopes),
+                enabled=external_oauth.enabled(), valid_scopes=scopes,
+                default_scopes=external_oauth.max_scopes() if external_oauth.enabled() else []),
             revocation_options=RevocationOptions(enabled=external_oauth.enabled()),
         )
 
@@ -409,6 +411,40 @@ def build_server(*, require_http_auth: bool = True,
         return _call("niblit_gguf_inference", {
             "prompt": prompt, "context": context, "max_tokens": max_tokens,
         })
+
+    @server.tool(
+        description="Run native GUFF Code Review over a target repository, files, or diff text. Read-only.",
+        title="GUFF native code review",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    )
+    def guff_code_review(
+        target: Annotated[str, Field(description="Target directory or repository root.")] = ".",
+        files: Annotated[list[str] | None, Field(description="Optional list of file paths to review.")] = None,
+        diff_text: Annotated[str, Field(description="Optional unified diff text to review.")] = "",
+    ) -> dict:
+        arguments: dict[str, Any] = {"target": target, "diff_text": diff_text}
+        if files is not None:
+            arguments["files"] = files
+        return _call("guff_code_review", arguments)
+
+    @server.tool(
+        description="Convene the GUFF Council across specialist roles over a shared session state. Read-only.",
+        title="Run GUFF Council",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False, openWorldHint=False),
+    )
+    def guff_council_run(
+        goal: Annotated[str, Field(min_length=1, description="Objective for the GUFF Council to evaluate.")],
+        target: Annotated[str, Field(description="Target directory or repository root.")] = ".",
+        repo_roots: Annotated[list[str] | None, Field(description="Optional repository roots in scope.")] = None,
+        files: Annotated[list[str] | None, Field(description="Optional files in scope.")] = None,
+        use_live_llm: Annotated[bool, Field(description="When true, invoke live specialist inference via CloudRuntime.")] = False,
+    ) -> dict:
+        arguments: dict[str, Any] = {"goal": goal, "target": target, "use_live_llm": use_live_llm}
+        if repo_roots is not None:
+            arguments["repo_roots"] = repo_roots
+        if files is not None:
+            arguments["files"] = files
+        return _call("guff_council_run", arguments)
 
     @server.tool(description="List the approved repository ids Niblit may inspect.", title="List registered repositories", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     def niblit_list_repositories() -> dict:
@@ -1021,6 +1057,29 @@ def build_http_app(host: str = DEFAULT_HOST, path: str = "/mcp", *,
 
     from mcp.server.transport_security import TransportSecuritySettings
 
+    # Keep DNS-rebinding protection enabled while explicitly trusting the
+    # configured public HTTPS resource hostname used by reverse proxies.
+    # The listener itself remains loopback-only; this does not expose a new bind.
+    resource_url = os.environ.get("NIBLIT_EXTERNAL_RESOURCE_URL", "").strip()
+    resource = urlsplit(resource_url)
+    allowed_hosts = [f"{host}:*", "localhost:*", "[::1]:*"]
+    allowed_origins = [f"http://{host}:*", "http://localhost:*",
+                       "http://[::1]:*"]
+    if resource.scheme == "https" and resource.hostname:
+        allowed_hosts.append(f"{resource.hostname}:*")
+        allowed_origins.append(f"https://{resource.netloc}")
+
+    # Explicitly trust the private Tailscale reverse-proxy hostname as well as
+    # the public resource hostname. The listener remains loopback-only.
+    extra_allowed_hosts = [
+        item.strip() for item in os.environ.get("NIBLIT_MCP_ALLOWED_HOSTS", "").split(",")
+        if item.strip()
+    ]
+    for allowed_host in extra_allowed_hosts:
+        allowed_hosts.append(
+            allowed_host if ":" in allowed_host else f"{allowed_host}:*"
+        )
+
     http_app = server.streamable_http_app(
         streamable_http_path=path,
         json_response=True,
@@ -1028,12 +1087,11 @@ def build_http_app(host: str = DEFAULT_HOST, path: str = "/mcp", *,
         host=host,
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
-            allowed_hosts=[f"{host}:*", "localhost:*", "[::1]:*"],
-            allowed_origins=[f"http://{host}:*", "http://localhost:*",
-                             "http://[::1]:*"],
+            allowed_hosts=allowed_hosts,
+            allowed_origins=allowed_origins,
         ),
     )
-    from modules import external_oauth
+    from modules import external_identity, external_oauth
 
     async def _consent_page(request):  # noqa: ANN001 - Starlette endpoint
         request_id = str(request.query_params.get("request_id") or "").strip()
@@ -1094,18 +1152,21 @@ def build_http_app(host: str = DEFAULT_HOST, path: str = "/mcp", *,
                 return _page(
                     "Request already processed",
                     "This authorization request has already been approved or denied. "
-                    "Return to Gemini. If the connection did not complete, restart it "
-                    "from Gemini to create a fresh request.", 409)
+                    "Return to the connected app. If the connection did not complete, "
+                    "restart it there to create a fresh request.", 409)
             return _page("Unknown request", "This authorization request does not exist.", 404)
         except TimeoutError:
             return _page("Request expired", "This authorization request expired.", 410)
-        # Gemini's OAuth callback is a Google relay which may redirect through a
-        # second Google origin. Chromium/WebKit can block that redirect chain when
-        # it follows a form POST governed by form-action 'self'. The approval POST
-        # has already completed, so return a same-origin interstitial and let a
+        # The consent form is protected by form-action 'self'. A 302 directly to
+        # a client callback on another origin (including ChatGPT's loopback
+        # listener) can therefore be blocked by Chromium/WebKit after the approval
+        # POST has already settled. Return a same-origin interstitial and let a
         # normal document navigation follow the exact registered callback URL.
-        from urllib.parse import urlsplit
-        callback_host = (urlsplit(url).hostname or "").lower()
+        callback = urlsplit(url)
+        issuer = urlsplit(external_identity.issuer())
+        callback_origin = (callback.scheme.lower(), callback.hostname, callback.port)
+        issuer_origin = (issuer.scheme.lower(), issuer.hostname, issuer.port)
+        callback_host = (callback.hostname or "").lower()
         google_callback_hosts = {
             "oauth-redirect.googleusercontent.com",
             "oauth-redirect-sandbox.googleusercontent.com",
@@ -1116,7 +1177,7 @@ def build_http_app(host: str = DEFAULT_HOST, path: str = "/mcp", *,
             "Referrer-Policy": "no-referrer",
             "X-Frame-Options": "DENY",
         }
-        if callback_host in google_callback_hosts:
+        if callback_origin != issuer_origin or callback_host in google_callback_hosts:
             from html import escape
             from starlette.responses import HTMLResponse
 
@@ -1125,9 +1186,9 @@ def build_http_app(host: str = DEFAULT_HOST, path: str = "/mcp", *,
                 "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
                 "<meta name=\"referrer\" content=\"no-referrer\">"
                 f"<meta http-equiv=\"refresh\" content=\"0;url={target}\">"
-                "<title>Returning to Gemini</title></head><body>"
-                "<p>Approval recorded. Returning to Gemini?</p>"
-                f"<p><a rel=\"noreferrer\" href=\"{target}\">Continue to Gemini</a></p>"
+                "<title>Returning to your connected app</title></head><body>"
+                "<p>Approval recorded. Returning to your connected app.</p>"
+                f"<p><a rel=\"noreferrer\" href=\"{target}\">Continue to your connected app</a></p>"
                 "</body></html>"
             )
             headers["Content-Security-Policy"] = (

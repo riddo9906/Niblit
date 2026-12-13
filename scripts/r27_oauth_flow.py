@@ -257,7 +257,7 @@ def main() -> int:
         and steps["consent_approve"].get("redirects_to_callback")
         and steps["token_exchange"]["status"] == 200
         and not steps.get("mcp_with_oauth_token", {}).get("error")
-        and steps["mcp_with_oauth_token"].get("tool_count") == 15
+        and steps["mcp_with_oauth_token"].get("tool_count") == 30
         and not steps.get("post_revoke", {}).get("accepted", True)) else "attention"
     out["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     out_path.write_text(json.dumps(out, indent=2), encoding="utf-8")
