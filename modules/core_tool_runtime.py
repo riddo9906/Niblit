@@ -29,8 +29,9 @@ import contextvars
 import hashlib
 import secrets
 import time
+from pathlib import Path
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Mapping, Optional
 
 from modules.event_bus import get_event_bus
 from modules.llm_tool_loop import LlmToolLoop
@@ -103,29 +104,43 @@ RUN_LEARNING_SCHEMA = {'type':'function','function':{
 
 _LEARNING_JOB = contextvars.ContextVar('niblit_learning_job', default=None)
 
-# The actor and workspace that asked for a governed command. Context-local, so
-# one request cannot inherit another request's identity, and never persisted.
-COMMAND_SCOPE: contextvars.ContextVar[Dict[str, str]] = contextvars.ContextVar(
-    'niblit_command_scope', default={})
+# The authenticated principal and workspace for one Core dispatch. Context-
+# local so a request cannot inherit another request's identity.
+COMMAND_SCOPE: contextvars.ContextVar[Dict[str, Any]] = contextvars.ContextVar(
+    "niblit_command_scope", default={})
 
 
 @contextmanager
 def command_scope(*, workspace_id: str = "", actor_id: str = "",
-                  request_id: str = ""):
-    """Bind the calling workspace/actor for the duration of one dispatch."""
-    token = COMMAND_SCOPE.set({
-        "workspace_id": str(workspace_id or "").strip(),
-        "actor_id": str(actor_id or "").strip(),
-        "request_id": str(request_id or "").strip(),
+                  request_id: str = "",
+                  principal_context: Mapping[str, Any] | None = None,
+                  approval_id: str | None = None):
+    """Bind Core-authenticated identity and execution metadata for one dispatch.
+
+    Nested scopes preserve the verified principal and approval reference unless
+    a trusted caller explicitly replaces them. actor_id remains an audit label;
+    the PDP must resolve authority only from principal_context.
+    """
+    current = dict(COMMAND_SCOPE.get() or {})
+    current.update({
+        "workspace_id": str(workspace_id or current.get("workspace_id") or "").strip(),
+        "actor_id": str(actor_id or current.get("actor_id") or "").strip(),
+        "request_id": str(request_id or current.get("request_id") or "").strip(),
     })
+    if principal_context is not None:
+        current["principal_context"] = dict(principal_context)
+        current["actor_id"] = str(principal_context.get("principal_id") or "").strip()
+    if approval_id is not None:
+        current["approval_id"] = str(approval_id or "").strip()
+    token = COMMAND_SCOPE.set(current)
     try:
         yield
     finally:
         COMMAND_SCOPE.reset(token)
 
 
-def current_command_scope() -> Dict[str, str]:
-    """The active command scope, or an empty mapping outside a dispatch."""
+def current_command_scope() -> Dict[str, Any]:
+    """The active Core dispatch context, or an empty mapping outside dispatch."""
     return dict(COMMAND_SCOPE.get() or {})
 
 
@@ -496,6 +511,63 @@ WORKSPACE_FUNCTION_SCHEMAS: Dict[str, Dict[str, Any]] = {
             },
         },
     },
+    "workspace_write_spreadsheet": {
+        "type": "function",
+        "function": {
+            "name": "workspace_write_spreadsheet",
+            "description": (
+                "Create and read-back verify an Excel (.xlsx) or CSV (.csv) "
+                "template or schedule inside the selected designated workspace. "
+                "Never overwrite an existing file; choose a new relative filename. "
+                "Returns a SHA-256 and audit receipt. Mutation requires one-time approval."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative filename in the workspace, e.g. weekly_training_schedule.xlsx"},
+                    "headers": {"type": "array", "items": {"type": "string"}},
+                    "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+                    "sheet_name": {"type": "string", "default": "Sheet1"},
+                },
+                "required": ["path", "headers", "rows"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "workspace_write_pdf": {
+        "type": "function",
+        "function": {
+            "name": "workspace_write_pdf",
+            "description": (
+                "Create a .pdf document inside the designated workspace with "
+                "optional title, body content, and structured sections."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative PDF path inside the workspace, e.g. reports/summary.pdf",
+                    },
+                    "title": {"type": "string"},
+                    "content": {"type": "string"},
+                    "sections": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "heading": {"type": "string"},
+                                "body": {"type": "string"},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+        },
+    },
     "workspace_edit": {
         "type": "function",
         "function": {
@@ -596,6 +668,38 @@ def register_workspace_tools(loop: LlmToolLoop) -> None:
             event_bus=get_event_bus(),
         ),
         WORKSPACE_FUNCTION_SCHEMAS["workspace_write"],
+    )
+    loop.register_capability(
+        "workspace_write_spreadsheet",
+        lambda **arguments: wt.write_workspace_spreadsheet(
+            rel_path=str(arguments.get("path", "")),
+            headers=list(arguments.get("headers") or []),
+            rows=list(arguments.get("rows") or []),
+            sheet_name=str(arguments.get("sheet_name") or "Sheet1"),
+            event_bus=get_event_bus(),
+        ),
+        WORKSPACE_FUNCTION_SCHEMAS["workspace_write_spreadsheet"],
+        metadata={
+            "provider": "niblit_core",
+            "scope": "workspace_filesystem",
+            "category": "workspace artifact creation",
+            "keywords": [
+                "spreadsheet", "excel", "xlsx", "csv", "workbook",
+                "schedule", "training plan", "study plan", "weekly planner",
+                "template", "worksheet", "create file",
+            ],
+        },
+    )
+    loop.register_capability(
+        "workspace_write_pdf",
+        lambda **arguments: wt.write_workspace_pdf(
+            rel_path=str(arguments.get("path", "")),
+            title=str(arguments.get("title") or ""),
+            content=str(arguments.get("content") or ""),
+            sections=list(arguments.get("sections") or []),
+            event_bus=get_event_bus(),
+        ),
+        WORKSPACE_FUNCTION_SCHEMAS["workspace_write_pdf"],
     )
     loop.register_capability(
         "workspace_edit",
@@ -1365,6 +1469,22 @@ def build_governed_tool_loop(core_getter: Callable) -> LlmToolLoop:
         register_gguf_inference(loop)
     except Exception as exc:
         log.warning("Governed GGUF inference registration failed: %s", type(exc).__name__)
+    try:
+        from modules.guff_council import register_guff_capabilities
+        register_guff_capabilities(loop)
+    except Exception as exc:
+        log.warning("GUFF capability registration failed: %s", type(exc).__name__)
+    # Native LLM: one capped expert hop per turn on this SAME loop. Registered
+    # before the registry snapshot so it is a first-class discoverable tool; the
+    # loop withdraws it from the offered surface once the hop is spent.
+    try:
+        from modules.expert_tools import register_expert_tools
+        registered_experts = register_expert_tools(loop)
+        if registered_experts:
+            log.info("Registered %d expert consultation capability",
+                     len(registered_experts))
+    except Exception as exc:
+        log.warning("Expert consultation registration failed: %s", type(exc).__name__)
     from modules.paper_trading import get_paper_trading_controller
     if __import__('os').getenv('NIBLIT_PAPER_REPLAY_MANIFEST'):
         from modules.trading_read_tools import read_trading_readiness
@@ -1452,6 +1572,9 @@ def build_governed_tool_loop(core_getter: Callable) -> LlmToolLoop:
         registry.sync_skills()
     except Exception as exc:
         log.warning("Capability registry initialisation failed: %s", type(exc).__name__)
+    # Activate the Core PDP at both LLM chat dispatch and direct invoke. Unit
+    # loops remain opt-in; the production singleton always enables this hook.
+    loop._layer8_policy_enforced = True
     return loop
 
 
@@ -1502,6 +1625,7 @@ COMMAND_PERMISSION_ACTIONS: Dict[str, str] = {
     'cancel_paper_replay':'command.run_paper_replay',
     'run_learning': 'command.run_learning',
     "workspace_write": "command.workspace_write",
+    "workspace_write_spreadsheet": "command.workspace_write",
     "workspace_edit": "command.workspace_edit",
     "run_tests": "command.run_tests",
     "desktop_write_file": "command.desktop_write",
@@ -1519,6 +1643,8 @@ COMMAND_PERMISSION_ACTIONS: Dict[str, str] = {
     # R25: proposing a venue trade intent is a state mutation and needs the
     # operator grant. Execution itself has no capability at all.
     "mt5_propose_trade_intent": "command.venue_propose_intent",
+    "run_execution_rehearsal": "command.run_execution_rehearsal",
+    "observe_trading": "command.observe_trading",
 }
 
 # Availability: callable(core) -> bool. A False result means a required
@@ -1538,6 +1664,12 @@ GOVERNED_COMMAND_METADATA: Dict[str, Dict[str, Any]] = {
     'niblit_gguf_inference': {'category': 'Inference', 'risk_class': 'none',
         'side_effect_level': 'read_only', 'requires_authorization': False,
         'availability': lambda core: core is not None},
+    'guff_code_review': {'category': 'Engineering', 'risk_class': 'none',
+        'side_effect_level': 'read_only', 'requires_authorization': False,
+        'availability': lambda core: True},
+    'guff_council_run': {'category': 'Engineering', 'risk_class': 'none',
+        'side_effect_level': 'read_only', 'requires_authorization': False,
+        'availability': lambda core: True},
     'mt5_terminal_status': {'category': 'MT5', 'risk_class': 'none',
         'side_effect_level': 'read_only', 'requires_authorization': False,
         'availability': lambda core: True},
@@ -1757,6 +1889,11 @@ GOVERNED_COMMAND_METADATA: Dict[str, Dict[str, Any]] = {
         "availability": lambda core: True,
     },
     "workspace_write": {
+        "category": "Workspace", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "workspace_write_spreadsheet": {
         "category": "Workspace", "risk_class": "medium",
         "side_effect_level": "mutation", "requires_authorization": True,
         "availability": lambda core: True,
@@ -2070,12 +2207,196 @@ def list_original_command_surface(core_getter: Optional[Callable] = None,
     )
 
 
+
+
+def layer8_workspace_for_tool(tool_name: str, requested_workspace: str = "") -> str:
+    """Resolve a tool's Core-owned resource workspace, never from its arguments."""
+    name = str(tool_name or "").strip()
+    if name.startswith("mcp_bountyforge_"):
+        return "bountyforge"
+    if name in {
+        "mt5_propose_trade_intent", "observe_trading",
+        "run_paper_replay", "run_execution_rehearsal",
+    }:
+        return "market"
+    if name == "run_learning":
+        return "learning"
+    if name == "run_tests":
+        return "code"
+    return str(requested_workspace or "command").strip()
+
+
+def evaluate_layer8_tool(
+    tool_name: str, arguments: Mapping[str, Any], *,
+    audit_sink: Callable | None = None,
+    approval_consumer_override: Callable | None = None,
+):
+    """Evaluate a registered side-effecting capability at Core's L6 boundary.
+
+    Read-only/low-risk capabilities retain their existing scope checks. Every
+    capability classified as a mutation or execution must map to an explicit
+    Layer 8 action; unclassified mutations use the generic human-approval rule.
+    """
+    from modules.policy_decision_point import PolicyDecisionPoint
+
+    name = str(tool_name or "").strip()
+    args = dict(arguments or {})
+    meta = GOVERNED_COMMAND_METADATA.get(name, {})
+    side_effect = str(
+        meta.get("side_effect_level")
+        or meta.get("phase5g_side_effect_level")
+        or "unknown"
+    ).lower()
+    requires_authorization = bool(meta.get("requires_authorization"))
+
+    policy_path = Path(__file__).resolve().parent.parent / "contracts" / "governance" / "layer8-policy.v1.json"
+    classification = json.loads(policy_path.read_text(encoding="utf-8")).get(
+        "tool_classification", {}
+    )
+    read_only_overrides = set(classification.get("read_only_overrides") or [])
+    if name in read_only_overrides:
+        return None
+    explicit_actions = {
+        "workspace_write": "fs.write",
+        "workspace_write_spreadsheet": "fs.write",
+        "workspace_edit": "fs.write",
+        "desktop_create_directory": "fs.write",
+        "desktop_edit_file": "fs.write",
+        "workspace_delete": "fs.delete",
+        "desktop_delete_file": "fs.delete",
+        "desktop_write_file": "desktop_write_file",
+        "mcp_desktop_write_file": "desktop_write_file",
+        "mcp_desktop_run_bounded_command": "desktop_run_bounded_command",
+        "desktop_run_bounded_command": "desktop_run_bounded_command",
+        "desktop_run_command": "shell.execute",
+        "trading.live.dispatch": "trading.live.dispatch",
+        "trading.paper.dispatch": "trading.paper.dispatch",
+    }
+    action_overrides = classification.get("action_overrides") or {}
+    action_name = action_overrides.get(name) or explicit_actions.get(name)
+    approval_tool_name = name
+    if name == "mcp_desktop_write_file":
+        approval_tool_name = "desktop_write_file"
+    elif name == "mcp_desktop_run_bounded_command":
+        approval_tool_name = "desktop_run_bounded_command"
+
+    if action_name is None:
+        if not requires_authorization and side_effect in {"read_only", "none", "low"}:
+            return None
+        if side_effect == "unknown" and not requires_authorization:
+            action_name = str(classification.get("default_effect") or "tool.unclassified")
+        else:
+            action_name = "tool.mutate"
+
+    scope = current_command_scope()
+    principal_context = scope.get("principal_context")
+    principal_context = dict(principal_context) if isinstance(principal_context, Mapping) else {}
+    principal_id = str(principal_context.get("principal_id") or "").strip()
+    workspace_id = layer8_workspace_for_tool(
+        name, str(scope.get("workspace_id") or "").strip()
+    )
+    request_id = str(scope.get("request_id") or "").strip()
+
+    resolved: dict[str, Any] = {}
+    try:
+        from modules.workspace_selection import (
+            load_workspace_settings, resolve_workspace_selection,
+        )
+        settings = load_workspace_settings()
+        selection = resolve_workspace_selection(
+            settings, explicit_workspace_id=workspace_id or None,
+        )
+        root = str(Path(selection["root_path"]).resolve())
+        role = str(principal_context.get("role") or "").strip()
+        scopes = principal_context.get("scopes") or []
+        workspaces = principal_context.get("workspaces") or []
+        if workspaces and workspace_id and workspace_id not in workspaces:
+            raise ValueError("workspace_not_permitted")
+        allowed_commands = sorted(
+            set(settings["allowed_command_profiles_by_role"].get(role, []))
+            & set(settings["allowed_command_profiles_by_workspace"].get(
+                selection["workspace_id"], []))
+        )
+        resolved = {
+            **principal_context,
+            "principal_id": principal_id,
+            "active": bool(principal_id and principal_context.get("auth_method")),
+            "registered_workspace_roots": [root],
+            "approved_workspace_roots": (
+                [root] if "niblit.engineering" in scopes else []
+            ),
+            "server_allowed_command_ids": allowed_commands,
+            "execution_enabled": (
+                role in {"niblit.operator", "niblit.engineering_operator"}
+                and "niblit.engineering" in scopes
+            ),
+        }
+    except Exception:
+        resolved = {}
+
+    root_path = ""
+    roots = resolved.get("registered_workspace_roots") or []
+    if roots:
+        root_path = str(roots[0])
+    raw_path = (
+        args.get("target_path") or args.get("path")
+        or args.get("file_path") or args.get("directory")
+    )
+    if raw_path:
+        candidate = Path(str(raw_path)).expanduser()
+        if not candidate.is_absolute() and root_path:
+            candidate = Path(root_path) / candidate
+        resource_path = str(candidate)
+    else:
+        resource_path = root_path
+
+    def principal_resolver(requested_id: str) -> Mapping[str, Any]:
+        if requested_id and requested_id == principal_id and resolved:
+            return resolved
+        return {}
+
+    def approval_consumer(**kwargs: Any) -> Mapping[str, Any]:
+        from modules.approval_authority import consume_approval
+        return consume_approval(**kwargs)
+
+    try:
+        from modules import telemetry
+        trace_id = telemetry.current_trace_id() or request_id
+    except Exception:
+        trace_id = request_id
+    context = {
+        "trace_id": trace_id,
+        "approval_id": str(scope.get("approval_id") or ""),
+        "approval_tool_name": approval_tool_name,
+    }
+    for key in (
+        "requested_bytes", "requested_entries", "timeout_seconds",
+        "output_chars", "argv_count",
+    ):
+        if key in args:
+            context[key] = args[key]
+
+    pdp = PolicyDecisionPoint(
+        principal_resolver=principal_resolver,
+        approval_consumer=approval_consumer_override or approval_consumer,
+        audit_sink=audit_sink,
+    )
+    return pdp.evaluate(
+        subject=principal_id,
+        action={"tool_name": action_name, "arguments": args},
+        resource={"path": resource_path},
+        context=context,
+    )
+
+
 def execute_governed_command(core_getter: Optional[Callable] = None,
                              name: str = "",
                              arguments: Optional[Dict[str, Any]] = None,
                              request_id: str = "",
                              workspace_id: str = "",
-                             actor_id: str = "") -> Dict[str, Any]:
+                             actor_id: str = "",
+                             principal_context: Mapping[str, Any] | None = None,
+                             approval_id: str | None = None) -> Dict[str, Any]:
     """Validation chain -> governed dispatch -> real result -> EventBus.
 
     Never turns failure into success and never silently substitutes another
@@ -2150,8 +2471,11 @@ def execute_governed_command(core_getter: Optional[Callable] = None,
         **base, "workspace_id": workspace_id, "actor_id": actor_id})
     # The capability receives the caller's identity from this context, never
     # from model-supplied arguments.
-    with command_scope(workspace_id=workspace_id, actor_id=actor_id,
-                       request_id=str(base.get("request_id") or "")):
+    with command_scope(
+        workspace_id=workspace_id, actor_id=actor_id,
+        request_id=str(base.get("request_id") or ""),
+        principal_context=principal_context, approval_id=approval_id,
+    ):
         outcome = loop.invoke(command_name, arguments or {})
     status = outcome.get("status", "error")
     _emit_command_event("command.execution.completed", {

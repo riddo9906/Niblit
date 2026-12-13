@@ -301,6 +301,63 @@ class NiblitToolExecutor(KBToolExecutor):
             output = "\n\n".join(parts)
         return {"section": section or "full", "result": output[:1000]}
 
+    # ── GUFF Council & Native Code Review ─────────────────────────────────────
+
+    def guff_code_review(
+        self,
+        target: str = ".",
+        files: Optional[List[str]] = None,
+        diff_text: str = "",
+        verification_result: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Run native GUFF Code Review on *target* / *files* / *diff_text*."""
+        from modules.guff_council import GuffCodeReviewer
+        report = GuffCodeReviewer().review(
+            target=target,
+            files=files,
+            diff_text=diff_text,
+            verification_result=verification_result,
+        )
+        return report.to_dict()
+
+    def guff_council_run(
+        self,
+        goal: str,
+        target: str = ".",
+        repo_roots: Optional[List[str]] = None,
+        files: Optional[List[str]] = None,
+        verification_result: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Convene the GUFF Council over a shared GuffSessionState."""
+        from modules.guff_council import get_council_coordinator
+        session = get_council_coordinator().run_council(
+            goal=goal,
+            target=target,
+            repo_roots=repo_roots,
+            files=files,
+            verification_result=verification_result,
+        )
+        return session.to_dict()
+
+    def workspace_write_pdf(
+        self,
+        path: str,
+        title: str = "",
+        content: str = "",
+        sections: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Create or overwrite a governed PDF inside the active workspace."""
+        from modules.event_bus import get_event_bus
+        from modules import workspace_tools as wt
+
+        return wt.write_workspace_pdf(
+            rel_path=str(path or ""),
+            title=str(title or ""),
+            content=str(content or ""),
+            sections=list(sections or []),
+            event_bus=get_event_bus(),
+        )
+
     # ── Dispatcher ────────────────────────────────────────────────────────────
 
     def execute_tool_calls(
@@ -311,8 +368,8 @@ class NiblitToolExecutor(KBToolExecutor):
         """Dispatch all tool calls and return results.
 
         Extends the parent KB dispatcher with all Niblit-level tools.
-        Unknown tool names fall back to ``niblit_exec(name + ' ' + args)``
-        so the model can still reach any command even if no specific tool exists.
+        Unknown tool names are refused. A model cannot turn an unregistered
+        function name into an arbitrary Core command through a fallback.
         """
         results: List[Dict[str, Any]] = []
         for call in tool_calls:
@@ -415,14 +472,35 @@ class NiblitToolExecutor(KBToolExecutor):
         if name == "niblit_structure":
             return self.niblit_structure(section=args.get("section", ""))
 
-        # ── Generic fallback: route through niblit_exec ───────────────────────
-        log.debug(
-            "[NiblitToolExecutor] Unknown tool %r — falling back to niblit_exec", name
-        )
-        # Build a best-effort command string from name + args
-        arg_str = " ".join(str(v) for v in args.values())
-        fallback_cmd = f"{name.replace('_', '-')} {arg_str}".strip()
-        return self.niblit_exec(command=fallback_cmd)
+        # ── GUFF Council & Code Review ────────────────────────────────────────
+        if name == "guff_code_review":
+            return self.guff_code_review(
+                target=args.get("target", "."),
+                files=args.get("files"),
+                diff_text=args.get("diff_text", ""),
+                verification_result=args.get("verification_result"),
+            )
+        if name == "guff_council_run":
+            return self.guff_council_run(
+                goal=args["goal"],
+                target=args.get("target", "."),
+                repo_roots=args.get("repo_roots"),
+                files=args.get("files"),
+                verification_result=args.get("verification_result"),
+            )
+
+        # ── Workspace artifacts ───────────────────────────────────────────────
+        if name == "workspace_write_pdf":
+            return self.workspace_write_pdf(
+                path=args.get("path", ""),
+                title=args.get("title", ""),
+                content=args.get("content", ""),
+                sections=args.get("sections"),
+            )
+
+        # ── Default deny: unregistered tools never become Core commands ───────
+        log.warning("[NiblitToolExecutor] Refusing unregistered tool %r", name)
+        return {"error": "unlisted_tool_denied", "tool": str(name or "")}
 
     # ── Slim tool implementations (Llama 3.2 1B) ─────────────────────────────
 

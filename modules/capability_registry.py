@@ -662,7 +662,7 @@ class CapabilityRegistry:
         from modules.agent_skill_registry import get_skill_registry
 
         records: list[dict[str, Any]] = []
-        for item in get_skill_registry().discover():
+        for item in get_skill_registry().discover(refresh=True):
             skill_path = Path(item["path"])
             manifest: dict[str, Any] = {}
             manifest_file = skill_path.parent / "manifest.json"

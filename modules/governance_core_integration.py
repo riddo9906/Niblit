@@ -47,6 +47,8 @@ def authorize_operator_command(
     workspace_root: str | Path,
     operator_confirmed: bool,
     risk_class: str,
+    approved_by: str = "",
+    channel: str = "",
 ) -> dict[str, Any]:
     """Issue, mirror, then dual-consume a UI-confirmed mutation before dispatch.
 
@@ -85,15 +87,22 @@ def authorize_operator_command(
             action=binding,
             ttl_seconds=120,
         )
+        approval_authority.approve_approval(
+            approval_id=approval["approval_id"],
+            principal_id=principal_id, tool_name=tool_name,
+            workspace_root=workspace, action=binding,
+            approved_by=approved_by, approver_role="niblit.operator",
+            channel=channel,
+        )
         adapter.record_operator_approval(
             core_approval=approval,
             action="operator.command.execute",
             scope=str(command)[:160],
             environment="desktop",
-            approver=principal_id,
+            approver=approved_by,
             binding=binding,
             operator_confirmed=True,
-            issuer_channel="core_operator_ui",
+            issuer_channel=channel,
         )
         consumed = adapter.consume_approval(
             approval_id=approval["approval_id"],
@@ -231,6 +240,7 @@ def build_task_control_binding(
 def authorize_operator_task_control(
     *, action: str, task_id: str, binding: Mapping[str, Any],
     workspace_root: str | Path, operator_confirmed: bool,
+    approved_by: str, channel: str,
 ) -> dict[str, Any]:
     """Issue and consume a one-time Core receipt before task control.
 
@@ -263,10 +273,23 @@ def authorize_operator_task_control(
     try:
         from modules import approval_authority
 
+        expected_digest = approval_authority.canonical_action_digest(
+            principal_id=principal_id, tool_name=tool_name,
+            workspace_root=workspace, action=action_payload,
+        )
         approval = approval_authority.issue_approval(
             principal_id=principal_id, tool_name=tool_name,
             workspace_root=workspace, action=action_payload, ttl_seconds=120,
         )
+        approval_authority.approve_approval(
+            approval_id=approval["approval_id"],
+            principal_id=principal_id, tool_name=tool_name,
+            workspace_root=workspace, action=action_payload,
+            approved_by=approved_by, approver_role="niblit.operator",
+            channel=channel,
+        )
+        if str(approval.get("action_digest") or "") != expected_digest:
+            return {"ok": False, "reason": "core_approval_digest_mismatch"}
         adapter = get_configured_adapter()
         if adapter is not None and getattr(adapter, "enabled", False):
             adapter.record_operator_approval(
@@ -274,10 +297,10 @@ def authorize_operator_task_control(
                 action="operator.command.execute",
                 scope=f"agent_task.{action_name}",
                 environment="desktop",
-                approver=principal_id,
+                approver=approved_by,
                 binding=action_payload,
                 operator_confirmed=True,
-                issuer_channel="core_operator_ui",
+                issuer_channel=channel,
             )
             consumed = adapter.consume_approval(
                 approval_id=approval["approval_id"],

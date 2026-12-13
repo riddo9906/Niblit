@@ -98,6 +98,7 @@ def test_operator_task_receipt_is_consumed_once_and_raw_id_is_not_returned(isola
     result = integration.authorize_operator_task_control(
         action="approve", task_id=task["id"], binding=binding,
         workspace_root=r"D:\\NiblitAIOS", operator_confirmed=True,
+        approved_by="operator.test", channel="signed_operator",
     )
     assert result["ok"] is True
     assert result["consumed"] is True
@@ -114,10 +115,12 @@ def test_unconfirmed_or_mismatched_task_control_cannot_issue_receipt(isolated_au
     refused = integration.authorize_operator_task_control(
         action="approve", task_id=task["id"], binding=binding,
         workspace_root=r"D:\\NiblitAIOS", operator_confirmed=False,
+        approved_by="operator.test", channel="signed_operator",
     )
     mismatch = integration.authorize_operator_task_control(
         action="approve", task_id="different-task", binding=binding,
         workspace_root=r"D:\\NiblitAIOS", operator_confirmed=True,
+        approved_by="operator.test", channel="signed_operator",
     )
     assert refused == {"ok": False, "reason": "operator_confirmation_required"}
     assert mismatch == {"ok": False, "reason": "task_control_binding_mismatch"}

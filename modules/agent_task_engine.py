@@ -522,6 +522,12 @@ class TaskEngine:
         return [{"at": row["at"], "kind": row["kind"],
                  "payload": _load(row["payload"], {}) or {}} for row in rows]
 
+    def record_event(self, task_id: str, kind: str, payload: Any = None) -> None:
+        """Attach an already-computed event (verdict, summary) to the task trail."""
+        with self.gateway.db() as db:
+            self._task_row(db, task_id)
+            self._event(db, task_id, str(kind or "event")[:80], payload or {})
+
 
 _engine: TaskEngine | None = None
 

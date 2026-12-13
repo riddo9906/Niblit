@@ -1,0 +1,130 @@
+{
+  "contract": "niblit.layer8-policy/1",
+  "policy_version": "1.0.0",
+  "authority": "niblit-core",
+  "default_effect": "deny",
+  "audit_required": true,
+  "global_denials": {
+    "secrets.read": "secrets_read_denied",
+    "secrets.*": "secrets_read_denied",
+    "trading.live.dispatch": "live_trading_authority_not_yet_integrated"
+  },
+  "role_scope_extensions": {
+    "niblit.operator": [
+      "niblit.trading.paper"
+    ]
+  },
+  "tool_classification": {
+    "default_effect": "tool.unclassified",
+    "read_only_overrides": [
+      "desktop_list_windows",
+      "desktop_inspect_window"
+    ],
+    "action_overrides": {
+      "workspace_write_pdf": "fs.write",
+      "mcp_desktop_commander_start_process": "tool.unclassified",
+      "mcp_desktop_commander_interact_with_process": "tool.unclassified",
+      "mcp_desktop_commander_force_terminate": "tool.unclassified",
+      "mcp_desktop_commander_kill_process": "tool.unclassified",
+      "mcp_desktop_commander_move_file": "tool.unclassified",
+      "mcp_filesystem_move_file": "tool.unclassified",
+      "mcp_filesystem_copy_file": "tool.unclassified"
+    }
+  },
+  "actions": {
+    "chat.respond": {
+      "effect": "allow",
+      "required_scope": "niblit.read",
+      "ttl_s": 30
+    },
+    "memory.search": {
+      "effect": "allow",
+      "required_scope": "niblit.read",
+      "ttl_s": 30
+    },
+    "inference.generate": {
+      "effect": "allow",
+      "required_scope": "niblit.read",
+      "ttl_s": 30
+    },
+    "desktop.observe": {
+      "effect": "allow",
+      "required_scope": "niblit.read",
+      "ttl_s": 15
+    },
+    "fs.read": {
+      "effect": "workspace",
+      "required_scope": "niblit.read",
+      "root_field": "registered_workspace_roots",
+      "ttl_s": 15
+    },
+    "fs.write": {
+      "effect": "workspace",
+      "required_scope": "niblit.engineering",
+      "root_field": "approved_workspace_roots",
+      "ttl_s": 15
+    },
+    "fs.delete": {
+      "effect": "approval",
+      "approval_actor": "human.operator",
+      "required_scope": "niblit.engineering",
+      "root_field": "approved_workspace_roots",
+      "ttl_s": 10
+    },
+    "shell.execute": {
+      "effect": "approval",
+      "approval_actor": "human.operator",
+      "required_scope": "niblit.engineering",
+      "root_field": "approved_workspace_roots",
+      "command_selection": "server_side_command_id_allowlist_only",
+      "ttl_s": 10
+    },
+    "tool.mutate": {
+      "effect": "approval",
+      "approval_actor": "human.operator",
+      "required_scope": "niblit.engineering",
+      "root_field": "approved_workspace_roots",
+      "ttl_s": 120
+    },
+    "tool.unclassified": {
+      "effect": "deny",
+      "reason": "tool_classification_missing"
+    },
+    "trading.paper.dispatch": {
+      "effect": "paper_only",
+      "required_scope": "niblit.trading.paper",
+      "ttl_s": 5
+    }
+  },
+  "principal_denials": {
+    "gemini.collaborator": [
+      "fs.write",
+      "fs.delete",
+      "shell.execute",
+      "tool.mutate"
+    ]
+  },
+  "approval": {
+    "authority": "core.approval_authority",
+    "single_use": true,
+    "default_ttl_s": 10,
+    "argument_binding": "canonical_action_digest"
+  },
+  "workspace": {
+    "reject_parent_segments": true,
+    "case_insensitive": true,
+    "deny_path_components": [
+      ".git",
+      ".env*",
+      "secrets",
+      "credentials",
+      "private_keys",
+      "*.pem",
+      "*.key",
+      "*.p12",
+      "*.pfx",
+      "*credential*",
+      "*token*"
+    ]
+  }
+}

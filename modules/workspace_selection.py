@@ -28,6 +28,10 @@ ROOTS = {
     "niblit-ui": Path(r"D:\NiblitAIOS\repositories\niblit-ui"),
     "niblit-integrations": Path(r"D:\NiblitAIOS\integrations"),
     "bountyforge": Path(r"D:\BountyForge"),
+    # General user files share the runtime descriptor's designated workspace.
+    "niblit-workspace": Path(os.environ.get(
+        "NIBLIT_WORKSPACE_ROOT", r"D:\NiblitAIOS\workspace"
+    )).expanduser(),
 }
 PRECEDENCE = (
     "explicit_step_or_tool", "session_default", "client_profile_default",
@@ -55,11 +59,11 @@ def default_settings() -> dict[str, Any]:
         "selection_precedence": list(PRECEDENCE),
         "workspace_roots": {
             "code": "niblit-core", "architecture": "niblit-core",
-            "research": "niblit-cloud", "planning": "niblit-core",
+            "research": "niblit-cloud", "planning": "niblit-workspace",
             "market": "niblit-lean", "command": "niblit-core",
-            "chat": "niblit-core", "learning": "niblit-core",
-            "business": "niblit-core", "construction": "niblit-core",
-            "creativity": "niblit-core",
+            "chat": "niblit-workspace", "learning": "niblit-workspace",
+            "business": "niblit-workspace", "construction": "niblit-workspace",
+            "creativity": "niblit-workspace",
             "ui": "niblit-ui", "integrations": "niblit-integrations",
             "bountyforge": "bountyforge",
         },

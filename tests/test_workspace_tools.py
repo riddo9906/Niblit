@@ -402,7 +402,8 @@ def test_governed_loop_registers_all_workspace_capabilities():
     loop = build_governed_tool_loop(lambda: None)
     for name in ("workspace_list", "workspace_search", "workspace_read",
                  "workspace_read_pdf", "workspace_inspect_python",
-                 "workspace_write", "workspace_edit", "run_tests"):
+                 "workspace_write", "workspace_write_spreadsheet",
+                 "workspace_edit", "run_tests"):
         assert name in loop.allowed_tool_names()
         assert name in WORKSPACE_FUNCTION_SCHEMAS
 
@@ -464,3 +465,131 @@ def test_workspace_pdf_read_reports_image_only_document(tmp_path, monkeypatch):
     result = wt.read_workspace_pdf("scan.pdf")
     assert result["error"] == "no_extractable_text"
     assert result["needs_ocr"] is True
+
+
+def test_workspace_write_pdf_generates_file_enforces_policy_and_dispatches(
+    tmp_path, monkeypatch
+):
+    import json
+    from modules.core_tool_runtime import (
+        WORKSPACE_FUNCTION_SCHEMAS,
+        build_governed_tool_loop,
+    )
+    from modules.niblit_tool_executor import NiblitToolExecutor
+
+    monkeypatch.setenv("NIBLIT_WORKSPACE_ROOT", str(tmp_path))
+
+    assert "workspace_write_pdf" in WORKSPACE_FUNCTION_SCHEMAS
+    loop = build_governed_tool_loop(lambda: None)
+    assert "workspace_write_pdf" in loop.allowed_tool_names()
+
+    loop_res = loop._tool_map["workspace_write_pdf"](
+        path="reports/brief.pdf",
+        title="Workspace Brief",
+        content="Initial summary line.",
+        sections=[{"heading": "Details", "body": "Section body text."}],
+    )
+    assert loop_res["written"] is True
+    pdf_file = tmp_path / "reports" / "brief.pdf"
+    assert pdf_file.exists()
+    assert pdf_file.read_bytes().startswith(b"%PDF-1.4")
+
+    denied = wt.write_workspace_pdf("../outside.pdf", content="escape attempt")
+    assert "error" in denied
+
+    executor = NiblitToolExecutor()
+    exec_res = executor.execute_tool_calls([{
+        "function": {
+            "name": "workspace_write_pdf",
+            "arguments": json.dumps({
+                "path": "exec_note.pdf",
+                "title": "Executor Note",
+                "content": "Written via NiblitToolExecutor.",
+            }),
+        }
+    }])
+    assert exec_res[0]["result"]["written"] is True
+    assert (tmp_path / "exec_note.pdf").read_bytes().startswith(b"%PDF-1.4")
+
+
+def test_designated_chat_workspace_spreadsheet_is_readback_verified_and_never_overwritten(
+    tmp_path, monkeypatch
+):
+    from modules import workspace_selection
+
+    monkeypatch.setitem(workspace_selection.ROOTS, "niblit-workspace", tmp_path)
+    bus = RecordingBus()
+    with wt.workspace_context("chat") as selected:
+        assert selected["workspace_id"] == "chat"
+        assert selected["root_id"] == "niblit-workspace"
+        result = wt.write_workspace_spreadsheet(
+            "weekly_training_schedule.xlsx",
+            ["Day", "Activity", "Start", "Duration"],
+            [
+                ["Monday", "Strength training", "07:00", "45 min"],
+                ["Tuesday", "Mobility", "07:00", "30 min"],
+                ["Wednesday", "Cardio", "07:00", "35 min"],
+                ["Thursday", "Recovery", "07:00", ""],
+            ],
+            sheet_name="Weekly Training",
+            event_bus=bus,
+        )
+
+    assert result["written"] is True
+    assert result["verified"] is True
+    assert result["rows"] == 4
+    assert len(result["sha256"]) == 64
+    assert result["audit_receipt"]["workspace_id"] == "chat"
+    assert result["audit_receipt"]["root_id"] == "niblit-workspace"
+    assert result["audit_receipt"]["verified"] is True
+
+    from openpyxl import load_workbook
+    workbook = load_workbook(result["full_path"], read_only=True, data_only=False)
+    try:
+        sheet = workbook["Weekly Training"]
+        assert list(sheet.values) == [
+            ("Day", "Activity", "Start", "Duration"),
+            ("Monday", "Strength training", "07:00", "45 min"),
+            ("Tuesday", "Mobility", "07:00", "30 min"),
+            ("Wednesday", "Cardio", "07:00", "35 min"),
+            ("Thursday", "Recovery", "07:00", None),
+        ]
+    finally:
+        workbook.close()
+
+    original = Path(result["full_path"]).read_bytes()
+    refused = wt.write_workspace_spreadsheet(
+        "weekly_training_schedule.xlsx", ["Replacement"], [["must not overwrite"]]
+    )
+    assert refused["error"] == "target_already_exists"
+    assert Path(result["full_path"]).read_bytes() == original
+    assert [event.type for event in bus.events] == [
+        "code.change.started", "code.change.completed"
+    ]
+
+
+def test_workspace_context_isolation_restores_legacy_default(tmp_path, monkeypatch):
+    from modules import workspace_selection
+
+    monkeypatch.setenv("NIBLIT_WORKSPACE_ROOT", str(tmp_path / "legacy"))
+    monkeypatch.setitem(workspace_selection.ROOTS, "niblit-workspace", tmp_path / "designated")
+    with wt.workspace_context("chat"):
+        assert wt._default_root() == (tmp_path / "designated").resolve()
+    assert wt._default_root() == (tmp_path / "legacy").resolve()
+
+
+@pytest.mark.parametrize("query", [
+    "Create a spreadsheet template for a weekly training schedule",
+    "create a spreadsheet template for a weekly traing schedule",
+    "Create a weekly trading schedule spreadsheet",
+    "Create a weekly study schedule",
+])
+def test_spreadsheet_capability_is_retrieved_for_schedule_intents(query):
+    from modules.core_tool_runtime import build_governed_tool_loop
+
+    loop = build_governed_tool_loop(lambda: None)
+    selected = loop._candidate_tool_schemas(
+        [{"role": "user", "content": query}],
+        dict(loop._schemas),
+    )
+    assert "workspace_write_spreadsheet" in selected

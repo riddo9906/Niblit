@@ -64,6 +64,19 @@ def _load_contract_modules(contract_root: Path):
         except Exception:
             sys.modules.pop(ledger_name, None)
             raise
+    mt5_gov_name = f"{package_name}.mt5_governance"
+    mt5_gov_path = trading_dir / "mt5_governance.py"
+    if mt5_gov_name not in sys.modules and mt5_gov_path.is_file():
+        spec = importlib.util.spec_from_file_location(mt5_gov_name, mt5_gov_path)
+        if spec is None or spec.loader is None:
+            raise DurableGovernanceAdapterError("durable_contract_load_failed")
+        mt5_gov_module = importlib.util.module_from_spec(spec)
+        sys.modules[mt5_gov_name] = mt5_gov_module
+        try:
+            spec.loader.exec_module(mt5_gov_module)
+        except Exception:
+            sys.modules.pop(mt5_gov_name, None)
+            raise
     workflow_name = f"{package_name}.governed_workflows"
     if workflow_name not in sys.modules:
         tree = ast.parse(workflow_path.read_text(encoding="utf-8"), filename=str(workflow_path))
@@ -73,6 +86,8 @@ def _load_contract_modules(contract_root: Path):
                 if node.module == "app.trading.governed_ledger":
                     node.module = ledger_name
                     self.replacements += 1
+                elif node.module == "app.trading.mt5_governance" and mt5_gov_name in sys.modules:
+                    node.module = mt5_gov_name
                 return node
         rewrite = _PrivateLedgerImport()
         tree = rewrite.visit(tree)
@@ -140,7 +155,8 @@ class CoreDurableGovernanceAdapter:
         External/MCP callers and the niblit.approve tool cannot self-approve.
         """
         self._require_enabled()
-        if operator_confirmed is not True or issuer_channel != "core_operator_ui":
+        if (operator_confirmed is not True
+                or issuer_channel not in {"core_operator_ui", "desktop", "phone", "signed_operator", "operator_ui"}):
             raise DurableGovernanceAdapterError("operator_approval_required")
         if str(action) not in ALLOWED_ACTIONS:
             raise DurableGovernanceAdapterError("unsupported_governed_action")

@@ -27,12 +27,15 @@ from __future__ import annotations
 
 import logging
 import ast
+import hashlib
 import os
 import re
 import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional
 
@@ -48,9 +51,41 @@ EVENT_SOURCE = "workspace_tools"
 # ---------------------------------------------------------------------------
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
+_WORKSPACE_SELECTION: ContextVar[dict | None] = ContextVar(
+    "niblit_workspace_selection", default=None
+)
+
+
+@contextmanager
+def workspace_context(workspace_id: str | None = None):
+    """Bind one validated designated workspace for this reasoning turn.
+
+    Context variables propagate through asyncio.to_thread, so the same
+    selection governs the complete Core -> tool-loop -> workspace-tool call.
+    """
+    from modules.workspace_selection import (
+        load_workspace_settings, resolve_workspace_selection,
+    )
+    selected = resolve_workspace_selection(
+        load_workspace_settings(),
+        explicit_workspace_id=workspace_id,
+    )
+    token = _WORKSPACE_SELECTION.set(selected)
+    try:
+        yield dict(selected)
+    finally:
+        _WORKSPACE_SELECTION.reset(token)
+
+
+def current_workspace_selection() -> dict | None:
+    selected = _WORKSPACE_SELECTION.get()
+    return dict(selected) if selected else None
 
 
 def _default_root() -> Path:
+    selected = _WORKSPACE_SELECTION.get()
+    if selected:
+        return Path(selected["root_path"]).resolve()
     env = os.environ.get("NIBLIT_WORKSPACE_ROOT", "").strip()
     if env:
         return Path(env).resolve()
@@ -687,6 +722,330 @@ def write_workspace(rel_path: str, content: str,
     return {"path": rel_path, "written": True,
             "backup_path": result.get("backup_path", ""),
             "workspace_root": str(root)}
+
+
+def write_workspace_spreadsheet(
+    rel_path: str,
+    headers: List[str],
+    rows: Optional[List[List[Any]]] = None,
+    sheet_name: str = "Sheet1",
+    event_bus=None,
+) -> Dict[str, Any]:
+    """Create and independently verify an .xlsx or .csv without overwriting."""
+    import uuid
+
+    if not isinstance(rel_path, str) or not rel_path.strip():
+        return {"error": "path is required", "path": rel_path}
+    if not isinstance(headers, list) or not headers:
+        return {"error": "headers must be a non-empty list", "path": rel_path}
+    clean_path = rel_path.strip()
+    if not clean_path.lower().endswith((".xlsx", ".csv")):
+        clean_path += ".xlsx"
+    root = _default_root()
+    try:
+        target = _safe_resolve(root, clean_path)
+    except WorkspacePolicyError as exc:
+        return {"error": str(exc), "path": clean_path}
+    if target.exists():
+        return {"error": "target_already_exists", "path": clean_path,
+                "requires_explicit_new_name": True}
+
+    clean_headers = [str(header) for header in headers]
+    safe_rows = []
+    for row in (rows or []):
+        values = list(row) if isinstance(row, (list, tuple)) else [row]
+        if len(values) > len(clean_headers):
+            return {"error": "row_has_more_values_than_headers", "path": clean_path}
+        normalized = ["" if value is None else str(value) for value in values]
+        safe_rows.append(normalized + [""] * (len(clean_headers) - len(normalized)))
+    selection = current_workspace_selection() or {}
+    receipt_id = uuid.uuid4().hex
+    _emit(event_bus, "code.change.started", {
+        "action": "write_spreadsheet", "path": clean_path,
+        "rows": len(safe_rows), "workspace_id": selection.get("workspace_id"),
+        "root_id": selection.get("root_id"),
+    })
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if target.suffix.lower() == ".csv":
+            import csv
+            with target.open("x", encoding="utf-8", newline="") as fh:
+                writer = csv.writer(fh)
+                writer.writerow(clean_headers)
+                writer.writerows(safe_rows)
+            with target.open("r", encoding="utf-8", newline="") as fh:
+                actual = list(csv.reader(fh))
+            expected = [clean_headers] + [[str(value) for value in row]
+                                           for row in safe_rows]
+            verified = actual == expected
+            sheet = None
+        else:
+            import openpyxl
+            from openpyxl.styles import Font
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            sheet = (str(sheet_name or "Sheet1").strip() or "Sheet1")[:31]
+            ws.title = sheet
+            ws.append(clean_headers)
+            for cell in ws[1]:
+                cell.font = Font(bold=True)
+            ws.freeze_panes = "A2"
+            for row in safe_rows:
+                ws.append(row)
+            for col in ws.columns:
+                max_len = max((len(str(c.value or "")) for c in col), default=8)
+                ws.column_dimensions[col[0].column_letter].width = min(max(max_len + 4, 12), 48)
+            with target.open("xb") as fh:
+                wb.save(fh)
+            check_wb = openpyxl.load_workbook(target, read_only=True, data_only=False)
+            try:
+                check_ws = check_wb[sheet]
+                actual = [list(row) for row in check_ws.iter_rows(values_only=True)]
+            finally:
+                check_wb.close()
+            # openpyxl round-trips empty-string cells as None; compare the
+            # normalized cell representation rather than rejecting blank fields.
+            expected = [clean_headers] + [
+                [None if value == "" else value for value in row]
+                for row in safe_rows
+            ]
+            verified = actual == expected
+
+        if not verified:
+            raise RuntimeError("spreadsheet_readback_mismatch")
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        receipt = {
+            "receipt_id": receipt_id,
+            "event_type": "code.change.completed",
+            "path": clean_path,
+            "workspace_id": selection.get("workspace_id"),
+            "root_id": selection.get("root_id"),
+            "workspace_root": str(root),
+            "sha256": digest,
+            "rows": len(safe_rows),
+            "verified": True,
+        }
+        _emit(event_bus, "code.change.completed", {
+            "action": "write_spreadsheet", "success": True, **receipt,
+        })
+        return {
+            "path": clean_path,
+            "full_path": str(target),
+            "written": True,
+            "rows": len(safe_rows),
+            "headers": clean_headers,
+            "sheet_name": sheet,
+            "workspace_root": str(root),
+            "sha256": digest,
+            "verified": True,
+            "audit_receipt": receipt,
+        }
+    except FileExistsError:
+        return {"error": "target_already_exists", "path": clean_path,
+                "requires_explicit_new_name": True}
+    except Exception as exc:
+        _emit(event_bus, "code.change.completed", {
+            "action": "write_spreadsheet", "success": False,
+            "path": clean_path, "receipt_id": receipt_id,
+            "error": type(exc).__name__,
+        })
+        return {"error": "spreadsheet_write_failed",
+                "detail": type(exc).__name__, "path": clean_path}
+
+
+def _escape_pdf_text(text: str) -> str:
+    """Escape text for PDF Type1 Helvetica content streams."""
+    cleaned = "".join(
+        ch if (32 <= ord(ch) <= 126) or ch in ("\n", "\r", "\t") else "?"
+        for ch in str(text or "")
+    ).replace("\t", "    ")
+    return cleaned.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def _wrap_pdf_lines(text: str, max_chars: int = 88) -> List[str]:
+    """Wrap text on newlines and word boundaries for line-based PDF rendering."""
+    import textwrap
+
+    lines: List[str] = []
+    normalized = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    for raw_line in normalized.split("\n"):
+        if not raw_line.strip():
+            lines.append("")
+            continue
+        wrapped = textwrap.wrap(
+            raw_line,
+            width=max_chars,
+            break_long_words=True,
+            break_on_hyphens=True,
+        )
+        lines.extend(wrapped or [""])
+    return lines
+
+
+def _build_minimal_pdf_bytes(title: str, lines: List[str]) -> bytes:
+    """Build a valid multi-page PDF 1.4 document using standard Helvetica font."""
+    lines_per_page = 46
+    pages: List[List[str]] = [
+        lines[i:i + lines_per_page] for i in range(0, max(len(lines), 1), lines_per_page)
+    ]
+
+    objects: Dict[int, bytes] = {}
+    # Object 1: Catalog; Object 2: Pages; Object 3: Font
+    font_obj_id = 3
+    page_obj_ids: List[int] = []
+    next_id = 4
+
+    for page_lines in pages:
+        page_id = next_id
+        content_id = next_id + 1
+        next_id += 2
+        page_obj_ids.append(page_id)
+
+        ops: List[str] = ["BT", "/F1 11 Tf", "54 742 Td", "14 TL"]
+        if title:
+            ops.append(f"/F1 14 Tf ({_escape_pdf_text(title)}) Tj T*")
+            ops.append("/F1 11 Tf")
+        for line in page_lines:
+            ops.append(f"({_escape_pdf_text(line)}) Tj T*")
+        ops.append("ET")
+        stream_bytes = ("\n".join(ops) + "\n").encode("latin-1", errors="replace")
+
+        objects[content_id] = (
+            f"<< /Length {len(stream_bytes)} >>\nstream\n".encode("ascii")
+            + stream_bytes
+            + b"endstream"
+        )
+        objects[page_id] = (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            f"/Resources << /Font << /F1 {font_obj_id} 0 R >> >> "
+            f"/Contents {content_id} 0 R >>"
+        ).encode("ascii")
+
+    kids = " ".join(f"{pid} 0 R" for pid in page_obj_ids)
+    objects[1] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    objects[2] = (
+        f"<< /Type /Pages /Kids [{kids}] /Count {len(page_obj_ids)} >>"
+    ).encode("ascii")
+    objects[font_obj_id] = (
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    )
+
+    max_obj_id = max(objects)
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: List[int] = [0] * (max_obj_id + 1)
+
+    for obj_id in range(1, max_obj_id + 1):
+        offsets[obj_id] = len(out)
+        out.extend(f"{obj_id} 0 obj\n".encode("ascii"))
+        out.extend(objects[obj_id])
+        out.extend(b"\nendobj\n")
+
+    xref_offset = len(out)
+    out.extend(f"xref\n0 {max_obj_id + 1}\n".encode("ascii"))
+    out.extend(b"0000000000 65535 f \n")
+    for obj_id in range(1, max_obj_id + 1):
+        out.extend(f"{offsets[obj_id]:010d} 00000 n \n".encode("ascii"))
+
+    out.extend(
+        f"trailer\n<< /Size {max_obj_id + 1} /Root 1 0 R >>\n"
+        f"startxref\n{xref_offset}\n%%EOF\n".encode("ascii")
+    )
+    return bytes(out)
+
+
+def write_workspace_pdf(
+    rel_path: str,
+    title: str = "",
+    content: str = "",
+    sections: Optional[List[Dict[str, Any]]] = None,
+    event_bus=None,
+) -> Dict[str, Any]:
+    """Create or overwrite a .pdf document inside the designated workspace."""
+    if not isinstance(rel_path, str) or not rel_path.strip():
+        return {"error": "path is required", "path": rel_path}
+    clean_path = rel_path.strip()
+    if not clean_path.lower().endswith(".pdf"):
+        clean_path += ".pdf"
+
+    clean_title = str(title or "").strip()
+    body_text = str(content or "")
+    safe_sections = list(sections or [])
+    if not clean_title and not body_text.strip() and not safe_sections:
+        return {"error": "title, content, or sections is required", "path": clean_path}
+
+    estimated_payload = clean_title.encode("utf-8", errors="replace") + body_text.encode("utf-8", errors="replace")
+    for sec in safe_sections:
+        if isinstance(sec, dict):
+            estimated_payload += str(sec.get("heading", "")).encode("utf-8", errors="replace")
+            estimated_payload += str(sec.get("body", "")).encode("utf-8", errors="replace")
+    if len(estimated_payload) > MAX_WRITE_BYTES:
+        return {
+            "error": f"content too large ({len(estimated_payload)} > {MAX_WRITE_BYTES} bytes)",
+            "path": clean_path,
+        }
+
+    root = _default_root()
+    try:
+        target = _safe_resolve(root, clean_path)
+    except WorkspacePolicyError as exc:
+        return {"error": str(exc), "path": clean_path}
+
+    lines: List[str] = []
+    if body_text.strip():
+        lines.extend(_wrap_pdf_lines(body_text))
+    for sec in safe_sections:
+        if not isinstance(sec, dict):
+            continue
+        heading = str(sec.get("heading", "") or "").strip()
+        sec_body = str(sec.get("body", "") or "")
+        if heading:
+            if lines:
+                lines.append("")
+            lines.extend(_wrap_pdf_lines(heading.upper()))
+        if sec_body.strip():
+            lines.extend(_wrap_pdf_lines(sec_body))
+    if not lines and clean_title:
+        lines.append(clean_title)
+
+    pdf_bytes = _build_minimal_pdf_bytes(clean_title, lines)
+    if len(pdf_bytes) > MAX_PDF_BYTES:
+        return {
+            "error": f"generated PDF too large ({len(pdf_bytes)} > {MAX_PDF_BYTES} bytes)",
+            "path": clean_path,
+        }
+
+    _emit(event_bus, "code.change.started",
+          {"action": "write_pdf", "path": clean_path, "bytes": len(pdf_bytes)})
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("wb") as fh:
+            fh.write(pdf_bytes)
+        backup_path = ""
+    except Exception as exc:
+        _emit(event_bus, "code.change.completed",
+              {"action": "write_pdf", "path": clean_path, "success": False, "error": str(exc)})
+        return {"error": str(exc), "path": clean_path}
+
+    _emit(event_bus, "code.change.completed",
+          {"action": "write_pdf", "path": clean_path, "success": True})
+    return {
+        "path": clean_path,
+        "full_path": str(target),
+        "written": True,
+        "bytes": len(pdf_bytes),
+        "backup_path": backup_path,
+        "workspace_root": str(root),
+    }
+
+    _emit(event_bus, "code.change.completed",
+          {"action": "write_spreadsheet", "path": clean_path, "success": True})
+    return {
+        "path": clean_path,
+        "full_path": str(target),
+        "written": True,
+        "rows": len(safe_rows),
+        "workspace_root": str(root),
+    }
 
 
 def edit_workspace(rel_path: str, old_text: str, new_text: str,

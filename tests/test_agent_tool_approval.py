@@ -1,47 +1,79 @@
+from __future__ import annotations
+
+from contextlib import contextmanager
 from threading import RLock
 from types import SimpleNamespace
 
-from modules.agent_tool_approval import consume_pending_approval, operator_origin_allowed, register_pending_approvals
+from modules.agent_tool_approval import (
+    consume_pending_approval, operator_origin_allowed, register_pending_approvals,
+)
 
 
-def test_authorization_trace_gets_one_time_approval_capability():
-    name = "mcp_desktop_commander_write_file"
+def test_authorization_trace_gets_core_digest_bound_approval(monkeypatch, tmp_path):
+    from modules import approval_authority, workspace_selection
+
+    name = "mcp_desktop_write_file"
     pending = {}
+    issued = []
+    root = str(tmp_path)
+    monkeypatch.setattr(workspace_selection, "load_workspace_settings", lambda: {"test": True})
+    monkeypatch.setattr(
+        workspace_selection, "resolve_workspace_selection",
+        lambda settings, explicit_workspace_id: {
+            "workspace_id": explicit_workspace_id, "root_path": root,
+        },
+    )
+
+    def issue(**kwargs):
+        issued.append(kwargs)
+        return {"approval_id": "niblit-apr-" + "a" * 43, "expires_at": 900.0}
+
+    monkeypatch.setattr(approval_authority, "issue_approval", issue)
     trace = [{
         "tool_call_id": "call-write-1",
         "tool": name,
         "arguments": {"path": "notes.txt", "content": "hello"},
+        "workspace_id": "chat",
         "status": "authorization_required",
+        "error": "Layer 8 policy denied this capability: approval_required",
     }]
+    principal = {
+        "principal_id": "agent.niblit", "role": "niblit.engineering_operator",
+        "scopes": ["niblit.engineering"], "workspaces": ["chat"],
+        "auth_method": "core_agent",
+    }
     register_pending_approvals(
-        "request-r16-1",
-        trace,
-        pending,
-        RLock(),
-        {name: {"requires_authorization": True}},
-        {name: "command.mcp.desktop_commander.write_file"},
+        "request-r16-1", trace, pending, RLock(),
+        {name: {"requires_authorization": True, "side_effect_level": "mutation"}},
+        {name: "command.mcp.desktop.write_file"},
+        principal_context=principal, default_workspace_id="chat",
     )
     approval_id = trace[0].get("approval_id")
-    assert isinstance(approval_id, str) and len(approval_id) == 32
+    assert approval_id == "niblit-apr-" + "a" * 43
     assert pending[approval_id]["request_id"] == "request-r16-1"
     assert pending[approval_id]["tool"] == name
     assert pending[approval_id]["arguments"]["path"] == "notes.txt"
+    assert pending[approval_id]["principal_id"] == "agent.niblit"
+    assert pending[approval_id]["workspace_id"] == "chat"
+    assert issued[0]["tool_name"] == "desktop_write_file"
+    assert issued[0]["action"]["target_path"] == str(tmp_path / "notes.txt")
+    assert trace[0]["approval_target"] == str(tmp_path / "notes.txt")
 
 
 def test_approval_registry_ignores_unprotected_and_unknown_tools():
     pending = {}
     trace = [
-        {"tool": "safe_read", "arguments": {}, "status": "authorization_required"},
-        {"tool": "unknown_write", "arguments": {}, "status": "authorization_required"},
+        {"tool": "safe_read", "arguments": {}, "status": "authorization_required",
+         "error": "approval_required"},
+        {"tool": "unknown_write", "arguments": {}, "status": "authorization_required",
+         "error": "approval_required"},
         {"tool": "approved_tool", "arguments": {}, "status": "success"},
     ]
     register_pending_approvals(
-        "request",
-        trace,
-        pending,
-        RLock(),
-        {"safe_read": {"requires_authorization": False}},
+        "request", trace, pending, RLock(),
+        {"safe_read": {"requires_authorization": False, "side_effect_level": "read_only"}},
         {"unknown_write": "command.unknown"},
+        principal_context={"principal_id": "agent.niblit"},
     )
     assert pending == {}
     assert all("approval_id" not in item for item in trace)
@@ -112,3 +144,93 @@ def test_operator_origin_does_not_trust_forwarded_peer_headers():
         client=SimpleNamespace(host="203.0.113.10"),
     )
     assert not operator_origin_allowed(spoofed)
+
+
+def test_approve_once_records_core_decision_then_replays_exact_call(monkeypatch):
+    import asyncio
+
+    import server
+    from modules import (
+        agent_tool_approval, approval_authority, core_tool_runtime, workspace_tools,
+    )
+
+    approval_id = "niblit-apr-" + "a" * 43
+    pending = {
+        "request_id": "req-artifact",
+        "tool": "mcp_bountyforge_submit",
+        "approval_tool_name": "mcp_bountyforge_submit",
+        "arguments": {"package_id": "pkg-123"},
+        "action_binding": {
+            "package_id": "pkg-123",
+            "target_path": r"D:\BountyForge\bountyforge-0.2.0-windows",
+        },
+        "principal_id": "agent.niblit",
+        "principal_context": {
+            "principal_id": "agent.niblit",
+            "role": "niblit.engineering_operator",
+            "scopes": ["niblit.engineering"],
+            "workspaces": ["bountyforge"],
+            "auth_method": "core_agent",
+        },
+        "workspace_id": "bountyforge",
+        "workspace_root": r"D:\BountyForge\bountyforge-0.2.0-windows",
+        "core_approval_id": approval_id,
+        "expires_at": 900.0,
+    }
+    core = object()
+    invoked = []
+    selected_workspaces = []
+    scope_seen = {}
+    decision_calls = []
+
+    monkeypatch.setattr(server, "_agent_operator_origin_allowed", lambda request: True)
+    monkeypatch.setattr(server, "get_core", lambda: core)
+    monkeypatch.setitem(server._AGENT_TOOL_APPROVALS, approval_id, dict(pending))
+
+    def consume(*args, **kwargs):
+        item = dict(pending)
+        return (item, "consumed") if kwargs["ready"]() else (item, "not_ready")
+
+    monkeypatch.setattr(agent_tool_approval, "consume_pending_approval", consume)
+    monkeypatch.setattr(
+        approval_authority, "approve_approval",
+        lambda **kwargs: decision_calls.append(kwargs) or {"approved": True},
+    )
+    monkeypatch.setattr(
+        core_tool_runtime, "get_governed_tool_loop",
+        lambda getter: SimpleNamespace(
+            invoke=lambda tool, arguments: (
+                invoked.append((tool, arguments))
+                or {"status": "success", "result": {"submitted": True}}
+            )
+        ),
+    )
+
+    @contextmanager
+    def selected_workspace(workspace_id):
+        selected_workspaces.append(workspace_id)
+        yield {"workspace_id": workspace_id}
+
+    @contextmanager
+    def command_context(**kwargs):
+        scope_seen.update(kwargs)
+        yield
+
+    monkeypatch.setattr(workspace_tools, "workspace_context", selected_workspace)
+    monkeypatch.setattr(core_tool_runtime, "command_scope", command_context)
+    response = asyncio.run(server.approve_agent_tool_once(
+        server.AgentToolApprovalBody(approval_id=approval_id, decision="approve_once"),
+        request=SimpleNamespace(),
+    ))
+
+    assert response["status"] == "success"
+    assert response["approval_scope"] == "single invocation"
+    assert response["approval_recorded"] is True
+    assert response["persistent_permission_changed"] is False
+    assert selected_workspaces == ["bountyforge"]
+    assert invoked == [("mcp_bountyforge_submit", pending["arguments"])]
+    assert decision_calls[0]["approved_by"] == "human.local_operator"
+    assert decision_calls[0]["approver_role"] == "niblit.operator"
+    assert decision_calls[0]["channel"] == "operator_ui"
+    assert scope_seen["approval_id"] == approval_id
+    assert scope_seen["principal_context"]["principal_id"] == "agent.niblit"

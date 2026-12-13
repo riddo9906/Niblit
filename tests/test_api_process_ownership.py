@@ -6,15 +6,18 @@ from modules.niblit_ui_launcher import _api_owned_by_current_process
 
 @pytest.mark.parametrize('pid,bound,expected',[(os.getpid(),True,True),(os.getpid()+1,True,False),(os.getpid(),False,False),(None,True,False)])
 def test_api_process_identity(monkeypatch,pid,bound,expected):
-    response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=False)
-    response.read.return_value=json.dumps({'service':'niblit','process_id':pid,'core_bound':bound}).encode()
-    monkeypatch.setattr('urllib.request.urlopen',lambda *a,**k:response)
+    import httpx
+    resp=Mock(status_code=200);resp.json.return_value={'service':'niblit','process_id':pid,'core_bound':bound}
+    client=Mock();client.__enter__=Mock(return_value=client);client.__exit__=Mock(return_value=False);client.get.return_value=resp
+    monkeypatch.setattr(httpx,'Client',lambda *a,**k:client)
     assert _api_owned_by_current_process('http://127.0.0.1:5000/health') is expected
 
 
 def test_api_owner_unavailable(monkeypatch):
-    def fail(*a,**k):raise TimeoutError()
-    monkeypatch.setattr('urllib.request.urlopen',fail)
+    import httpx
+    client=Mock();client.__enter__=Mock(return_value=client);client.__exit__=Mock(return_value=False)
+    client.get.side_effect=TimeoutError()
+    monkeypatch.setattr(httpx,'Client',lambda *a,**k:client)
     assert not _api_owned_by_current_process('http://127.0.0.1:5000/health')
 
 

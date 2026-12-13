@@ -27,15 +27,27 @@ def binding(action=None):
     }
 
 
-def issue():
+def issue(*, approved=True):
     value = binding()
-    return authority.issue_approval(
+    entry = authority.issue_approval(
         principal_id=value["principal_id"],
         tool_name=value["tool_name"],
         workspace_root=value["workspace_root"],
         action=value["action"],
         ttl_seconds=120,
     )
+    if approved:
+        authority.approve_approval(
+            approval_id=entry["approval_id"],
+            principal_id=value["principal_id"],
+            tool_name=value["tool_name"],
+            workspace_root=value["workspace_root"],
+            action=value["action"],
+            approved_by="human.operator",
+            approver_role="niblit.operator",
+            channel="desktop",
+        )
+    return entry
 
 
 def consume(approval_id, value=None, now=None):
@@ -60,9 +72,37 @@ def test_canonical_digest_is_order_independent():
     )
 
 
+def test_denied_approval_is_terminal_and_audited(approval_db):
+    entry = issue(approved=False)
+    value = binding()
+    denied = authority.deny_approval(
+        approval_id=entry["approval_id"],
+        principal_id=value["principal_id"], tool_name=value["tool_name"],
+        workspace_root=value["workspace_root"], action=value["action"],
+        denied_by="human.operator", denied_role="niblit.operator",
+        channel="phone",
+    )
+    assert denied["denied"] is True
+    assert denied["denied_by"] == "human.operator"
+    with pytest.raises(authority.ApprovalAuthorityError) as refused:
+        consume(entry["approval_id"])
+    assert refused.value.code == "approval_denied"
+
+
+def test_pending_approval_cannot_be_consumed_without_human_decision(approval_db):
+    entry = issue(approved=False)
+    with pytest.raises(authority.ApprovalAuthorityError) as pending:
+        consume(entry["approval_id"])
+    assert pending.value.code == "approval_not_approved"
+    assert authority.pending_approvals()[0]["status"] == "pending"
+
+
 def test_approval_binds_principal_tool_workspace_and_action(approval_db):
     entry = issue()
-    assert consume(entry["approval_id"])["consumed"] is True
+    receipt = consume(entry["approval_id"])
+    assert receipt["consumed"] is True
+    assert receipt["approved_by"] == "human.operator"
+    assert receipt["channel"] == "desktop"
     with pytest.raises(authority.ApprovalAuthorityError) as replay:
         consume(entry["approval_id"])
     assert replay.value.code == "approval_replayed"

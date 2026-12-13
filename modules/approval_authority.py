@@ -58,7 +58,8 @@ def _database_path() -> Path:
 
 def _record_core_audit(action: str, outcome: str, principal_id: str,
                         tool_name: str, workspace_root: str,
-                        action_digest: str) -> bool:
+                        action_digest: str, *, approved_by: str = "",
+                        approver_role: str = "", channel: str = "") -> bool:
     """Write a redacted approval lifecycle receipt to Core's canonical audit."""
     from modules import telemetry
     from modules.capability_registry import get_capability_registry
@@ -79,6 +80,9 @@ def _record_core_audit(action: str, outcome: str, principal_id: str,
             "tool_name": tool_name,
             "workspace_root": workspace_root,
             "action_digest": action_digest,
+            "approved_by": str(approved_by or "")[:128],
+            "approver_role": str(approver_role or "")[:64],
+            "channel": str(channel or "")[:32],
             "trace_id": trace_id,
             "traceparent": trace_carrier.get("traceparent"),
             "tracestate": trace_carrier.get("tracestate"),
@@ -102,8 +106,25 @@ def _connect() -> sqlite3.Connection:
         created_at REAL NOT NULL,
         expires_at REAL NOT NULL,
         consumed_at REAL,
-        status TEXT NOT NULL DEFAULT 'pending'
+        status TEXT NOT NULL DEFAULT 'pending',
+        approved_by TEXT,
+        channel TEXT,
+        approved_at REAL,
+        denied_by TEXT,
+        denied_at REAL,
+        approver_role TEXT,
+        denied_role TEXT
     )""")
+    # Additive migration for existing Core approval databases.
+    columns = {row[1] for row in db.execute("PRAGMA table_info(operator_approvals)").fetchall()}
+    for name, sql_type in (
+        ("approved_by", "TEXT"), ("channel", "TEXT"),
+        ("approved_at", "REAL"), ("denied_by", "TEXT"),
+        ("denied_at", "REAL"), ("approver_role", "TEXT"),
+        ("denied_role", "TEXT"),
+    ):
+        if name not in columns:
+            db.execute(f"ALTER TABLE operator_approvals ADD COLUMN {name} {sql_type}")
     return db
 
 
@@ -156,6 +177,193 @@ def issue_approval(*, principal_id: str, tool_name: str,
     }
 
 
+def approve_approval(*, approval_id: str, principal_id: str, tool_name: str,
+                     workspace_root: str, action: Mapping[str, Any],
+                     approved_by: str, approver_role: str,
+                     channel: str, now: float | None = None) -> dict[str, Any]:
+    """Record a separate, authenticated human decision for one exact action.
+
+    Call only from a Core operator boundary after authenticating the human
+    approver. Issuing an approval never implies that the human has approved it.
+    """
+    supplied = str(approval_id or "").strip()
+    approver = str(approved_by or "").strip()
+    role = str(approver_role or "").strip()
+    source = str(channel or "").strip().lower()
+    if not supplied:
+        raise ApprovalAuthorityError("approval_required")
+    if not approver or len(approver) > 128:
+        raise ApprovalAuthorityError("approval_approver_required")
+    if role != "niblit.operator":
+        raise ApprovalAuthorityError("approval_approver_role_invalid")
+    if source not in {"desktop", "phone", "operator_ui", "signed_operator"}:
+        raise ApprovalAuthorityError("approval_channel_invalid")
+    principal = str(principal_id or "").strip()
+    tool = str(tool_name or "").strip()
+    root = str(workspace_root or "").strip()
+    digest = canonical_action_digest(principal_id=principal, tool_name=tool,
+                                     workspace_root=root, action=action)
+    approval_hash = hashlib.sha256(supplied.encode("utf-8")).hexdigest()
+    current = time.time() if now is None else float(now)
+    try:
+        _record_core_audit("approval.decide", "admission", principal, tool, root, digest,
+                           approved_by=approver, approver_role=role, channel=source)
+    except Exception as exc:
+        raise ApprovalAuthorityError("audit_unavailable") from exc
+    db = _connect()
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT * FROM operator_approvals WHERE approval_hash=?",
+            (approval_hash,),
+        ).fetchone()
+        if row is None:
+            db.execute("ROLLBACK")
+            raise ApprovalAuthorityError("approval_unavailable")
+        if row["status"] != "pending":
+            db.execute("ROLLBACK")
+            raise ApprovalAuthorityError("approval_already_decided")
+        if float(row["expires_at"]) <= current:
+            db.execute(
+                "UPDATE operator_approvals SET status='expired' WHERE approval_hash=?",
+                (approval_hash,),
+            )
+            db.execute("COMMIT")
+            raise ApprovalAuthorityError("approval_expired")
+        checks = (
+            ("principal_id", principal, "approval_principal_mismatch"),
+            ("tool_name", tool, "approval_tool_mismatch"),
+            ("workspace_root", root, "approval_workspace_mismatch"),
+            ("action_digest", digest, "approval_digest_mismatch"),
+        )
+        for field, supplied_value, code in checks:
+            if not hmac.compare_digest(str(row[field]), supplied_value):
+                db.execute("ROLLBACK")
+                raise ApprovalAuthorityError(code)
+        changed = db.execute(
+            "UPDATE operator_approvals SET status='approved',approved_by=?,approver_role=?,channel=?,approved_at=? "
+            "WHERE approval_hash=? AND status='pending'",
+            (approver, role, source, current, approval_hash),
+        )
+        if changed.rowcount != 1:
+            db.execute("ROLLBACK")
+            raise ApprovalAuthorityError("approval_already_decided")
+        db.execute("COMMIT")
+        try:
+            _record_core_audit("approval.decide", "approved", principal, tool, root, digest,
+                               approved_by=approver, approver_role=role, channel=source)
+        except Exception:
+            pass
+        return {
+            "approved": True, "approved_by": approver,
+            "approver_role": role, "channel": source,
+            "approved_at": current, "action_digest": digest,
+            "principal_id": principal, "tool_name": tool,
+        }
+    except ApprovalAuthorityError:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    except Exception as exc:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise ApprovalAuthorityError("approval_store_unavailable") from exc
+    finally:
+        db.close()
+
+
+
+def deny_approval(*, approval_id: str, principal_id: str, tool_name: str,
+                  workspace_root: str, action: Mapping[str, Any],
+                  denied_by: str, denied_role: str,
+                  channel: str, now: float | None = None) -> dict[str, Any]:
+    """Record a separate human denial for one exact pending action."""
+    supplied = str(approval_id or "").strip()
+    approver = str(denied_by or "").strip()
+    role = str(denied_role or "").strip()
+    source = str(channel or "").strip().lower()
+    if not supplied:
+        raise ApprovalAuthorityError("approval_required")
+    if not approver or len(approver) > 128:
+        raise ApprovalAuthorityError("approval_approver_required")
+    if role != "niblit.operator":
+        raise ApprovalAuthorityError("approval_approver_role_invalid")
+    if source not in {"desktop", "phone", "operator_ui", "signed_operator"}:
+        raise ApprovalAuthorityError("approval_channel_invalid")
+    principal = str(principal_id or "").strip()
+    tool = str(tool_name or "").strip()
+    root = str(workspace_root or "").strip()
+    digest = canonical_action_digest(principal_id=principal, tool_name=tool,
+                                     workspace_root=root, action=action)
+    approval_hash = hashlib.sha256(supplied.encode("utf-8")).hexdigest()
+    current = time.time() if now is None else float(now)
+    try:
+        _record_core_audit("approval.decide", "admission", principal, tool, root, digest,
+                           approved_by=approver, approver_role=role, channel=source)
+    except Exception as exc:
+        raise ApprovalAuthorityError("audit_unavailable") from exc
+    db = _connect()
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT * FROM operator_approvals WHERE approval_hash=?",
+            (approval_hash,),
+        ).fetchone()
+        if row is None:
+            db.execute("ROLLBACK")
+            raise ApprovalAuthorityError("approval_unavailable")
+        if row["status"] != "pending":
+            db.execute("ROLLBACK")
+            raise ApprovalAuthorityError("approval_already_decided")
+        if float(row["expires_at"]) <= current:
+            db.execute(
+                "UPDATE operator_approvals SET status='expired' WHERE approval_hash=?",
+                (approval_hash,),
+            )
+            db.execute("COMMIT")
+            raise ApprovalAuthorityError("approval_expired")
+        checks = (
+            ("principal_id", principal, "approval_principal_mismatch"),
+            ("tool_name", tool, "approval_tool_mismatch"),
+            ("workspace_root", root, "approval_workspace_mismatch"),
+            ("action_digest", digest, "approval_digest_mismatch"),
+        )
+        for field, supplied_value, code in checks:
+            if not hmac.compare_digest(str(row[field]), supplied_value):
+                db.execute("ROLLBACK")
+                raise ApprovalAuthorityError(code)
+        changed = db.execute(
+            "UPDATE operator_approvals SET status='denied',denied_by=?,denied_role=?,denied_at=?,channel=? "
+            "WHERE approval_hash=? AND status='pending'",
+            (approver, role, current, source, approval_hash),
+        )
+        if changed.rowcount != 1:
+            db.execute("ROLLBACK")
+            raise ApprovalAuthorityError("approval_already_decided")
+        db.execute("COMMIT")
+        try:
+            _record_core_audit("approval.decide", "denied", principal, tool, root, digest,
+                               approved_by=approver, approver_role=role, channel=source)
+        except Exception:
+            pass
+        return {
+            "denied": True, "denied_by": approver, "denied_role": role,
+            "channel": source,
+            "denied_at": current, "action_digest": digest,
+            "principal_id": principal, "tool_name": tool,
+        }
+    except ApprovalAuthorityError:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    except Exception as exc:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise ApprovalAuthorityError("approval_store_unavailable") from exc
+    finally:
+        db.close()
+
+
 def consume_approval(*, approval_id: str, principal_id: str, tool_name: str,
                      workspace_root: str, action: Mapping[str, Any],
                      now: float | None = None) -> dict[str, Any]:
@@ -183,7 +391,13 @@ def consume_approval(*, approval_id: str, principal_id: str, tool_name: str,
         if row is None:
             db.execute("ROLLBACK")
             raise ApprovalAuthorityError("approval_unavailable")
-        if row["status"] != "pending":
+        if row["status"] == "pending":
+            db.execute("ROLLBACK")
+            raise ApprovalAuthorityError("approval_not_approved")
+        if row["status"] == "denied":
+            db.execute("ROLLBACK")
+            raise ApprovalAuthorityError("approval_denied")
+        if row["status"] != "approved":
             db.execute("ROLLBACK")
             raise ApprovalAuthorityError("approval_replayed")
         if float(row["expires_at"]) <= current:
@@ -207,7 +421,7 @@ def consume_approval(*, approval_id: str, principal_id: str, tool_name: str,
             raise ApprovalAuthorityError("approval_digest_mismatch")
         updated = db.execute(
             "UPDATE operator_approvals SET status='consumed',consumed_at=? "
-            "WHERE approval_hash=? AND status='pending'",
+            "WHERE approval_hash=? AND status='approved'",
             (current, approval_hash),
         )
         if updated.rowcount != 1:
@@ -215,12 +429,21 @@ def consume_approval(*, approval_id: str, principal_id: str, tool_name: str,
             raise ApprovalAuthorityError("approval_replayed")
         db.execute("COMMIT")
         try:
-            _record_core_audit("approval.consume", "consumed", principal, tool, root, digest)
+            _record_core_audit("approval.consume", "consumed", principal, tool, root, digest,
+                               approved_by=str(row["approved_by"] or ""),
+                               approver_role=str(row["approver_role"] or ""),
+                               channel=str(row["channel"] or ""))
         except Exception:
             # The admission receipt was durable before the transaction.
             pass
-        return {"consumed": True, "audit_recorded": True,
-                "action_digest": digest, "principal_id": principal, "tool_name": tool}
+        return {
+            "consumed": True, "audit_recorded": True,
+            "action_digest": digest, "principal_id": principal, "tool_name": tool,
+            "approved_by": str(row["approved_by"] or ""),
+            "approver_role": str(row["approver_role"] or ""),
+            "channel": str(row["channel"] or ""),
+            "approved_at": row["approved_at"],
+        }
     except ApprovalAuthorityError:
         if db.in_transaction:
             db.execute("ROLLBACK")
@@ -249,8 +472,10 @@ def pending_approvals(limit: int = 100) -> list[dict[str, Any]]:
             return []
         rows = db.execute(
             "SELECT principal_id,tool_name,workspace_root,action_digest,"
-            "created_at,expires_at,status FROM operator_approvals "
-            "WHERE status='pending' AND expires_at>? ORDER BY created_at ASC LIMIT ?",
+            "created_at,expires_at,status,approved_by,approver_role,channel,approved_at,"
+            "denied_by,denied_role,denied_at "
+            "FROM operator_approvals WHERE status IN ('pending','approved') "
+            "AND expires_at>? ORDER BY created_at ASC LIMIT ?",
             (time.time(), max(1, min(int(limit), 200))),
         ).fetchall()
         return [dict(row) for row in rows]
@@ -259,6 +484,6 @@ def pending_approvals(limit: int = 100) -> list[dict[str, Any]]:
 
 
 __all__ = [
-    "ApprovalAuthorityError", "canonical_action_digest", "canonical_json",
-    "consume_approval", "issue_approval", "pending_approvals",
+    "ApprovalAuthorityError", "approve_approval", "canonical_action_digest", "canonical_json",
+    "consume_approval", "deny_approval", "issue_approval", "pending_approvals",
 ]

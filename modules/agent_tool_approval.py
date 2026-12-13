@@ -81,8 +81,27 @@ def register_pending_approvals(
     permission_actions: dict,
     ttl_seconds: int = 600,
     max_pending: int = 128,
+    *,
+    principal_context: dict | None = None,
+    default_workspace_id: str = "chat",
 ) -> None:
+    """Create Core-owned, argument-bound approvals for PDP approval denials.
+
+    The process-local map stores only the UI replay payload/correlation. The
+    approval state, human decision and one-time consumption live in Core's
+    approval authority.
+    """
+    if not isinstance(principal_context, dict) or not principal_context.get("principal_id"):
+        return
+    from pathlib import Path
+    from modules.approval_authority import issue_approval
+    from modules.core_tool_runtime import layer8_workspace_for_tool
+    from modules.workspace_selection import (
+        load_workspace_settings, resolve_workspace_selection,
+    )
+
     now = time.time()
+    settings = load_workspace_settings()
     with lock:
         for key in list(pending):
             if pending[key].get("expires_at", 0) <= now:
@@ -90,18 +109,65 @@ def register_pending_approvals(
         for item in trace:
             if item.get("status") != "authorization_required":
                 continue
-            tool = item.get("tool")
-            tool_metadata = metadata.get(tool, {})
-            if not tool_metadata.get("requires_authorization") or not permission_actions.get(tool):
+            error = str(item.get("error") or item.get("message") or "")
+            if "approval_required" not in error:
                 continue
-            approval_id = uuid.uuid4().hex
+            tool = str(item.get("tool") or "").strip()
+            tool_metadata = metadata.get(tool, {})
+            side_effect = str(
+                tool_metadata.get("side_effect_level")
+                or tool_metadata.get("phase5g_side_effect_level")
+                or "unknown"
+            ).lower()
+            if not tool or (
+                not tool_metadata.get("requires_authorization")
+                and side_effect in {"read_only", "none", "low", "unknown"}
+            ):
+                continue
+            args = dict(item.get("arguments") or {})
+            requested_workspace = str(item.get("workspace_id") or default_workspace_id)
+            workspace_id = layer8_workspace_for_tool(tool, requested_workspace)
+            selection = resolve_workspace_selection(
+                settings, explicit_workspace_id=workspace_id,
+            )
+            workspace_root = str(Path(selection["root_path"]).resolve())
+            approval_tool = {
+                "mcp_desktop_write_file": "desktop_write_file",
+                "mcp_desktop_run_bounded_command": "desktop_run_bounded_command",
+            }.get(tool, tool)
+            raw_path = (
+                args.get("target_path") or args.get("path")
+                or args.get("file_path") or args.get("directory")
+            )
+            target = Path(str(raw_path)).expanduser() if raw_path else Path(workspace_root)
+            if not target.is_absolute():
+                target = Path(workspace_root) / target
+            binding = dict(args)
+            binding["target_path"] = str(target)
+            issued = issue_approval(
+                principal_id=str(principal_context["principal_id"]),
+                tool_name=approval_tool,
+                workspace_root=workspace_root,
+                action=binding,
+                ttl_seconds=ttl_seconds,
+            )
+            approval_id = str(issued["approval_id"])
             pending[approval_id] = {
                 "request_id": request_id,
                 "tool": tool,
-                "arguments": dict(item.get("arguments") or {}),
-                "expires_at": now + ttl_seconds,
+                "approval_tool_name": approval_tool,
+                "arguments": args,
+                "action_binding": binding,
+                "principal_id": str(principal_context["principal_id"]),
+                "principal_context": dict(principal_context),
+                "workspace_id": selection["workspace_id"],
+                "workspace_root": workspace_root,
+                "core_approval_id": approval_id,
+                "expires_at": float(issued["expires_at"]),
             }
             item["approval_id"] = approval_id
+            item["approval_target"] = str(target)
+            item["approval_expires_at"] = float(issued["expires_at"])
         while len(pending) > max_pending:
             oldest = min(pending, key=lambda key: pending[key]["expires_at"])
             pending.pop(oldest, None)

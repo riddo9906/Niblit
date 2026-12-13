@@ -86,3 +86,58 @@ python -B -m pytest -p no:cacheprovider --basetemp='D:\\NiblitAIOS\\integrations
 
 The tests use temporary D: SQLite databases. They do not alter the production
 durable ledger or require a live Core restart.
+
+## Digest-bound task control (2026-12-03)
+
+The direct Core task-control route is wired through the existing Core
+approval authority and the signed Android/Tailscale remote-operator bridge.
+The route no longer treats loopback access, a control bearer token, or a
+caller-supplied `confirmed=true` field as operator approval.
+
+For authorize, approve, run and resume, the route uses a two-phase protocol:
+1. The first request creates a short-lived Android P-256 challenge. The signed
+   challenge payload binds `principal_id=core.operator.ui`,
+   `tool_name=agent_task.control`, the D: workspace root, action scope, and the
+   complete task binding. The task binding includes task ID, action, step index,
+   capability, tool name, workspace ID, step state, approval-consumption state,
+   and SHA-256 of canonical JSON arguments.
+2. Core stores a pending challenge binding to the task ID, current binding
+   digest, action/step, expiry, verified operator login and Tailscale node.
+   The challenge callback refuses mismatched identity, scope, workspace or
+   digest. The bridge verifies the signature against the enrolled P-256 public
+   key and resolves the actual peer node through the server-side Tailscale
+   LocalAPI WhoIs callback. The task-control bridge does not accept synthetic
+   Serve user identities as a substitute for the enrolled device node.
+3. The response request must present the matching challenge ID, decision and
+   signature. Core reloads the task and recomputes its binding before accepting
+   the signed response. Challenges are single-use and expire; pending task
+   challenge state is process-local and is invalidated by a Core restart.
+4. Only after the signed assertion passes does Core compute the canonical
+   approval digest, issue the short-lived Core receipt, verify the digest, and
+   consume it through `approval_authority.consume_approval`. If the durable
+   adapter is enabled, its mirror must also consume successfully.
+5. A redacted task event records the consumed digest before task state changes.
+   Raw approval IDs and raw step arguments are not copied into the event.
+6. Each mutating or unclassified step requires its own step approval. The task
+   engine retains the historical approved flag and separately tracks
+   `approval_consumed`; interrupted mutations become uncertain and require a
+   fresh approval.
+
+`build_task_remote_operator_bridge` is an explicit host-provisioning seam. It
+requires the host to supply the D:-resident enrolled public-key registry, a
+real private challenge-delivery callback, an allowed-login set, and a
+server-side LocalAPI WhoIs callback that resolves the actual Android peer node.
+Core does not silently invent these dependencies. Until the host installs this
+bridge in the Core process, sensitive task-control actions fail closed with
+HTTP 503; `confirmed=true` alone cannot authorize them. The current source
+integration and tests do not claim that a production Android transport, key
+enrollment, LocalAPI client or running Core process has been provisioned.
+
+The direct task-control route is not an MCP collaborator capability. External
+Gemini and Freebuff principals can propose and inspect tasks but cannot
+authorize, approve, run or resume them. Do not expose the route through public
+reverse proxy or Funnel. The acceptance test exercises the signed challenge
+verifier with a test-only P-256 key and fake in-process delivery callback, then
+uses a fake dry-run dispatcher reporting `mutated=false`; it does not perform a
+real file write or live command execution. Core service restart is not part of
+the source-only integration.
