@@ -118,7 +118,7 @@ def test_bg_status_observes_bindings_without_invoking_engines(monkeypatch):
     import server
     from fastapi.testclient import TestClient
     teacher=Mock();trainer=Mock();core=SimpleNamespace(self_teacher=teacher,brain=SimpleNamespace(brain_trainer=trainer),autonomous_engine=None)
-    monkeypatch.setattr(server,'get_core',lambda:core);monkeypatch.setattr(server,'_get_unified_runtime',lambda:None)
+    monkeypatch.setattr(server,'_core',core);monkeypatch.setattr(server,'_get_unified_runtime',lambda:None)
     result=TestClient(server.app).get('/api/bg_status').json()
     assert result['learning_components']['self_teacher']['bound'] and result['learning_components']['brain_trainer']['bound']
     assert not teacher.mock_calls and not trainer.mock_calls

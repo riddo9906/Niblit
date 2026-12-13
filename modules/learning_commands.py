@@ -18,7 +18,8 @@ def start(core,topic=''):
         if not readiness['ready']:
             return {'state':'unavailable','execution_started':False,'reason':'Local learning dependencies are not ready','checks':readiness['checks']}
         topic=topic.strip() or 'Niblit canonical memory durability'
-        ident=pm.propose_learning(gateway,topic,'Explicit operator Start command: one bounded local-only evidence cycle; no paid calls, code deployment, weight training or trading.',renew=True)
+        ident=pm.propose_learning(gateway,topic,'Explicit operator Start command: one bounded local-only evidence cycle; no paid calls, code deployment, weight training or trading.',
+            source_path='web:approved-providers',renew=True)
         proposal=next(p for p in pm.learning_requests(gateway,runtime_id) if p['id']==ident)
         pm.decide_learning(gateway,ident,proposal['spec_hash'],'approve_once',runtime_id)
         try:

@@ -117,23 +117,43 @@ def test_manual_runtime_keeps_curriculum_queued_without_starting_teacher(monkeyp
     curriculum._seed_grade_topics.assert_not_called()
 
 
-def test_unrelated_topic_cannot_be_claimed_as_local_source_learning():
-    from modules.native_evidence_learning import research_local_evidence, UnsupportedLocalResearchTopic
-    with pytest.raises(UnsupportedLocalResearchTopic):
-        research_local_evidence('seasons of the year')
-    outcome=learning_outcome('seasons of the year',[],errors=['research:UnsupportedLocalResearchTopic'])
-    assert outcome['status']=='inconclusive_research' and not outcome['learning_succeeded']
-    assert 'appropriate approved research source' in outcome['next_action']
+def test_research_step_returns_cited_passages_from_the_knowledge_layer(monkeypatch):
+    from modules.knowledge_acquisition import pipeline
+    from modules.native_evidence_learning import research_local_evidence
+    monkeypatch.setattr(pipeline, 'research_topic', lambda topic, **kwargs: {
+        'passages': [{'id': 'p1', 'content': 'SQLite keeps a durable outbox.',
+                      'citation': 'https://en.wikipedia.org/wiki/SQLite', 'provider': 'wikipedia',
+                      'source_type': 'wikipedia_knowledge', 'title': 'SQLite',
+                      'published_at': '2026-01-02T00:00:00Z', 'licence': 'CC BY-SA 4.0',
+                      'document_id': '7', 'document_version': '99', 'score': 0.9}],
+        'provider_status': [{'provider': 'wikipedia', 'status': 'ok', 'records': 1}],
+        'mode': 'hybrid', 'issues': []})
+    evidence = research_local_evidence('seasons of the year')
+    assert len(evidence) == 1 and evidence[0]['provider'] == 'wikipedia'
+    assert evidence[0]['citation'].startswith('https://en.wikipedia.org/')
+    assert evidence[0]['verification'] == 'unverified'
+    assert evidence.provider_status[0]['status'] == 'ok'
 
 
-def test_unrelated_recalled_memory_does_not_make_unsupported_topic_successful(monkeypatch):
-    from modules.native_evidence_learning import run_cycle
+def test_research_passages_are_cited_and_recalled_memory_is_secondary(monkeypatch):
+    from modules.native_evidence_learning import Evidence, run_cycle
     monkeypatch.setenv('NIBLIT_NATIVE_LOCAL_TRANSPORT','local_gguf')
     gateway=Mock()
     gateway.retrieve.return_value={'results':[{'content':'SQLite retains original source evidence in its durable outbox.',
         'citation':'workspace://runtime.py','verification':'verified'}],'issues':[]}
-    infer=Mock();research=Mock();teacher=Mock()
+    seen={}
+    def infer(prompt,max_tokens=None):
+        seen['prompt']=prompt;return 'Answered from the source [1].'
+    def research(topic):
+        evidence=Evidence([{'content':'SQLite keeps a write-ahead log that preserves committed pages.',
+            'citation':'https://en.wikipedia.org/wiki/SQLite','verification':'unverified',
+            'source_type':'wikipedia_knowledge','provider':'wikipedia'}])
+        evidence.provider_status=({'provider':'wikipedia','status':'ok','records':1},)
+        return evidence
     result=run_cycle(0,topic='seasons of the year',stopped=lambda:False,gateway=gateway,
-                     infer=infer,research=research,teacher=teacher,authorize=lambda op:None)
-    assert result['outcome']['status']=='inconclusive_research' and not result['learning_succeeded']
-    infer.assert_not_called();research.assert_not_called();teacher.assess_evidence.assert_not_called()
+                     infer=infer,research=research,authorize=lambda op:None)
+    assert result['citation_check'] is True and result['model_calls']==1
+    assert result['evidence'][0]['citation'].startswith('https://en.wikipedia.org/wiki/SQLite')
+    assert 'wikipedia' in seen['prompt']
+    assert result['research_trace']['provider_status'][0]['provider']=='wikipedia'
+    assert result['knowledge']['providers'][0]['status']=='ok'

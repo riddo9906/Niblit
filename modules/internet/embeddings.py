@@ -104,8 +104,8 @@ def _require(mapping: dict[str, Any], key: str, kind: type) -> Any:
 class EmbeddingClient:
     def __init__(self, base_url: str | None = None, *, timeout: float = 120.0,
                  model_id: str | None = None) -> None:
-        self.base_url = (base_url or os.environ.get("NIBLIT_CLOUD_URL")
-                         or os.environ.get("NIBLIT_INFERENCE_URL") or "").rstrip("/")
+        from modules.internet import _cloud_base_url
+        self.base_url = _cloud_base_url(base_url)
         self.timeout = timeout
         self.requested_model = model_id or os.environ.get("NIBLIT_EMBEDDING_MODEL") or None
         self._identity: EmbeddingIdentity | None = None

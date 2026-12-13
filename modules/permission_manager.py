@@ -68,11 +68,13 @@ class PermissionManager:
     def learning_spec(topic, justification, source_path='modules/memory_laboratory/runtime.py'):
         if not isinstance(topic,str) or not 3<=len(topic.strip())<=160:raise ValueError('Bounded learning objective required')
         if not isinstance(justification,str) or not 8<=len(justification.strip())<=1000:raise ValueError('Learning justification required')
-        if source_path not in ('modules/memory_laboratory/runtime.py','modules/task_admission.py'):raise ValueError('Source outside bounded local research scope')
+        # Stage 1 knowledge acquisition reads approved keyless providers. The
+        # workspace paths stay valid for legacy proposals; no path is guessed.
+        if source_path not in ('modules/memory_laboratory/runtime.py','modules/task_admission.py','web:approved-providers'):raise ValueError('Source outside bounded research scope')
         return {'action':'learning.native_cycle','topic':topic.strip(),'justification':justification.strip(),
                 'source_path':source_path,'namespace':'desktop','principal':'desktop_operator',
-                'tools':['memory.recall','workspace_read','local_gguf','self_teacher.review','brain_trainer.source_observation','memory.observation'],
-                'limits':{'cycles':1,'model_calls':1,'max_tokens':256,'source_reads':1,'source_chars':1800,'recall_hits':3,'observations':1,'wall_seconds':240},
+                'tools':['memory.recall','knowledge.fetch','workspace_read','local_gguf','self_teacher.review','brain_trainer.source_observation','memory.observation'],
+                'limits':{'cycles':1,'model_calls':1,'max_tokens':256,'source_reads':1,'source_chars':1800,'recall_hits':3,'knowledge_fetches':1,'observations':1,'wall_seconds':240},
                 'expected_duration':'About 1–4 minutes; existing CPU model, one generation',
                 'weights_training':False,'paid_requests':False,'trading_authority':False}
 
@@ -147,7 +149,7 @@ class PermissionManager:
 
     def authorize_learning_stage(self,gateway,ident,runtime_id,token,operation):
         import hashlib,time
-        limits={'memory.recall':1,'workspace_read':1,'local_gguf':1,'self_teacher.review':1,'brain_trainer.source_observation':1,'memory.observation':1}
+        limits={'memory.recall':1,'knowledge.fetch':1,'workspace_read':1,'local_gguf':1,'self_teacher.review':1,'brain_trainer.source_observation':1,'memory.observation':1}
         hashed=hashlib.sha256(token.encode()).hexdigest()
         with gateway.db() as db:
             db.execute('BEGIN IMMEDIATE')

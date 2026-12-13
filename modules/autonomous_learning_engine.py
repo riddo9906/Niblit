@@ -6048,12 +6048,12 @@ class AutonomousLearningEngine:
         if local_safe_profile():
             self._cycle_count += 1
             def study_one():
-                from modules.native_evidence_learning import research_local_evidence
                 spec=self._approved_learning_spec
+                # The research step now asks the knowledge layer for up to three
+                # cited passages (hybrid retrieval, then approved keyless providers).
                 report=run_cycle(self._cycle_count-1,stopped=self._stop_event.is_set,
                     teacher=self.self_teacher,trainer=self.brain_trainer,topic=spec['topic'],
                     scope={'namespace':spec['namespace'],'principal':spec['principal']},
-                    research=lambda topic:research_local_evidence(topic,spec['source_path']),
                     authorize=self._approved_learning_guard)
                 self._native_cycle_result=report
                 self.learning_history['last_research_topic']=spec['topic']

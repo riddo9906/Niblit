@@ -97,8 +97,8 @@ class CloudClient:
     """
 
     def __init__(self, base_url: str | None = None, *, timeout: float = 3.0) -> None:
-        self.base_url = (base_url or os.environ.get("NIBLIT_CLOUD_URL")
-                         or os.environ.get("NIBLIT_INFERENCE_URL") or "").rstrip("/")
+        from modules.internet import _cloud_base_url
+        self.base_url = _cloud_base_url(base_url)
         self.timeout = timeout
         self._status: CloudStatus | None = None
 
