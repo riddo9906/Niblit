@@ -37,6 +37,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -46,20 +47,59 @@ ROUTER_PREFIX = "/control"
 
 TOKEN_ENV = "NIBLIT_CONTROL_API_TOKEN"
 READ_ONLY_ENV = "NIBLIT_CONTROL_READ_ONLY"
+#: Comma-separated host names that may reach the control API without a bearer
+#: token through a trusted reverse proxy (for example a private tailnet name).
+#: Empty by default: an installation that sets it opts in explicitly, and every
+#: other installation keeps the strict loopback boundary.
+TRUSTED_HOSTS_ENV = "NIBLIT_CONTROL_TRUSTED_HOSTS"
 LEAN_ENV = "NIBLIT_LEAN_ANALYSIS_URL"
 CLOUD_ENV = "NIBLIT_CLOUD_URL"
 DEFAULT_LEAN_URL = "http://127.0.0.1:8792"
 DEFAULT_CLOUD_URL = "http://127.0.0.1:8791"
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
+#: Fallback only. The guarded-read origin set is Core's own CORS resolution
+#: (``server._resolve_cors_origins``, fed by ``NIBLIT_UI_ORIGINS``), so an
+#: origin the CORS middleware allows is not refused here. These values apply
+#: only when that resolution returns nothing, so nothing that works today stops.
 UI_ORIGINS = {
     "http://127.0.0.1:5173", "http://localhost:5173",
     "http://127.0.0.1:4173", "http://localhost:4173",
     "http://127.0.0.1:5000", "http://localhost:5000",
     "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
+    # The Android Authenticator serves its mirrored bundle from this fixed
+    # origin, so its guarded reads must be accepted here as well as in CORS.
+    "https://niblit.local",
 }
 
+_RESOLVE_CORS_ORIGINS: Callable[[], list[str]] | None = None
+
+
+def _ui_origins() -> set[str]:
+    """Origins a guarded read accepts: Core's CORS resolution, imported once."""
+    global _RESOLVE_CORS_ORIGINS
+    if _RESOLVE_CORS_ORIGINS is None:
+        from server import _resolve_cors_origins as resolver
+
+        _RESOLVE_CORS_ORIGINS = resolver
+    try:
+        resolved = {origin.strip() for origin in _RESOLVE_CORS_ORIGINS() if origin and origin.strip()}
+    except Exception:
+        resolved = set()
+    return resolved or set(UI_ORIGINS)
+
+
 router = APIRouter(prefix=ROUTER_PREFIX, tags=["control"])
+
+
+#: Provider availability is probed through the existing LLM manager, which can
+#: touch a local adapter. The desktop inspector polls it, so one short-lived
+#: cache keeps a read-only view from re-probing on every render.
+_PROVIDERS_CACHE_TTL = 30.0
+_PROVIDERS_CACHE: dict[str, Any] | None = None
+_PROVIDERS_LOCK = threading.Lock()
+_PROVIDER_ORDER = ("hf", "anthropic", "qwen", "llama3", "ruflo")
+_TUNNEL_DOMAIN_SUFFIXES = (".trycloudflare.com", ".cfargotunnel.com", ".ts.net")
 
 
 # ── state helpers ────────────────────────────────────────────────────────────
@@ -168,7 +208,144 @@ def _iso(timestamp: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(timestamp))
 
 
+def _provider_status() -> dict[str, Any]:
+    """Normalised LLM provider availability, observed rather than assumed.
+
+    The provider manager owns probing and lazy wiring; this function reshapes
+    its report and caches it briefly. An unavailable provider carries the
+    manager's own flag result, never an inferred cause, and a probe failure is
+    reported as a failure so a broken adapter cannot look like a healthy fleet.
+    """
+    global _PROVIDERS_CACHE
+    now = time.time()
+    with _PROVIDERS_LOCK:
+        cached = _PROVIDERS_CACHE
+        if cached is not None and now - cached["at"] < _PROVIDERS_CACHE_TTL:
+            return dict(cached["payload"])
+    try:
+        from modules.llm_provider_manager import get_llm_provider_manager
+
+        raw = get_llm_provider_manager().status()
+        entries = []
+        for name in _PROVIDER_ORDER:
+            available = bool(raw.get(name))
+            entries.append({
+                "provider": name,
+                "available": available,
+                "reason": None if available else "unavailable",
+                "model": raw.get(f"{name}_model") if available else None,
+            })
+        payload = {
+            "contract": CONTRACT,
+            "active": raw.get("active"),
+            "providers": entries,
+            "available": sum(1 for entry in entries if entry["available"]),
+            "total": len(entries),
+            "probed_at": _iso(now),
+        }
+        with _PROVIDERS_LOCK:
+            _PROVIDERS_CACHE = {"at": now, "payload": payload}
+        return dict(payload)
+    except Exception as exc:  # report the failure; never fabricate availability
+        return {
+            "contract": CONTRACT,
+            "active": None,
+            "providers": [],
+            "available": 0,
+            "total": 0,
+            "probed_at": _iso(now),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
+def _provider_summary() -> dict[str, Any]:
+    payload = _provider_status()
+    summary: dict[str, Any] = {
+        "state": "unavailable" if payload.get("error") else "reported",
+        "active": payload.get("active"),
+        "available": payload.get("available", 0),
+        "total": payload.get("total", 0),
+        "probed_at": payload.get("probed_at"),
+    }
+    if payload.get("error"):
+        summary["detail"] = payload["error"]
+    return summary
+
+
+def _classify_mcp_endpoint(url: str) -> dict[str, Any]:
+    """Classify one declared MCP URL without re-exposing its query or userinfo."""
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return {"scheme": None, "host": None, "kind": "invalid", "path": None}
+    host = (parts.hostname or "").lower()
+    if not host:
+        kind = "invalid"
+    elif host in LOOPBACK_HOSTS:
+        kind = "loopback"
+    elif host.endswith(_TUNNEL_DOMAIN_SUFFIXES):
+        kind = "tunnel"
+    else:
+        kind = "remote"
+    return {"scheme": parts.scheme.lower() or None, "host": host or None,
+            "kind": kind, "path": parts.path or "/"}
+
+
+def _declared_mcp_endpoints(workspace: Path | None = None) -> list[dict[str, Any]]:
+    """Read the agent workspaces' declared MCP servers, if they are present."""
+    base = workspace if workspace is not None else Path(__file__).resolve().parents[3]
+    found: list[dict[str, Any]] = []
+    for folder, filename in ((".agents", "mcp.json"), (".vscode", "mcp.json")):
+        path = base / folder / filename
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        servers = raw.get("mcpServers", raw.get("servers"))
+        if not isinstance(servers, dict):
+            continue
+        for server_id, config in servers.items():
+            if not isinstance(config, dict):
+                continue
+            url = config.get("url") or config.get("serverUrl")
+            if not isinstance(url, str) or not url.strip():
+                continue
+            found.append({"server_id": str(server_id), "source": f"{folder}/{filename}",
+                          **_classify_mcp_endpoint(url.strip())})
+    return found
+
+
+def _endpoint_posture(declared: list[dict[str, Any]], gateway_url: str,
+                      http_status: int | None) -> dict[str, Any]:
+    """Compare declared MCP endpoints with the live loopback gateway probe."""
+    reachable = http_status == 200
+    flags = []
+    if any(item["kind"] == "loopback" for item in declared) and not reachable:
+        flags.append("declared_loopback_not_reachable")
+    if any(item["kind"] == "tunnel" for item in declared) and not reachable:
+        flags.append("declared_tunnel_without_loopback_listener")
+    return {
+        "declared": declared,
+        "counts": {kind: sum(1 for item in declared if item["kind"] == kind)
+                   for kind in ("loopback", "tunnel", "remote", "invalid")},
+        "gateway_probe": {"url": gateway_url + "/mcp", "reachable": reachable},
+        "mismatch_flags": flags,
+    }
+
+
 # ── access control ───────────────────────────────────────────────────────────
+def _trusted_hosts() -> set[str]:
+    """Explicitly allowlisted hosts for token-less proxy access (empty default)."""
+    raw = (os.environ.get(TRUSTED_HOSTS_ENV) or "").strip()
+    if not raw:
+        return set()
+    return {item.strip().strip("[]").lower() for item in raw.split(",") if item.strip()}
+
+
 def _actor(request: Request) -> str:
     supplied = request.headers.get("x-niblit-actor", "").strip()
     return supplied[:80] if supplied else "local-operator"
@@ -184,14 +361,18 @@ def guard(request: Request, *, mutation: bool = False) -> None:
             raise HTTPException(401, detail={"code": "control_auth_required",
                                              "detail": "A valid control API bearer token is required."})
     else:
-        host = (request.headers.get("host") or "").split(":")[0]
-        if host not in LOOPBACK_HOSTS:
+        trusted = _trusted_hosts()
+        host = (request.headers.get("host") or "").split(":")[0].strip().lower()
+        if host not in LOOPBACK_HOSTS and host not in trusted:
             raise HTTPException(403, detail={"code": "loopback_required",
                                              "detail": "The control API is loopback-only without a token."})
         origin = request.headers.get("origin")
-        if origin is not None and origin not in UI_ORIGINS:
-            raise HTTPException(403, detail={"code": "origin_refused",
-                                             "detail": f"Origin {origin} is not a known Niblit UI origin."})
+        known_origins = _ui_origins()
+        if origin is not None and "*" not in known_origins and origin not in known_origins:
+            origin_host = (urlparse(origin).hostname or "").strip().lower()
+            if origin_host not in trusted:
+                raise HTTPException(403, detail={"code": "origin_refused",
+                                                 "detail": f"Origin {origin} is not a known Niblit UI origin."})
     if mutation and (os.environ.get(READ_ONLY_ENV) or "").strip() in ("1", "true", "yes"):
         raise HTTPException(403, detail={"code": "control_read_only",
                                          "detail": "This installation is configured read-only."})
@@ -447,12 +628,12 @@ def _cloud_loaded_models() -> set[str]:
     runtime engines. Residency is authoritative, so read it first and fall back
     to the detail registry for older Cloud builds.
     """
-    runtime = _json_get(_cloud_url() + "/v1/runtime", timeout=2.0)
+    runtime = _json_get(_cloud_url() + "/v1/runtime", timeout=6.0)
     if isinstance(runtime, dict) and isinstance(runtime.get("engines"), dict):
         return {_model_id(Path(entry.get("model_path") or model_id))
                 for model_id, entry in runtime["engines"].items()
                 if isinstance(entry, dict) and entry.get("loaded")}
-    payload = _json_get(_cloud_url() + "/v1/models/detail", timeout=2.0)
+    payload = _json_get(_cloud_url() + "/v1/models/detail", timeout=6.0)
     if not isinstance(payload, dict):
         return set()
     loaded: set[str] = set()
@@ -496,7 +677,7 @@ def _roles(state: Mapping[str, Any], models: Iterable[Mapping[str, Any]]) -> dic
 
 def _model_runtime() -> dict[str, Any]:
     url = _cloud_url()
-    payload = _json_get(url + "/v1/runtime/status", timeout=2.0)
+    payload = _json_get(url + "/v1/runtime/status", timeout=6.0)
     if not isinstance(payload, dict):
         return {"available": False,
                 "error": f"Cloud runtime did not answer at {url}/v1/runtime/status"}
@@ -744,11 +925,12 @@ def capability_status() -> dict[str, Any]:
 
 
 def _probe_inference() -> tuple[str, str]:
-    payload = _json_get(_cloud_url() + "/v1/runtime/status", timeout=2.0)
+    payload = _json_get(_cloud_url() + "/v1/runtime/status", timeout=6.0)
     if not isinstance(payload, dict):
         return "unavailable", f"Cloud runtime did not answer at {_cloud_url()}"
-    status = str(payload.get("status") or payload.get("state") or "unknown")
-    model = payload.get("model") or payload.get("model_id") or payload.get("active_model")
+    status = str(payload.get("status") or payload.get("state") or payload.get("runtime") or "ready")
+    default_model = payload.get("default_model") if isinstance(payload.get("default_model"), dict) else {}
+    model = payload.get("model") or payload.get("model_id") or payload.get("active_model") or default_model.get("model_id")
     if model:
         return "healthy", f"Cloud runtime {status}; model {model}"
     return "degraded", f"Cloud runtime {status}; no model reported as loaded"
@@ -1004,6 +1186,7 @@ def overview(request: Request) -> dict[str, Any]:
         "services": service_status(),
         "capabilities": capability_status(),
         "audit": AuditLog().entries(25),
+        "providers": _provider_summary(),
     }
 
 
@@ -1011,6 +1194,13 @@ def overview(request: Request) -> dict[str, Any]:
 def models(request: Request) -> dict[str, Any]:
     guard(request)
     return model_inventory()
+
+
+@router.get("/providers")
+def provider_status(request: Request) -> dict[str, Any]:
+    """LLM provider availability as the running Core observes it."""
+    guard(request)
+    return _provider_status()
 
 
 @router.post("/models/discover")
@@ -1406,8 +1596,11 @@ def mcp_gateway_status(request: Request) -> dict[str, Any]:
         gateway_projection = None
     profile_id = (gateway_projection or {}).get("client_profile_id")
     configured_count = (gateway_projection or {}).get("configured_tool_count")
+    declared = _declared_mcp_endpoints()
     return {
         "gateway_url": gateway_url + "/mcp",
+        "endpoint_posture": _endpoint_posture(declared, gateway_url, http_status),
+        "loopback_gateway_url": gateway_url + "/mcp",
         "healthz_http_status": http_status,
         "gateway_status_http_status": status_http,
         "live_health": health,
@@ -1508,7 +1701,7 @@ def mcp_task_approval_queue(request: Request, limit: int = 100) -> dict[str, Any
             "capability": row["capability"],
             "step_status": row["step_status"],
             "approval_id": None,
-            "approval_binding": "task_engine_operator_flag_not_payload_digest",
+            "approval_binding": "core_sha256_principal_task_action_step_capability_tool_workspace_arguments_single_use",
         } for row in rows],
         "count": len(rows),
         "desktop_approval_queue": {

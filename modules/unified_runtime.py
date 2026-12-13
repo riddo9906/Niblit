@@ -45,6 +45,25 @@ CMD_PREFIX_RUNTIME_PROVIDER = "runtime provider "
 CMD_PREFIX_RUNTIME_INFER = "runtime infer "
 _RETRIEVAL_PREFIXES = ("retrieval", "memory-retrieval", "adaptive-retrieval", "cognition-retrieval")
 
+# A market turn is already stored by the market pipeline (Core's ingestion outbox,
+# scoped by symbol/venue/timeframe/mode/account). Writing the same turn again as a
+# generic conversation episode and observation duplicates it, so those sinks skip it.
+_MARKET_METADATA_KEYS = ("market_analysis", "market_memory")
+_MARKET_INGEST_EVENTS = frozenset({"market_episode.ingested", "trade_reflection.ingested"})
+
+
+def _is_market_execution(event_type: str, payload: dict[str, Any]) -> bool:
+    """Whether an event is an already-stored market turn.
+
+    Market executions carry their market evidence in payload ``metadata``; the
+    ingestion events (Lean reflections/episodes) arrive as bare records, so the
+    event type is the only discriminator available for them.
+    """
+    metadata = payload.get("metadata")
+    if isinstance(metadata, dict) and any(key in metadata for key in _MARKET_METADATA_KEYS):
+        return True
+    return event_type in _MARKET_INGEST_EVENTS
+
 
 def _utc_ts() -> float:
     return time.time()
@@ -658,7 +677,7 @@ class RuntimeTelemetryManager:
             return self._history[-max(1, min(limit, 200)) :]
 
 
-def probe_cloud_runtime_identity(backend_url: str, *, timeout: float = 1.0) -> dict[str, Any]:
+def probe_cloud_runtime_identity(backend_url: str, *, timeout: float = 2.0) -> dict[str, Any]:
     """Read Cloud's model identity only from the explicitly allowlisted loopback API.
 
     This is a status probe, not a model-selection action. It never follows
@@ -1098,7 +1117,9 @@ class NiblitUnifiedRuntime:
                 merged_model_manager.update(model_manager_state)
             else:
                 merged_model_manager = model_manager_state
-            self._state.model_manager = merged_model_manager
+            _apply_provider_model_identity(
+                self._state, provider_status, merged_model_manager,
+            )
             self._state.governance = dict(foundation_status.get("governance", {}))
             # active_provider is the provider identity (qwen/hf/etc.). The
             # model manager's active_model is a separate local model selection
@@ -1252,6 +1273,7 @@ class NiblitUnifiedRuntime:
         payload = dict(event_dict.get("payload", {}) or {})
         if not is_significant_cognitive_event(event_type, payload):
             return
+        market_execution = _is_market_execution(event_type, payload)
         observation = CognitiveObservationRecord(
             request_id=str(payload.get("request_id") or payload.get("trace_id") or ""),
             trace_id=str(payload.get("trace_id", "")),
@@ -1259,7 +1281,10 @@ class NiblitUnifiedRuntime:
             summary=str(payload.get("response") or payload.get("reflection_summary") or payload.get("summary") or event_type)[:280],
             quality_score=float(payload.get("quality_score", payload.get("evaluation_score", 0.5)) or 0.5),
             tool_success=None if not payload.get("tools_called") else True,
-            outputs={"episode_id": (episode or {}).get("episode_id", ""), "tools_called": list(payload.get("tools_called", []) or [])},
+            outputs={
+                "episode_id": (episode or {}).get("episode_id", ""),
+                "tools_called": list(payload.get("tools_called", []) or []),
+            },
         )
         try:
             from modules.reflection_engine import get_reflection_engine
@@ -1282,7 +1307,9 @@ class NiblitUnifiedRuntime:
                     governance_notes=list(payload.get("governance_notes", []) or []),
                     overall_health=float(payload.get("health", payload.get("overall_health", observation.quality_score)) or observation.quality_score),
                 )
-                self._remember_feedback(observation, reflection=reflection)
+                self._remember_feedback(
+                    observation, reflection=reflection, market_execution=market_execution,
+                )
                 return
             if reflection_engine.should_reflect():
                 reflection_report = reflection_engine.reflect()
@@ -1296,18 +1323,23 @@ class NiblitUnifiedRuntime:
                     overall_health=float(reflection_report.overall_health),
                 )
                 payload["reflection_summary"] = reflection.summary
-                self._remember_feedback(observation, reflection=reflection)
+                self._remember_feedback(
+                    observation, reflection=reflection, market_execution=market_execution,
+                )
                 return
         except Exception as exc:
             log.debug("post-execution reflection failed: %s", exc)
-        self._remember_feedback(observation, reflection=None)
+        self._remember_feedback(observation, reflection=None, market_execution=market_execution)
 
     def _remember_feedback(
         self,
         observation: CognitiveObservationRecord,
         *,
         reflection: CognitiveReflectionRecord | None,
+        market_execution: bool,
     ) -> None:
+        if market_execution:
+            return
         try:
             from niblit_memory.unified_memory_engine import get_unified_memory
 
@@ -1454,11 +1486,18 @@ class NiblitUnifiedRuntime:
 
     def stream_frame(self, *, core: Any | None = None, since: int = 0) -> dict[str, Any]:
         status = self._update_from_status(core=core, observe_only=True)
+        # The telemetry ring buffer is internal observation history, not stream
+        # data. Serialising it made every 1 Hz frame multiple megabytes, which
+        # clients dropped, so the live runtime socket never stayed open.
+        streamed_state = {
+            key: value for key, value in status["state"].items()
+            if key != "telemetry_snapshots"
+        }
         return {
             "stream_format": "niblit.runtime.stream.v1",
             "type": "runtime.frame",
             "timestamp": _iso_now(),
-            "state": status["state"],
+            "state": streamed_state,
             "telemetry": status["telemetry"],
             "events": self._event_bus.events(since=since, limit=200),
             "provider": status["providers"],

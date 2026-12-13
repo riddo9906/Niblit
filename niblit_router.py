@@ -1234,9 +1234,21 @@ Ask me about:
 
         action = cmd.lower().replace("autonomous-learn", "").strip()
 
-        if action in ("start", "on"):
-            result = engine.start()
-            return "🚀 Autonomous learning started ✅" if result else "ℹ️ Worker already running or previous work is still stopping"
+        if action in ("start", "on") or action.startswith("start "):
+            # Explicit operator start: propose, approve once, run one bounded
+            # cycle through the existing scoped task authority. No persistent
+            # permission change and no paid request.
+            from modules import learning_commands
+            topic = action[len("start"):].strip() if action.startswith("start ") else ""
+            result = learning_commands.start(self.core, topic)
+            if result.get("state") == "started":
+                limits = result.get("limits") or {}
+                return ("🚀 Explicit ALE start accepted — one bounded local cycle ✅\n"
+                        f"  Topic: {result.get('topic')}\n"
+                        f"  Task: {result.get('task_id')}\n"
+                        f"  Model calls: {limits.get('model_calls')}  Paid requests: 0\n"
+                        "  A new approval is required after this cycle.")
+            return (f"ℹ️ ALE start not executed: {result.get('state')} — {result.get('reason')}")
 
         if action in ("stop", "off"):
             result = engine.stop()

@@ -169,6 +169,19 @@ class Orchestrator:
             "queue": self._queue.get_stats(),
         }
 
+    # ── GUFF Council integration ──────────────────────────────────────────────
+
+    def run_guff_council(self, goal: str, **kwargs: Any) -> Any:
+        """Run a bounded GUFF Council session wired to this Orchestrator's EventBus."""
+        from modules.guff_council import get_council_coordinator
+        coord = get_council_coordinator(event_bus=self._bus)
+        return coord.run_council(goal, **kwargs)
+
+    def get_guff_session(self, session_id: str) -> Any:
+        """Retrieve a GUFF Council session by ID."""
+        from modules.guff_council import get_council_coordinator
+        return get_council_coordinator(event_bus=self._bus).get_session(session_id)
+
 
 if __name__ == "__main__":
     print('Running orchestrator.py')

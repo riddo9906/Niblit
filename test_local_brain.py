@@ -345,14 +345,15 @@ def test_niblit_tool_executor_dispatch_toggle_llm_invalid():
     assert "error" in result
 
 
-def test_niblit_tool_executor_dispatch_unknown_tool_falls_back(monkeypatch):
-    """Unknown tool names must fall back to niblit_exec."""
+def test_niblit_tool_executor_dispatch_unknown_tool_is_denied(monkeypatch):
+    """Unregistered tool names must not be converted into Core commands."""
     from modules.niblit_tool_executor import NiblitToolExecutor
     executor = NiblitToolExecutor(core=None)
     calls = []
     monkeypatch.setattr(executor, "_exec", lambda cmd: calls.append(cmd) or "ok")
-    executor._dispatch("some_unknown_tool", {"arg": "val"})
-    assert calls, "Fallback to niblit_exec was not called"
+    result = executor._dispatch("some_unknown_tool", {"arg": "val"})
+    assert result == {"error": "unlisted_tool_denied", "tool": "some_unknown_tool"}
+    assert calls == [], "An unregistered tool reached niblit_exec"
 
 
 def test_niblit_tool_executor_execute_tool_calls_returns_list():

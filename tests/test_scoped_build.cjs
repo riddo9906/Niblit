@@ -82,7 +82,7 @@ test('UI plan preserves Tauri arguments and uses D-compatible frontend override'
   assert.equal(run.status, 0, run.stderr);
   const output = JSON.parse(run.stdout); const args = output.commands[0].args;
   assert.ok(args.includes('--no-bundle'));
-  assert.equal(JSON.parse(args[args.indexOf('--config') + 1]).build.frontendDist, env.NIBLIT_UI_DIST_DIR);
+  assert.equal(JSON.parse(args[args.indexOf('--config') + 1]).build.frontendDist, path.toNamespacedPath(env.NIBLIT_UI_DIST_DIR));
 });
 test('UI type-check plan writes build metadata only to the scoped cache', () => {
   const core = path.resolve(__dirname, '..'); const env = buildEnvironment(buildPaths(core, settings), process.env);

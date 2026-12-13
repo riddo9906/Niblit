@@ -50,8 +50,99 @@ def _run_supervisor(arguments: list[str], timeout: int = 45) -> subprocess.Compl
     )
 
 
+def _docker_container_status() -> dict[str, Any]:
+    """Read Niblit container state without inspecting environment or secrets."""
+    docker = shutil.which("docker")
+    if not docker:
+        return {
+            "status": "unavailable",
+            "containers": [],
+            "warnings": ["docker_cli_unavailable"],
+        }
+    command = [
+        docker, "ps", "-a", "--format",
+        "{{.Names}}|{{.State}}|{{.Status}}",
+    ]
+    try:
+        result = subprocess.run(
+            command, cwd=str(ROOT), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=5, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {
+            "status": "unavailable",
+            "containers": [],
+            "warnings": [f"docker_status_{type(exc).__name__.lower()}"],
+        }
+    if result.returncode != 0:
+        return {
+            "status": "unavailable",
+            "containers": [],
+            "warnings": ["docker_status_command_failed"],
+        }
+
+    containers: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for line in result.stdout.splitlines():
+        parts = line.split("|", 2)
+        if len(parts) != 3:
+            continue
+        name, state, status_text = (part.strip() for part in parts)
+        lowered = name.lower()
+        runtime_container = (
+            name == "freqtrade"
+            or lowered.startswith((
+                "niblit-cloud-server-postgres-",
+                "niblit-cloud-server-pgbouncer-",
+                "niblit-cloud-server-temporal-",
+                "niblit-memory-lab-qdrant-",
+                "niblit-client-cloud-portal-",
+                "niblit-hybrid-portal-",
+            ))
+        )
+        if not runtime_container:
+            continue
+        if "postgres" in lowered:
+            role = "postgresql"
+        elif "pgbouncer" in lowered:
+            role = "connection_pool"
+        elif "temporal" in lowered:
+            role = "workflow_orchestrator"
+        elif "qdrant" in lowered:
+            role = "vector_database"
+        elif "freqtrade" in lowered:
+            role = "paper_trading"
+        elif "portal" in lowered:
+            role = "portal"
+        else:
+            role = "niblit_container"
+        if "(healthy)" in status_text.lower():
+            health = "healthy"
+        elif "(unhealthy)" in status_text.lower():
+            health = "unhealthy"
+        elif state.lower() == "running":
+            health = "running"
+        else:
+            health = state.lower() or "unknown"
+        containers.append({
+            "name": name,
+            "role": role,
+            "state": state.lower() or "unknown",
+            "health": health,
+            "status": status_text[:160],
+        })
+        if state.lower() != "running" or health == "unhealthy":
+            warnings.append(f"container:{name}:{state.lower()}/{health}")
+    return {
+        "status": "available",
+        "containers": containers,
+        "warnings": warnings,
+    }
+
+
 def supervisor_doctor() -> dict[str, Any]:
-    """Return the dependency graph and process-identity report as JSON."""
+    """Return the dependency graph, process identity and Docker state report."""
     result = _run_supervisor(["doctor", "all", "-JsonOutput"])
     try:
         report = json.loads(result.stdout.strip())
@@ -59,6 +150,13 @@ def supervisor_doctor() -> dict[str, Any]:
         raise RuntimeError("The runtime supervisor did not return a valid structured report") from exc
     if not isinstance(report, dict) or report.get("schema") != "niblit.runtime-doctor/1":
         raise RuntimeError("The runtime supervisor returned an unsupported report schema")
+    containers = _docker_container_status()
+    report["container_status"] = containers["status"]
+    report["containers"] = containers["containers"]
+    report["warnings"] = list(dict.fromkeys([
+        *report.get("warnings", []),
+        *containers["warnings"],
+    ]))
     return report
 
 
@@ -156,6 +254,9 @@ def system_doctor() -> dict[str, Any]:
         "dependency_order": supervisor.get("dependency_order", []),
         "dependencies": supervisor.get("dependencies", []),
         "managed_services": supervisor.get("managed_services", []),
+        "container_status": supervisor.get("container_status", "unknown"),
+        "containers": supervisor.get("containers", []),
+        "warnings": supervisor.get("warnings", []),
         "failures": list(dict.fromkeys(failures)),
         "inference": {
             "status": "ready" if cloud_health and cloud_health.get("status") == "ready" else "unavailable",

@@ -592,8 +592,9 @@ def _start_runtime_dependencies() -> dict:
     return orchestrator.start_managed_repositories(names)
 
 
-def _run_staged_runtime_bootstrap(core, io) -> dict:
+def _run_staged_runtime_bootstrap(core, io, *, clock=None) -> dict:
     """Execute staged runtime bootstrap with lifecycle events per stage."""
+    clock = clock or time
     report: dict[str, dict] = {}
     runtime_manager = getattr(core, "runtime_manager", None)
     orchestrator = None
@@ -630,11 +631,11 @@ def _run_staged_runtime_bootstrap(core, io) -> dict:
         # A spawned packaged service is not ready yet. Wait only for selected
         # starting services; never restart a failed/attached service to pass boot.
         if getattr(sys, "frozen", False):
-            deadline = time.monotonic() + 30.0
+            deadline = clock.monotonic() + 30.0
             while any(item.get("state") == "starting" for item in managed_repo_status.values()):
-                if time.monotonic() >= deadline:
+                if clock.monotonic() >= deadline:
                     break
-                time.sleep(0.25)
+                clock.sleep(0.25)
                 current = orchestrator.monitor_managed_repositories()
                 managed_repo_status = {name: current.get(name, managed_repo_status[name])
                                        for name in managed_repo_status}

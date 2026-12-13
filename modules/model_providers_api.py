@@ -1,0 +1,111 @@
+"""One honest inventory of where inference can actually run.
+
+The native profile, local GGUF files, both loopback Ollama endpoints and Cloud
+are probed independently. Each provider reports availability and, when it is
+unavailable, a stable reason. Nothing here starts, loads or downloads a model.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, Request
+
+from modules import control_api as control
+
+router = APIRouter(prefix="/api/models", tags=["models"])
+
+OLLAMA_PORTS = (11434, 11435)
+CLOUD_URL_ENV = "NIBLIT_CLOUD_SERVER_URL"
+DEFAULT_CLOUD = "http://127.0.0.1:8791"
+GGUF_DIR_ENV = "NIBLIT_GGUF_MODEL_DIR"
+
+
+def _gguf_dir() -> Path:
+    raw = (os.getenv(GGUF_DIR_ENV) or "").strip()
+    return Path(raw) if raw else Path(r"D:\\models")
+
+
+def _local_gguf() -> dict[str, Any]:
+    root = _gguf_dir()
+    if not root.is_dir():
+        return {"available": False, "reason": "model_directory_missing", "models": []}
+    try:
+        names = sorted(
+            entry.name
+            for entry in root.iterdir()
+            if entry.is_file() and entry.suffix.lower() == ".gguf"
+        )
+    except OSError:
+        return {"available": False, "reason": "model_directory_unreadable", "models": []}
+    return {
+        "available": bool(names),
+        "reason": None if names else "no_gguf_files",
+        "models": names[:64],
+        "directory": str(root),
+    }
+
+
+def _ollama(port: int) -> dict[str, Any]:
+    service = "ollama_b" if port == 11435 else "ollama_a"
+    try:
+        with httpx.Client(timeout=1.5, trust_env=False, follow_redirects=False) as client:
+            response = client.get(f"http://127.0.0.1:{port}/api/tags")
+            response.raise_for_status()
+            payload = response.json()
+    except (httpx.HTTPError, ValueError):
+        return {"available": False, "reason": "endpoint_unreachable", "models": [], "port": port, "id": service}
+    models = [
+        str(item.get("name"))
+        for item in (payload.get("models") or [])
+        if isinstance(item, dict) and item.get("name")
+    ]
+    return {
+        "available": True,
+        "reason": None,
+        "models": models[:64],
+        "port": port,
+        "id": service,
+    }
+
+
+def _cloud() -> dict[str, Any]:
+    base = (os.getenv(CLOUD_URL_ENV) or DEFAULT_CLOUD).strip().rstrip("/")
+    try:
+        with httpx.Client(timeout=2.0, trust_env=False, follow_redirects=False) as client:
+            response = client.get(base + "/health")
+            response.raise_for_status()
+            payload = response.json()
+    except (httpx.HTTPError, ValueError):
+        return {"available": False, "reason": "cloud_unreachable", "models": []}
+    ready = str(payload.get("status") or "").lower() in {"ready", "ok", "healthy"}
+    return {
+        "available": ready,
+        "reason": None if ready else "cloud_not_ready",
+        "models": [],
+        "inference_ready": bool(payload.get("inference_ready", ready)),
+    }
+
+
+@router.get("/providers")
+def model_providers(request: Request) -> dict[str, Any]:
+    control.guard(request)
+    ollama = [_ollama(port) for port in OLLAMA_PORTS]
+    return {
+        "schema": "niblit.model-providers/1",
+        "providers": {
+            "niblit": {
+                "available": True,
+                "reason": None,
+                "kind": "composite_cognitive_runtime",
+                "note": "Core-routed profile; executes through the resolved provider below.",
+            },
+            "local_gguf": _local_gguf(),
+            "ollama": ollama,
+            "cloud": _cloud(),
+        },
+        "precedence": ["niblit", "local_gguf", "ollama_a", "ollama_b", "cloud"],
+    }

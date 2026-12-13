@@ -249,6 +249,7 @@ def execute_operator_command(core, name, arguments=None, *, confirmed=False, req
                         durable_adapter, command=selected, invocation=text,
                         workspace_root=root or Path(__file__).resolve().parents[1],
                         operator_confirmed=True, risk_class=_risk(text),
+                        approved_by="human.local_operator", channel="desktop",
                     )
                     durable_governance = gate
                     if not gate.get('ok'):

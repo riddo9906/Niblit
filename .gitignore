@@ -226,3 +226,6 @@ trading_intents.db
 outputs/mcp_desktop_approvals.json
 weekly_training_schedule.xlsx
 diagnostics/**/*.log
+
+# Machine-local diagnostics evidence.
+diagnostics/native-llm-live-20261208/

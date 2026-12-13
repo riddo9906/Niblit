@@ -107,6 +107,52 @@ def test_foreign_origin_is_refused(client):
     assert response.json()["detail"]["code"] == "origin_refused"
 
 
+def test_android_mirror_origin_is_accepted(client):
+    """The Authenticator mirror is a known UI origin, so guarded reads pass."""
+    response = client.get("/control/models", headers={"Origin": "https://niblit.local"})
+    assert response.status_code == 200
+
+
+def test_origin_from_niblit_ui_origins_is_accepted(client, monkeypatch):
+    """One allowlist: the guarded read accepts what Core's CORS resolves."""
+    monkeypatch.setenv("NIBLIT_UI_ORIGINS", "http://127.0.0.1:5180,http://localhost:5180")
+    response = client.get("/control/capabilities",
+                          headers={"Origin": "http://127.0.0.1:5180"})
+    assert response.status_code == 200
+
+
+def test_origin_outside_niblit_ui_origins_is_still_refused(client, monkeypatch):
+    """A page Core does not allow is refused here too, not silently accepted."""
+    monkeypatch.setenv("NIBLIT_UI_ORIGINS", "http://127.0.0.1:5180")
+    response = client.get("/control/capabilities",
+                          headers={"Origin": "http://evil.example:5180"})
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "origin_refused"
+
+
+def test_unconfigured_trusted_hosts_keep_the_loopback_boundary(client, monkeypatch):
+    """A proxied Host is refused unless the operator allowlists it explicitly."""
+    monkeypatch.delenv(control_api.TRUSTED_HOSTS_ENV, raising=False)
+    response = client.get("/control/models", headers={"Host": "niblit.example.ts.net"})
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "loopback_required"
+
+
+def test_allowlisted_proxy_host_reaches_reads_and_its_origin(client, monkeypatch):
+    monkeypatch.setenv(control_api.TRUSTED_HOSTS_ENV, "niblit.example.ts.net")
+    ok = client.get("/control/models", headers={
+        "Host": "niblit.example.ts.net",
+        "Origin": "https://niblit.example.ts.net:9443",
+    })
+    assert ok.status_code == 200
+    refused = client.get("/control/models", headers={
+        "Host": "niblit.example.ts.net",
+        "Origin": "https://other.example",
+    })
+    assert refused.status_code == 403
+    assert refused.json()["detail"]["code"] == "origin_refused"
+
+
 def test_audit_records_the_operation_and_its_outcome(client):
     client.post("/control/models/discover", json={"verify_hashes": False})
     entries = client.get("/control/audit?limit=10").json()["entries"]
@@ -125,7 +171,13 @@ def test_services_report_probe_results_not_assumed_health(client):
     # Lean/Cloud are not running in this test process; they must not look healthy.
     lean = next(service for service in payload["services"]
                 if service["service_id"] == "niblit-lean-analysis")
-    assert lean["state"] in {"offline", "unavailable", "degraded"}
+    # The state is whatever the live probe observed; the contract is that it is
+    # reported with evidence, never assumed. Lean may legitimately be running.
+    assert lean["state"] in {"ready", "degraded", "unavailable", "offline"}
+    assert lean["probed_at"]
+    assert lean["detail"]
+    if lean["state"] == "ready":
+        assert lean["latency_ms"] is not None
 
 
 def test_capabilities_report_observed_health(client):
@@ -134,8 +186,8 @@ def test_capabilities_report_observed_health(client):
     assert "quant.lean_analysis" in identifiers
     lean = next(item for item in payload["capabilities"]
                 if item["capability_id"] == "quant.lean_analysis")
-    assert lean["health"] in {"healthy", "unavailable", "degraded"}
-    assert lean["available"] is (lean["health"] == "healthy")
+    assert lean["health"] in {"available", "unavailable", "degraded", "disabled"}
+    assert lean["available"] is (lean["health"] == "available")
 
 
 def test_toggle_is_persisted(client):
@@ -221,3 +273,142 @@ def test_desktop_approval_queue_exposes_metadata_without_bearer_ids(client, monk
     assert payload["count"] == 1
     assert "approval_id" not in payload["items"][0]
     assert payload["items"][0]["action_digest"] == "a" * 64
+
+# ── LLM provider status & MCP endpoint posture ───────────────────────────────
+
+
+def test_provider_status_reports_observed_flags_and_caches(client, monkeypatch):
+    from modules import llm_provider_manager as manager_module
+
+    class FakeManager:
+        def __init__(self):
+            self.calls = 0
+
+        def status(self):
+            self.calls += 1
+            return {
+                "active": "qwen", "hf": False, "anthropic": False,
+                "qwen": True, "llama3": True, "ruflo": False,
+                "qwen_model": "qwen3-8b", "llama3_model": "qwen3-8b",
+            }
+
+    fake = FakeManager()
+    monkeypatch.setattr(manager_module, "get_llm_provider_manager", lambda: fake)
+    monkeypatch.setattr(control_api, "_PROVIDERS_CACHE", None)
+
+    first = client.get("/control/providers").json()
+    assert first["active"] == "qwen"
+    entries = {item["provider"]: item for item in first["providers"]}
+    assert entries["qwen"]["available"] is True
+    assert entries["qwen"]["model"] == "qwen3-8b"
+    assert entries["ruflo"]["available"] is False
+    assert entries["ruflo"]["reason"] == "unavailable"
+    assert entries["ruflo"]["model"] is None
+    assert first["available"] == 2
+
+    client.get("/control/providers")
+    assert fake.calls == 1  # served from the short-lived cache
+
+
+def test_provider_probe_failure_is_reported_not_faked(client, monkeypatch):
+    from modules import llm_provider_manager as manager_module
+
+    def boom():
+        raise RuntimeError("adapter explosion")
+
+    monkeypatch.setattr(manager_module, "get_llm_provider_manager", boom)
+    monkeypatch.setattr(control_api, "_PROVIDERS_CACHE", None)
+
+    payload = client.get("/control/providers").json()
+    assert payload["providers"] == []
+    assert payload["available"] == 0
+    assert "adapter explosion" in payload["error"]
+
+
+def test_overview_summarises_provider_readiness(client, monkeypatch):
+    import time as time_module
+
+    monkeypatch.setattr(control_api, "_PROVIDERS_CACHE", {
+        "at": time_module.time(),
+        "payload": {
+            "contract": control_api.CONTRACT, "active": "qwen",
+            "providers": [{"provider": "qwen", "available": True,
+                           "reason": None, "model": "qwen3-8b"}],
+            "available": 1, "total": 1, "probed_at": "2026-12-02T00:00:00Z",
+        },
+    })
+    payload = client.get("/control/overview").json()
+    assert payload["providers"]["active"] == "qwen"
+    assert payload["providers"]["available"] == 1
+    assert payload["providers"]["state"] == "reported"
+
+
+def test_declared_mcp_endpoints_classify_and_redact(tmp_path):
+    (tmp_path / ".agents").mkdir()
+    (tmp_path / ".agents" / "mcp.json").write_text(json.dumps({
+        "mcpServers": {
+            "local": {"url": "http://127.0.0.1:8797/mcp"},
+            "tunneled": {"url": "https://active-quick-tunnel.example.trycloudflare.com/mcp?token=secret"},
+            "remote": {"url": "https://user:pw@mcp.example.com/v1?api_key=secret"},
+        }
+    }), encoding="utf-8-sig")
+
+    endpoints = {entry["server_id"]: entry
+                 for entry in control_api._declared_mcp_endpoints(tmp_path)}
+    assert endpoints["local"]["kind"] == "loopback"
+    assert endpoints["tunneled"]["kind"] == "tunnel"
+    assert endpoints["remote"]["kind"] == "remote"
+    for entry in endpoints.values():
+        rendered = json.dumps(entry)
+        assert "secret" not in rendered and "pw" not in rendered
+
+
+def test_mcp_status_includes_endpoint_posture(client, monkeypatch):
+    import httpx
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"status": "ok"}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url):
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    monkeypatch.setattr(control_api, "_declared_mcp_endpoints", lambda workspace=None: [{
+        "server_id": "local", "source": ".agents/mcp.json", "scheme": "http",
+        "host": "127.0.0.1", "kind": "loopback", "path": "/mcp",
+    }])
+    posture = client.get("/control/mcp/status").json()["endpoint_posture"]
+    assert posture["counts"]["loopback"] == 1
+    assert posture["gateway_probe"]["reachable"] is True
+    assert posture["mismatch_flags"] == []
+
+
+def test_provider_status_requires_authentication(client, monkeypatch):
+    import time as time_module
+
+    monkeypatch.setattr(control_api, "_PROVIDERS_CACHE", {
+        "at": time_module.time(),
+        "payload": {
+            "contract": control_api.CONTRACT, "active": None, "providers": [],
+            "available": 0, "total": 0, "probed_at": "2026-12-02T00:00:00Z",
+        },
+    })
+    monkeypatch.setenv(control_api.TOKEN_ENV, "p" * 40)
+    assert client.get("/control/providers").status_code == 401
+    authorised = client.get("/control/providers",
+                            headers={"Authorization": "Bearer " + "p" * 40})
+    assert authorised.status_code == 200
+    assert authorised.json()["contract"] == control_api.CONTRACT

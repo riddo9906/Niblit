@@ -6,6 +6,12 @@ import os
 from datetime import datetime, timezone
 from urllib.request import urlopen
 
+#: Cloud ``/health`` answers in about one second, so the old one-second cap
+#: always timed out and the desktop view called Cloud unavailable. The probe
+#: gets bounded headroom: long enough to win that race, short enough that a
+#: dead Cloud cannot stall a read.
+CLOUD_HEALTH_TIMEOUT_SECONDS = 3.0
+
 
 def service_snapshot(service, path="/health"):
     if service == "cloud":
@@ -14,8 +20,9 @@ def service_snapshot(service, path="/health"):
         root = f"http://127.0.0.1:{int(os.getenv('NIBLIT_TRADING_API_PORT', '8100'))}"
     else:
         raise ValueError("Unknown service")
+    timeout_seconds = CLOUD_HEALTH_TIMEOUT_SECONDS if service == "cloud" else 1
     try:
-        with urlopen(root.rstrip("/") + path, timeout=1) as response:
+        with urlopen(root.rstrip("/") + path, timeout=timeout_seconds) as response:
             return {"available": True, "data": json.load(response)}
     except Exception as exc:
         return {"available": False, "error": type(exc).__name__}
@@ -42,7 +49,10 @@ def desktop_snapshot(core, section, *, query="", limit=20, unified_runtime=None)
         return {**result, "available": False, "error": "Core has not initialized"}
     if section == "conversation":
         from modules.llm_chat_memory import get_llm_chat_memory
-        return {**result, "messages": get_llm_chat_memory().load_messages(limit=40)}
+        # The display record carries the model that answered each turn; old rows
+        # report an empty id, so the transcript can say "no model" honestly.
+        return {**result, "record": "niblit.chat-history/2",
+                "messages": get_llm_chat_memory().load_records(limit=40)}
     if section in {"overview", "architecture", "cognitive"}:
         result["core"] = _call(manager, "get_runtime_health", {"status": "unavailable"})
         result["readiness"] = _call(core, "readiness_status", {})

@@ -51,10 +51,30 @@ STAGED_MCP_DIR = STAGING_ROOT / "niblit-mcp-gateway"
 
 # A desktop release must never silently omit a required staged service.
 _exe_suffix = ".exe" if os.name == "nt" else ""
+
+# llama-server needs its sidecar DLLs at runtime; a bundle that ships only the
+# executable starts, fails to load the backend, and reports "stopped". The
+# staged cloud bundle copies these from the llama-runtime build manifest, so a
+# missing one is a broken release, not an optional backend.
+_LLAMA_RUNTIME_DIR = STAGED_CLOUD_DIR / "_internal" / "llama-runtime"
+_LLAMA_RUNTIME_DLLS = (
+    (
+        "ggml.dll",
+        "ggml-base.dll",
+        "ggml-cpu.dll",
+        "ggml-vulkan.dll",
+        "llama.dll",
+        "llama-common.dll",
+        "mtmd.dll",
+    )
+    if os.name == "nt"
+    else ()
+)
 for _required in (
     STAGED_TAURI_EXE,
     STAGED_CLOUD_DIR / f"niblit-cloud{_exe_suffix}",
     STAGED_CLOUD_DIR / "_internal" / "llama-runtime" / f"llama-server{_exe_suffix}",
+    *(_LLAMA_RUNTIME_DIR / _dll for _dll in _LLAMA_RUNTIME_DLLS),
     STAGED_LEAN_ALGOS_DIR / f"niblit-lean-algos{_exe_suffix}",
     STAGED_LEAN_ANALYSIS_DIR / f"niblit-lean-analysis{_exe_suffix}",
     STAGED_FREQTRADE_DIR / f"niblit-freqtrade-worker{_exe_suffix}",
@@ -181,6 +201,12 @@ if env_example.is_file():
 profiles_dir = REPO_ROOT / "tools" / "runtime_profiles"
 if profiles_dir.is_dir():
     datas += [(str(profiles_dir), "tools/runtime_profiles")]
+
+# Native LLM architecture contract: embedding dims, preprocessing version and
+# the GGUF catalogue must ship with the bundle, not be re-guessed at runtime.
+_native_llm_config = REPO_ROOT / "config" / "native_llm_architecture.json"
+if _native_llm_config.is_file():
+    datas += [(str(_native_llm_config), "config")]
 
 # Pre-staged cloud-server one-folder bundle placed by niblit-build.js.
 # At runtime this is found at <bundle_base>/cloud/niblit-cloud.exe.

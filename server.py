@@ -1523,7 +1523,9 @@ def _answer_project_file_question(core, text: str, history: list[dict]):
 
     answer = answer.rstrip() + "\n\nSource files inspected: " + ", ".join(sources)
     memory = get_llm_chat_memory()
-    memory.add_exchange(text, answer)
+    _pdf_model = (outcome.get("niblit_model") or {}) if isinstance(outcome.get("niblit_model"), dict) else {}
+    memory.add_exchange(text, answer,
+                        model=_pdf_model.get("executed_model") or outcome.get("model") or "")
     response = {"reply": answer, "tool_trace": outcome.get("trace", []),
                 "capability": "project_file_understanding"}
     # CloudRuntime reports requested/resolved/executed model provenance. Pass
@@ -1735,7 +1737,7 @@ def _validated_learning_answer(text, cognitive_context, memory):
         validation={'valid':False,'reason':'generation_unavailable'}
     reply=render_source_comparison(catalog,validation)
     if excluded:reply+='\nSome retrieved records have unknown publisher/product scope and were excluded; no conclusion is established about them.'
-    saved=memory.add_exchange(text,reply)
+    saved=memory.add_exchange(text,reply,model=(result.get('model') or ''))
     return {'reply':reply,'assistant':'niblit','model':result.get('model'),
         'source':'core_validated_evidence','cognitive':cognitive_context,
         'persistence':{'conversation_saved':bool(saved)},
@@ -1877,11 +1879,28 @@ def _model_backed_chat(text: str, model: str | None, attachment_ids=None, cognit
             "model": model or "local", "messages": messages,
             "stream": False, "max_tokens": 2048 if (model or '').startswith('openai/') else 512, "temperature": 0.2,
         }
-        result = (_niblit_local_completion(
-                      payload, model_id=(cognitive_context.get('inference') or {}).get('selected_model'))
-                  if cognitive_context is not None else
-                  _openai_chat_completion(payload) if (model or "").startswith("openai/")
-                  else get_niblit_cloud_brain().chat_completion_sync(payload))
+        if (model or "").strip().lower().startswith("niblit-native"):
+            # The first-party decoder is answered by Niblit's own native gateway,
+            # not by handing the UI's identity name ("niblit-native") to Cloud:
+            # Cloud only knows its own model names and answered 404.
+            from modules.native_inference_gateway import get_native_inference_gateway
+            native = get_native_inference_gateway().chat(
+                messages, max_tokens=512, temperature=0.2)
+            result = {
+                "choices": [{"message": {"content": native.get("text", "")}}],
+                "model": native.get("model_id"),
+                "usage": native.get("usage") or {},
+                "niblit_model": {
+                    "profile_id": native.get("profile_id"),
+                    "provider": native.get("provider"),
+                },
+            }
+        else:
+            result = (_niblit_local_completion(
+                          payload, model_id=(cognitive_context.get('inference') or {}).get('selected_model'))
+                      if cognitive_context is not None else
+                      _openai_chat_completion(payload) if (model or "").startswith("openai/")
+                      else get_niblit_cloud_brain().chat_completion_sync(payload))
         reply = result.get("choices", [{}])[0].get("message", {}).get("content", "")
         if not isinstance(reply, str) or not reply.strip():
             raise RuntimeError("empty_model_response")
@@ -1897,7 +1916,9 @@ def _model_backed_chat(text: str, model: str | None, attachment_ids=None, cognit
                 reply += '\n\nRetrieved evidence (not automatic factual verification):\n' + '\n'.join(citations[:4])
         # Keep references, not raw PDFs or repeated long excerpts, in chat history.
         remembered = text if not document_context else text + '\n[Attached documents: ' + ', '.join(source['name'] for source in document_context['sources']) + ']'
-        memory.add_exchange(remembered, reply)
+        # Store the id the provider reported for this answer (for the native
+        # decoder that is the served GGUF name, not the UI selection label).
+        memory.add_exchange(remembered, reply, model=(result.get('model') or ''))
         generation_receipt = {}
         if cognitive_context is not None:
             from modules.cognitive_chat import safe_model_execution_provenance
@@ -1954,8 +1975,17 @@ def _model_backed_chat(text: str, model: str | None, attachment_ids=None, cognit
                      'Niblit base-model generation failed ('+error_type+'). Check Cloud readiness and the selected model; no provider fallback was used.')
             return JSONResponse({'reply':'','error':{'code':'local_inference_busy' if busy else 'local_inference_unavailable','message':message},
                                  'assistant':'niblit','source':'cloud_managed_gguf'},status_code=503 if busy or error_type=='AdmissionUncertain' else 502)
-        message = str(exc) if (model or "").startswith("openai/") else "The selected inference backend did not return a reply. Check Cloud readiness and the selected model."
-        return JSONResponse({"reply": "", "error": message}, status_code=502)
+        # The caller must see why generation stopped. The gateway already names
+        # the code and the message (model_profile_mismatch, runtime_rejected_request,
+        # ...); replacing them with a copy sentence hides the one fact a person
+        # needs. The fallback text stays for an exception that carries neither.
+        error_code = str(getattr(exc, "code", "") or "chat_error")
+        error_message = str(getattr(exc, "message", "") or "")
+        if not error_message:
+            # A plain exception still carries its own text ("cloud_http_404:...").
+            # Showing it beats a copy sentence that names no cause.
+            error_message = str(exc) or "The selected inference backend did not return a reply. Check Cloud readiness and the selected model."
+        return JSONResponse({"reply": "", "error": {"code": error_code, "message": error_message}}, status_code=502)
 
 
 def _configured_openai_models():
@@ -4622,7 +4652,7 @@ class LearningProposalRequest(BaseModel):
     model_config={"extra":"forbid"}
     topic:str=Field(default='Niblit canonical memory durability',min_length=3,max_length=160)
     justification:str=Field(default='Verify current source evidence, local reasoning and durable memory recovery.',min_length=8,max_length=1000)
-    source_path:Literal['modules/memory_laboratory/runtime.py','modules/task_admission.py']='modules/memory_laboratory/runtime.py'
+    source_path:Literal['modules/memory_laboratory/runtime.py','modules/task_admission.py','web:approved-providers']='web:approved-providers'
 
 class LearningDecisionRequest(BaseModel):
     model_config={"extra":"forbid"}
@@ -4700,9 +4730,11 @@ app.include_router(control_plane_api_router)
 app.include_router(market_api_router)
 from modules.artifacts.api import router as artifacts_api_router
 from modules.trading_control_api import router as trading_control_api_router
+from modules.executor_api import router as executor_api_router
 from modules.model_providers_api import router as model_providers_api_router
 app.include_router(artifacts_api_router)
 app.include_router(trading_control_api_router)
+app.include_router(executor_api_router)
 app.include_router(model_providers_api_router)
 app.include_router(internet_api_router)
 app.include_router(memory_api_router)

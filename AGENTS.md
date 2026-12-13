@@ -21,3 +21,51 @@ The parent workspace AGENTS.md records the user's standing preference for autono
 ## OpenAI testing budget
 
 On 2026-10-28 Riyaad set OPENAI_MODEL to gpt-6-astra. On 2026-11-28 he retired that model because it spends money: never use it again. It is now blocked in `modules/openai_budget.py`, `modules/openai_adapter.py` and `modules/steward_agent.py`, and removed from the advertised model list, so even a leftover environment variable or saved agent definition cannot send a billable request. Use local GGUF models for routine work; gpt-4o-mini is the fallback only when remote inference is explicitly needed. Never buy credits on the user's behalf.
+
+## Cross-layer contracts and Layer 8 invariants
+
+These are mandatory architecture constraints for every Core, Cloud, Lean, UI,
+Android, MCP, agent, desktop-control and trading change:
+
+- One `trace_id` per user turn. Propagate it through L2/L4/L6/L7, provider
+  calls, tool results, audit events and failure records. Do not mint unrelated
+  trace identities for work belonging to the same turn.
+- One prompt/context assembler. Serving and training-data generation must use
+  the same canonical assembly function and versioned contract.
+- One governed executor for side effects. Core remains the mutation authority;
+  every tool, desktop, shell, filesystem, task, learning and trading mutation
+  must pass the Layer 8 policy decision point before the Layer 6 executor.
+  MCP, CLI, UI, mobile and autonomous agents are transports/proposers, not
+  alternate execution authorities.
+- One approval authority. Approval must bind the subject, exact canonical
+  arguments/target digest, tool, workspace/resource, expiry, human approver and
+  channel; it is single-use. A model, agent or external collaborator cannot
+  approve its own action. A boolean permission flag is not an action approval.
+- One memory API and canonical memory authority. Every record retains
+  provenance; deletion must reconcile canonical records, vectors and graph
+  edges. Search projections do not become competing truth stores.
+- One versioned API schema. Desktop, web, CLI and phone clients should be
+  generated from or validated against the same contract.
+- Policy is versioned data and has a replayable decision matrix. Default deny:
+  an unlisted tool, scope, model, provider or endpoint is not executable.
+  Caller-supplied role/scope/governance claims are never authoritative.
+- Every decision and side effect is attributable and audited. If required
+  audit admission fails, the side effect does not proceed. Redact secrets,
+  bearer credentials, private keys and sensitive home-path details from logs,
+  traces, errors and artifacts.
+- Unapproved destructive actions are impossible. Workspace writes remain
+  inside the Core-resolved approved workspace; process execution uses a
+  server-side command-id allowlist; secrets are never readable by agents.
+- Paper/dry-run is the trading default at boot. Live trading remains denied
+  unless the dedicated trading policy, per-order/daily-loss limits, human
+  approval, broker boundary and independent kill switch have all passed
+  their own acceptance tests.
+- An unhealthy provider is excluded from routing rather than selected as a
+  best-effort fallback. Health, capability, identity and freshness are
+  separate facts and must be reported separately.
+
+These invariants describe the required architecture; their presence here does
+not certify that every current runtime path already enforces them. Any gap
+must be recorded with source evidence and closed through incremental,
+regression-tested integration rather than a parallel authority or silent
+fallback.

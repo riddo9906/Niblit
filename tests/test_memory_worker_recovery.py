@@ -81,22 +81,29 @@ def test_atomic_start_does_not_create_duplicate_workers(runtime,monkeypatch):
 def test_real_market_episode_served_before_general_tail(pipeline,monkeypatch):
     monkeypatch.delenv("NIBLIT_MEMORY_SYNC_SOURCE",raising=False)
     r=pipeline.runtime;g=pipeline.gateway
-    for i in range(6):r.enqueue(source=f'fixture-general-{i}',content=f'General fact {i}')
+    general=[r.enqueue(source=f'fixture-general-{i}',content=f'General fact {i}') for i in range(6)]
     receipt=ingest(pipeline,observation()).metadata['market_memory']
-    original=r.tick_market_partitions;seen=[]
+    # Once another suite has instantiated the process-wide unified runtime, its
+    # post-execution feedback also writes conversation/unified-memory rows into a
+    # ledger this test owns. Count only the rows this test enqueued so the
+    # fairness assertion describes this run, not the order pytest imported it in.
+    def complete_count(db,row_ids):
+        holes=','.join('?'*len(row_ids))
+        return db.execute(f"SELECT count(*) FROM ingestion_outbox WHERE state='complete' AND id IN ({holes})",row_ids).fetchone()[0]
+    ids=[*general,receipt['id']]
     def market(limit):
         with g.db() as db:
-            count=db.execute("SELECT count(*) FROM ingestion_outbox WHERE state='complete' AND coalesce(json_extract(body,'$.metadata.source_type'),'')<>'chart_annotation_delta' AND json_extract(body,'$.namespace')='desktop'").fetchone()[0]
-        seen.append(count)
+            seen.append(complete_count(db,general))
         return original(limit)
+    original=r.tick_market_partitions;seen=[]
     r.tick_market_partitions=market;r.run_once()
     assert seen==[4]
     with g.db() as db:
         assert db.execute('SELECT state FROM ingestion_outbox WHERE id=?',(receipt['id'],)).fetchone()[0]=='complete'
-        assert db.execute("SELECT count(*) FROM ingestion_outbox WHERE state='complete' AND coalesce(json_extract(body,'$.metadata.source_type'),'')<>'chart_annotation_delta'").fetchone()[0]==7
+        assert complete_count(db,ids)==7
     # Both the original market episode and its derived chart delta share this worker.
     with g.db() as db:
-        assert db.execute("SELECT count(*) FROM ingestion_outbox WHERE state='complete' AND json_extract(body,'$.metadata.source_type')='chart_annotation_delta'").fetchone()[0]==1
+        assert db.execute("SELECT count(*) FROM ingestion_outbox WHERE state='complete' AND json_extract(body,'$.metadata.source_type')='chart_annotation_delta' AND source LIKE 'chart-event://%'").fetchone()[0]==1
     assert r.phase_status['market_partitions']['result']['completed']==2
 
 

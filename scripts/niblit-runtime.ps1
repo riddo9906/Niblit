@@ -268,8 +268,13 @@ function Test-ProcessAlive([int]$ProcessId) {
 
 function Get-ListeningPid([int]$Port) {
     try {
-        $conn = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+        $conn = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
             Select-Object -First 1
+        if (-not $conn) {
+            $conn = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+                Where-Object { $_.LocalAddress -in @('127.0.0.1', '0.0.0.0', '::1', '::') } |
+                Select-Object -First 1
+        }
         if ($conn) { return [int]$conn.OwningProcess }
     } catch {
         # Older hosts: fall back to netstat parsing for the same loopback port.

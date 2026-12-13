@@ -131,6 +131,12 @@ def test_adapter_integrates_with_real_core_approval_authority(tmp_path, monkeypa
         principal_id="operator", tool_name="niblit_system_status",
         workspace_root=r"D:\\NiblitAIOS", action=action, ttl_seconds=300,
     )
+    approval_authority.approve_approval(
+        approval_id=core_approval["approval_id"], principal_id="operator",
+        tool_name="niblit_system_status", workspace_root=r"D:\\NiblitAIOS",
+        action=action, approved_by="human.operator",
+        approver_role="niblit.operator", channel="desktop",
+    )
     adapter, _ = make_adapter(tmp_path, approval_authority)
     adapter.record_operator_approval(
         core_approval=core_approval, action="mcp.external.verify",

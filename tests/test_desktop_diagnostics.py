@@ -1,4 +1,6 @@
 import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -55,6 +57,58 @@ def test_architecture_does_not_claim_wiring_when_bridges_are_missing(monkeypatch
     assert result['wiring_checks']['runtime_manager_present'] is False
     assert result['wiring_checks']['module_event_bridge'] is False
     assert result['wiring_checks']['cloud_reachable'] is False
+
+
+def _cloud_that_answers_after(delay_seconds):
+    """A local stand-in for Cloud whose ``/health`` replies after a delay."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            try:
+                time.sleep(delay_seconds)
+                body = b'{"status": "ready"}'
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def test_cloud_health_slower_than_one_second_is_still_available(monkeypatch):
+    """Cloud /health takes about 1 s, so the probe must outlast 1 s, not tie it."""
+    httpd = _cloud_that_answers_after(1.5)
+    monkeypatch.setenv('NIBLIT_CLOUD_SERVER_URL', f'http://127.0.0.1:{httpd.server_address[1]}')
+    try:
+        snapshot = diagnostics.service_snapshot('cloud')
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    assert diagnostics.CLOUD_HEALTH_TIMEOUT_SECONDS > 1.5
+    assert snapshot == {'available': True, 'data': {'status': 'ready'}}
+
+
+def test_cloud_health_that_never_answers_is_unavailable_within_the_bound(monkeypatch):
+    """Headroom is bounded: a Cloud that never answers still returns, as unavailable."""
+    httpd = _cloud_that_answers_after(30)
+    monkeypatch.setenv('NIBLIT_CLOUD_SERVER_URL', f'http://127.0.0.1:{httpd.server_address[1]}')
+    started = time.monotonic()
+    try:
+        snapshot = diagnostics.service_snapshot('cloud')
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    elapsed = time.monotonic() - started
+    assert snapshot['available'] is False
+    assert snapshot['error'] == 'TimeoutError'
+    assert elapsed < diagnostics.CLOUD_HEALTH_TIMEOUT_SECONDS + 3
 
 
 def test_core_database_normalizes_a_path_object(monkeypatch, tmp_path):

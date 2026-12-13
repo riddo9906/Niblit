@@ -13,12 +13,13 @@ def test_packaged_boot_waits_for_selected_services(monkeypatch):
     orchestrator.monitor_managed_repositories.return_value={'niblit-cloud-server':{'state':'running'},'niblit-lean-algos':{'state':'running'},'niblit-ui':{'state':'stopped'}}
     monkeypatch.setattr(module,'get_multi_repo_orchestrator',lambda:orchestrator)
     monkeypatch.setattr(sys,'frozen',True,raising=False)
-    monkeypatch.setattr(main.time,'sleep',lambda _:None)
+    clock=SimpleNamespace(monotonic=Mock(return_value=0.),sleep=Mock())
     monkeypatch.setattr(main,'_BOOT_STATUS',main.BootStatus())
-    report=main._run_staged_runtime_bootstrap(core,Mock())
+    report=main._run_staged_runtime_bootstrap(core,Mock(),clock=clock)
     assert report['managed_repos']['status']=='success'
     orchestrator.start_managed_repositories.assert_called_once()
     orchestrator.monitor_managed_repositories.assert_called_once()
+    clock.sleep.assert_called_once_with(0.25)
 
 def test_packaged_boot_wait_is_bounded_without_restart(monkeypatch):
     import main
@@ -30,9 +31,8 @@ def test_packaged_boot_wait_is_bounded_without_restart(monkeypatch):
     orchestrator.monitor_managed_repositories.return_value=starting
     monkeypatch.setattr(module,'get_multi_repo_orchestrator',lambda:orchestrator)
     monkeypatch.setattr(sys,'frozen',True,raising=False)
-    clock=iter([0.,0.,31.]);monkeypatch.setattr(main.time,'monotonic',lambda:next(clock))
-    monkeypatch.setattr(main.time,'sleep',lambda _:None)
+    clock=SimpleNamespace(monotonic=Mock(side_effect=[0.,0.,31.]),sleep=Mock())
     monkeypatch.setattr(main,'_BOOT_STATUS',main.BootStatus())
-    report=main._run_staged_runtime_bootstrap(SimpleNamespace(runtime_manager=manager,brain=object()),Mock())
+    report=main._run_staged_runtime_bootstrap(SimpleNamespace(runtime_manager=manager,brain=object()),Mock(),clock=clock)
     assert report['managed_repos']['status']=='degraded'
     orchestrator.start_managed_repositories.assert_called_once()
