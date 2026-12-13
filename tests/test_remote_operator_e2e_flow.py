@@ -66,12 +66,17 @@ def test_signed_android_approval_binds_to_core_pending_command(tmp_path, monkeyp
         challenge_registered=lambda challenge: core.bind_challenge(
             pending_id=created["pending_id"], challenge_id=challenge["challenge_id"])["ok"])
     assert issued["ok"] and len(delivered) == 1
+    import hashlib
     challenge = delivered[0]["challenge"]
-    signature = private_key.sign(canonical_challenge_message(challenge, "approve_once"),
-                                 ec.ECDSA(hashes.SHA256()))
+    fingerprint = hashlib.sha256(bytes(public_der)).hexdigest()
+    signed_at = int(challenge["issued_at"])
+    signature = private_key.sign(
+        canonical_challenge_message(challenge, "approve_once", signed_at=signed_at, signer_public_key_fingerprint=fingerprint),
+        ec.ECDSA(hashes.SHA256()))
     response = transport_bridge.receive_signed_response(
         request=request, challenge_id=issued["challenge_id"], decision="approve_once",
-        signature_der_b64=base64.b64encode(signature).decode("ascii"))
+        signature_der_b64=base64.b64encode(signature).decode("ascii"),
+        signed_at=signed_at, signer_public_key_fingerprint=fingerprint)
     assert response["ok"] and response["approved"]
     assert len(durable) == len(executed) == 1
     assert executed[0]["action_payload"] == stored["action_payload"]
@@ -80,7 +85,8 @@ def test_signed_android_approval_binds_to_core_pending_command(tmp_path, monkeyp
     assert core.get_pending(created["pending_id"])["status"] == "consumed"
     replay = transport_bridge.receive_signed_response(
         request=request, challenge_id=issued["challenge_id"], decision="approve_once",
-        signature_der_b64=base64.b64encode(signature).decode("ascii"))
+        signature_der_b64=base64.b64encode(signature).decode("ascii"),
+        signed_at=signed_at, signer_public_key_fingerprint=fingerprint)
     assert not replay["ok"] and len(executed) == 1
 
 
@@ -104,37 +110,48 @@ def test_deny_tamper_and_expiry_are_fail_closed(tmp_path, monkeypatch):
         allowed_logins={"operator@example.com"}, localapi_whois=lambda _: identity_data,
         enabled=True, clock=lambda: now[0])
 
+    import hashlib
+    fingerprint = hashlib.sha256(bytes(public_der)).hexdigest()
     issued = bridge.create_challenge(request=request, action={"operation": "read"},
                                      scope="operator.command.execute", workspace_root="D:/NiblitAIOS")
     challenge = delivered[-1]
     tampered = dict(challenge)
     tampered["action_digest"] = "f" * 64
-    bad_signature = private_key.sign(canonical_challenge_message(tampered, "approve_once"),
-                                     ec.ECDSA(hashes.SHA256()))
+    signed_at = int(challenge["issued_at"])
+    bad_signature = private_key.sign(
+        canonical_challenge_message(tampered, "approve_once", signed_at=signed_at, signer_public_key_fingerprint=fingerprint),
+        ec.ECDSA(hashes.SHA256()))
     rejected = bridge.submit_response(
         request=request, challenge_id=issued["challenge_id"], decision="approve_once",
-        signature_der_b64=base64.b64encode(bad_signature).decode("ascii"))
+        signature_der_b64=base64.b64encode(bad_signature).decode("ascii"),
+        signed_at=signed_at, signer_public_key_fingerprint=fingerprint)
     assert rejected["reason"] == "authenticator_signature_invalid"
 
     denied_issue = bridge.create_challenge(request=request, action={"operation": "read"},
                                             scope="operator.command.execute", workspace_root="D:/NiblitAIOS")
     denied_challenge = delivered[-1]
-    deny_signature = private_key.sign(canonical_challenge_message(denied_challenge, "deny"),
-                                      ec.ECDSA(hashes.SHA256()))
+    deny_signed_at = int(denied_challenge["issued_at"])
+    deny_signature = private_key.sign(
+        canonical_challenge_message(denied_challenge, "deny", signed_at=deny_signed_at, signer_public_key_fingerprint=fingerprint),
+        ec.ECDSA(hashes.SHA256()))
     denied = bridge.submit_response(
         request=request, challenge_id=denied_issue["challenge_id"], decision="deny",
-        signature_der_b64=base64.b64encode(deny_signature).decode("ascii"))
+        signature_der_b64=base64.b64encode(deny_signature).decode("ascii"),
+        signed_at=deny_signed_at, signer_public_key_fingerprint=fingerprint)
     assert denied["ok"] and denied["decision"] == "deny" and not denied["operator_confirmed"]
 
     expired_issue = bridge.create_challenge(request=request, action={"operation": "read"},
                                              scope="operator.command.execute", workspace_root="D:/NiblitAIOS")
     expired_challenge = delivered[-1]
-    expired_signature = private_key.sign(canonical_challenge_message(expired_challenge, "approve_once"),
-                                         ec.ECDSA(hashes.SHA256()))
+    exp_signed_at = int(expired_challenge["issued_at"])
+    expired_signature = private_key.sign(
+        canonical_challenge_message(expired_challenge, "approve_once", signed_at=exp_signed_at, signer_public_key_fingerprint=fingerprint),
+        ec.ECDSA(hashes.SHA256()))
     now[0] = float(expired_challenge["expires_at"] + 1)
     expired = bridge.submit_response(
         request=request, challenge_id=expired_issue["challenge_id"], decision="approve_once",
-        signature_der_b64=base64.b64encode(expired_signature).decode("ascii"))
+        signature_der_b64=base64.b64encode(expired_signature).decode("ascii"),
+        signed_at=exp_signed_at, signer_public_key_fingerprint=fingerprint)
     assert expired["reason"] == "challenge_expired"
 
 
@@ -197,7 +214,8 @@ def test_remote_android_flow_uses_real_core_and_durable_approval_authorities(tmp
         result = authorize_operator_command(
             adapter, command=row["command"], invocation=row["invocation"],
             workspace_root=row["workspace_root"], operator_confirmed=True,
-            risk_class="INTERNAL")
+            risk_class="INTERNAL", approved_by="operator@example.com",
+            channel="signed_operator")
         return {"ok": result.get("ok") is True}
 
     def executor(row):
@@ -221,12 +239,17 @@ def test_remote_android_flow_uses_real_core_and_durable_approval_authorities(tmp
         workspace_root=stored["workspace_root"],
         challenge_registered=lambda challenge: pending_registry.bind_challenge(
             pending_id=pending["pending_id"], challenge_id=challenge["challenge_id"])["ok"])
+    import hashlib
     challenge = delivered[-1]["challenge"]
-    signature = private_key.sign(canonical_challenge_message(challenge, "approve_once"),
-                                 ec.ECDSA(hashes.SHA256()))
+    fingerprint = hashlib.sha256(bytes(public_der)).hexdigest()
+    signed_at = int(challenge["issued_at"])
+    signature = private_key.sign(
+        canonical_challenge_message(challenge, "approve_once", signed_at=signed_at, signer_public_key_fingerprint=fingerprint),
+        ec.ECDSA(hashes.SHA256()))
     response = transport_bridge.receive_signed_response(
         request=request, challenge_id=issued["challenge_id"], decision="approve_once",
-        signature_der_b64=base64.b64encode(signature).decode("ascii"))
+        signature_der_b64=base64.b64encode(signature).decode("ascii"),
+        signed_at=signed_at, signer_public_key_fingerprint=fingerprint)
     assert response["ok"] and calls == ["alpha"]
     assert pending_registry.get_pending(pending["pending_id"])["status"] == "consumed"
     assert adapter.verify_audit_chain()["valid"] is True

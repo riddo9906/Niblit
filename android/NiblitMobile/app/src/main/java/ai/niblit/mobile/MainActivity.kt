@@ -1,10 +1,17 @@
 package ai.niblit.mobile
 
 import android.app.Activity
+import android.app.DownloadManager
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RadialGradient
@@ -21,6 +28,12 @@ import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,12 +43,9 @@ import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 
 /** Android control frontend: private desktop gateway, native inference, runtime doctor and governed demo actions. */
-// The gateway origin is deployment configuration supplied at build time
-// from NIBLIT_UI_GATEWAY_HOST / NIBLIT_UI_GATEWAY_PORT. An unset build
-// leaves it empty and the client refuses an origin it cannot verify;
-// no personal hostname is committed.
 private val DESKTOP_UI_HOST: String = BuildConfig.GATEWAY_HOST
 private val DESKTOP_UI_PORT: Int = BuildConfig.GATEWAY_PORT
+private val DESKTOP_UI_URL: String = "https://$DESKTOP_UI_HOST:$DESKTOP_UI_PORT/"
 private const val TAB_HOME = 0
 private const val TAB_CHAT = 1
 private const val TAB_AGENTS = 2
@@ -56,11 +66,14 @@ class MainActivity : Activity() {
     private var venueIntentHash: String? = null
     private var busy = false
     private var glassMode = true
+    private var uiTransparency = 30
+    private val rememberedSession by lazy { RememberedSession(this) }
     @Volatile private var activeOperations = 0
     private var pulseAnimator: AnimatorSet? = null
     private var lastManifestId: String? = null
     private var currentActivityState = "idle"
     private lateinit var logoView: ImageView
+    private lateinit var watermarkLogoView: ImageView
     private lateinit var providerStatus: TextView
     private lateinit var agentsStatus: TextView
     private lateinit var doctorSummary: TextView
@@ -68,6 +81,7 @@ class MainActivity : Activity() {
     private lateinit var doctorRepairButton: Button
     private val providerButtons = mutableMapOf<String, Button>()
     private var rootFrame: FrameLayout? = null
+    private var desktopWebView: WebView? = null
     private val history = mutableListOf<Pair<String, String>>()
     private val modelIds = mutableListOf("qwen2.5-coder-3b")
     private val markets = mutableListOf<String>()
@@ -113,8 +127,9 @@ class MainActivity : Activity() {
     private fun dp(px: Int) = (px * resources.displayMetrics.density + .5f).toInt()
 
     private fun rounded(color: Int = card, radius: Int = 17) = GradientDrawable().apply {
+        val alpha = (255 - (uiTransparency * 2)).coerceIn(75, 255)
         val resolved = if (glassMode && color != cyan && color != bg) {
-            Color.argb(202, Color.red(color), Color.green(color), Color.blue(color))
+            Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
         } else color
         setColor(resolved)
         cornerRadius = dp(radius).toFloat()
@@ -193,90 +208,157 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        glassMode = getSharedPreferences("niblit-ui", MODE_PRIVATE).getBoolean("glass_mode", true)
-        window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
+        window.statusBarColor = Color.rgb(8, 12, 20)
+        window.navigationBarColor = Color.rgb(8, 12, 20)
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
-        val root = FrameLayout(this)
-        rootFrame = root
-        root.addView(AmbientBackdropView(this), FrameLayout.LayoutParams(-1, -1))
-        val shell = column().apply { setBackgroundColor(Color.TRANSPARENT) }
-        root.addView(shell, FrameLayout.LayoutParams(-1, -1))
-        setContentView(root)
-
-        val masthead = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(10), dp(18), dp(10))
+        // Android is a responsive client of the exact desktop React frontend.
+        // The HTTPS endpoint is tailnet-only and its Vite proxy routes API calls
+        // to the same Core/Cloud services used by the desktop UI.
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(8, 12, 20)) }
+        val web = WebView(this)
+        desktopWebView = web
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = false
+            allowFileAccess = false
+            allowContentAccess = false
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            safeBrowsingEnabled = true
+            loadsImagesAutomatically = true
+            cacheMode = WebSettings.LOAD_DEFAULT
         }
-        logoView = ImageView(this).apply {
-            setImageResource(R.drawable.ic_niblit_windows)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            background = rounded(inset, 15)
-            setPadding(dp(5), dp(5), dp(5), dp(5))
+        web.isVerticalScrollBarEnabled = false
+        web.isHorizontalScrollBarEnabled = false
+        // A generated document is downloaded by Android, not rendered by the
+        // WebView. Only a same-origin artifact link is accepted, and the page's
+        // own short-lived grant cookie carries the authorization; no token is
+        // ever placed in the URL or in app storage.
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+        web.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+            enqueueArtifactDownload(url, contentDisposition, mimeType)
         }
-        masthead.addView(logoView, LinearLayout.LayoutParams(dp(50), dp(50)))
-        masthead.addView(column().apply {
-            setPadding(dp(12), 0, 0, 0)
-            addView(text("Niblit", 22, true))
-            addView(text("AI OS  Â·  PRIVATE DESKTOP LINK", 10, true, cyan))
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        val account = button("Portal", true)
-        masthead.addView(account, LinearLayout.LayoutParams(dp(78), dp(42)))
-        account.setOnClickListener { showTab(TAB_SETTINGS) }
-        shell.addView(masthead)
-
-        banner = text("â—Œ  Initialising Niblitâ€¦", 12, true, cyan).apply {
-            surface(this, card, 11)
-            setPadding(dp(14), dp(11), dp(14), dp(11))
-        }
-        shell.addView(banner, LinearLayout.LayoutParams(-1, -2).apply {
-            leftMargin = dp(18); rightMargin = dp(18); bottomMargin = dp(6)
-        })
-
-        val stack = FrameLayout(this)
-        shell.addView(stack, LinearLayout.LayoutParams(-1, 0, 1f))
-        val pages = listOf(buildHome(), buildChat(), buildAgents(), buildMarkets(), buildDoctor(), buildAccount())
-        for (page in pages) {
-            val view = scroll(page)
-            tabs.add(view)
-            stack.addView(view)
-        }
-
-        val navigation = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(7), dp(8), dp(7), dp(9))
-            surface(this, Color.rgb(12, 25, 37), 20)
-            elevation = dp(10).toFloat()
-        }
-        val labels = listOf("Home", "Chat", "Agents", "Market", "Doctor", "Settings")
-        val glyphs = listOf("?", "?", "?", "?", "?", "?")
-        for ((index, label) in labels.withIndex()) {
-            val tab = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                isClickable = true
-                isFocusable = true
-                contentDescription = label
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-                background = rounded(inset, 15)
-                setPadding(dp(2), dp(5), dp(2), dp(4))
-                addView(text(glyphs[index], 19, true, muted), LinearLayout.LayoutParams(-1, dp(24)))
-                addView(text(label, 9, true, muted), LinearLayout.LayoutParams(-1, dp(17)))
-                setOnClickListener { showTab(index) }
+        web.webChromeClient = WebChromeClient()
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val uri = request.url
+                return uri.scheme != "https" ||
+                    uri.host != DESKTOP_UI_HOST ||
+                    uri.port != DESKTOP_UI_PORT
             }
-            nav.add(tab)
-            navigation.addView(tab, LinearLayout.LayoutParams(0, dp(56), 1f).apply {
-                leftMargin = dp(3); rightMargin = dp(3)
-            })
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: android.webkit.WebResourceError
+            ) {
+                if (request.isForMainFrame) {
+                    Toast.makeText(this@MainActivity,
+                        "Niblit desktop frontend unavailable. Connect Tailscale and retry.",
+                        Toast.LENGTH_LONG).show()
+                }
+            }
         }
-        shell.addView(navigation)
-        showTab(TAB_HOME)
-        setActivityState("boot")
-        showBootAnimation(root)
-        applyGlassMode(root)
+        root.addView(web, FrameLayout.LayoutParams(-1, -1))
+        val loading = ProgressBar(this).apply { isIndeterminate = true }
+        root.addView(loading, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER))
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, progress: Int) {
+                loading.visibility = if (progress >= 100) View.GONE else View.VISIBLE
+            }
+        }
+        setContentView(root)
+        web.loadUrl(DESKTOP_UI_URL)
+    }
+
+    override fun onBackPressed() {
+        val web = desktopWebView
+        if (web?.canGoBack() == true) web.goBack() else super.onBackPressed()
+    }
+
+    /** Hand a generated PDF to DownloadManager, then open it in a PDF viewer. */
+    private fun enqueueArtifactDownload(url: String, contentDisposition: String?, mimeType: String?) {
+        val uri = runCatching { Uri.parse(url) }.getOrNull()
+        val allowed = uri != null && uri.scheme == "https" && uri.host == DESKTOP_UI_HOST &&
+            uri.port == DESKTOP_UI_PORT && uri.path?.startsWith("/api/artifacts/") == true
+        if (!allowed) {
+            Toast.makeText(this, "Download refused: not a Niblit artifact link.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val name = contentDisposition
+            ?.substringAfter("filename=", "")
+            ?.trim('"', ' ', ';')
+            ?.takeIf { it.isNotBlank() && !it.contains('/') && !it.contains('\\') }
+            ?: "niblit-artifact.pdf"
+        val request = DownloadManager.Request(uri)
+            .setMimeType(if (mimeType.isNullOrBlank()) "application/pdf" else mimeType)
+            .setTitle(name)
+            .setDescription("Niblit generated document")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+            .setAllowedOverMetered(true)
+        CookieManager.getInstance().getCookie(url)?.let { request.addRequestHeader("Cookie", it) }
+        try {
+            (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+            Toast.makeText(this, "Downloading $name", Toast.LENGTH_SHORT).show()
+        } catch (exc: Exception) {
+            Toast.makeText(this, "Download could not start.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val artifactReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+            val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val uri = runCatching { manager.getUriForDownloadedFile(id) }.getOrNull() ?: return
+            val open = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/pdf")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                startActivity(open)
+            } catch (exc: Exception) {
+                Toast.makeText(context, "No PDF viewer installed; the file is in Downloads.",
+                    Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(artifactReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(artifactReceiver, filter)
+        }
+        desktopWebView?.onResume()
+    }
+
+    override fun onPause() {
+        runCatching { unregisterReceiver(artifactReceiver) }
+        desktopWebView?.onPause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        desktopWebView?.apply {
+            stopLoading()
+            webChromeClient = null
+            webViewClient = WebViewClient()
+            destroy()
+        }
+        desktopWebView = null
+        pulseAnimator?.cancel()
+        token = null
+        history.clear()
+        work.shutdownNow()
+        super.onDestroy()
     }
 
     private fun showTab(index: Int) {
@@ -322,7 +404,19 @@ class MainActivity : Activity() {
         val alpha = ObjectAnimator.ofFloat(logoView, "alpha", 0.78f, 1f, 0.86f).apply {
             this.duration = duration; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.RESTART
         }
-        pulseAnimator = AnimatorSet().apply { playTogether(scaleX, scaleY, alpha); start() }
+        val watermarkAlpha = ObjectAnimator.ofFloat(watermarkLogoView, "alpha", 0.025f, 0.065f, 0.025f).apply {
+            this.duration = duration * 2; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.RESTART
+        }
+        val watermarkScaleX = ObjectAnimator.ofFloat(watermarkLogoView, "scaleX", 0.94f, 1.035f, 0.94f).apply {
+            this.duration = duration * 2; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.RESTART
+        }
+        val watermarkScaleY = ObjectAnimator.ofFloat(watermarkLogoView, "scaleY", 0.94f, 1.035f, 0.94f).apply {
+            this.duration = duration * 2; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.RESTART
+        }
+        pulseAnimator = AnimatorSet().apply {
+            playTogether(scaleX, scaleY, alpha, watermarkAlpha, watermarkScaleX, watermarkScaleY)
+            start()
+        }
     }
 
     private fun showBootAnimation(root: FrameLayout) {
@@ -355,7 +449,7 @@ class MainActivity : Activity() {
     private fun buildHome() = page().apply {
         val hero = panel().apply {
             surface(this, Color.rgb(16, 56, 65), 21)
-            addView(text("NIBLIT  â€¢  Niblit", 11, true, cyan))
+            addView(text("NIBLIT  •  Niblit", 11, true, cyan))
             addView(text("Welcome to Niblit", 25, true))
             addView(text("Your AI, connected devices, market intelligence and desktop control centre.", 13, false, muted))
         }
@@ -366,12 +460,12 @@ class MainActivity : Activity() {
             addView(homeStatus)
         })
         append(this, panel().apply {
-            addView(text("âœ¦  AI CHAT & MEMORY", 15, true, cyan))
+            addView(text("✦  AI CHAT & MEMORY", 15, true, cyan))
             addView(text("Choose your local LLM and continue conversations securely.", 13, false, muted))
             addView(button("Open AI Chat").apply { setOnClickListener { showTab(TAB_CHAT) } })
         })
         append(this, panel().apply {
-            addView(text("â—ˆ  MARKET DESK & MT5", 15, true, cyan))
+            addView(text("◈  MARKET DESK & MT5", 15, true, cyan))
             addView(text("Monitor instruments, review demo trade settings and manage session activation.", 13, false, muted))
             addView(button("Open Market Desk").apply { setOnClickListener { showTab(TAB_MARKETS) } })
         })
@@ -385,11 +479,11 @@ class MainActivity : Activity() {
             addView(text("Run diagnostics, inspect process identity and apply verified safe repairs.", 12, false, muted))
             addView(button("Open Doctor", true).apply { setOnClickListener { showTab(TAB_DOCTOR); refreshDoctor() } })
         })
-        append(this, button("â†» Refresh system & session status", true).apply { setOnClickListener { refreshHome() } })
+        append(this, button("↻ Refresh system & session status", true).apply { setOnClickListener { refreshHome() } })
     }
 
     private fun buildChat() = page().apply {
-        heading(this, "Niblit AI", "Native GGUF inference Â· connected to your Windows desktop")
+        heading(this, "Niblit AI", "Native GGUF inference · connected to your Windows desktop")
         append(this, panel().apply {
             addView(text("HYBRID MODEL ROUTER", 11, true, cyan))
             val providers = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
@@ -405,9 +499,25 @@ class MainActivity : Activity() {
                 })
             }
             addView(providers)
-            providerStatus = text("Niblit Native Â· desktop Vulkan GGUF", 12, true, cyan)
+            providerStatus = text("Niblit Native · desktop Vulkan GGUF", 12, true, cyan)
             addView(providerStatus)
             addView(text("External provider tiles stay disabled until their desktop adapters are configured and exposed through the governed router.", 11, false, muted))
+        })
+        append(this, panel().apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(column().apply {
+                addView(text("ACTIVE CHAT", 11, true, cyan))
+                addView(text("Niblit conversation · native desktop model", 11, false, muted))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(button("New chat", true).apply {
+                setOnClickListener {
+                    history.clear()
+                    messages.removeAllViews()
+                    prompt.setText("")
+                    bubble("assistant", "New conversation. What would you like to work on?")
+                }
+            })
         })
         append(this, panel().apply {
             addView(text("NATIVE MODEL", 11, true, muted))
@@ -422,7 +532,7 @@ class MainActivity : Activity() {
         append(this, messages, 12)
         bubble("assistant", "Hello. I'm Niblit. Sign in to connect to your desktop's native inference runtime.")
         append(this, panel().apply {
-            prompt = field("Message Niblitâ€¦").apply { minLines = 2; maxLines = 5; setSingleLine(false) }
+            prompt = field("Message Niblit…").apply { minLines = 2; maxLines = 5; setSingleLine(false) }
             addView(prompt)
             send = button("Send to Niblit")
             addView(send)
@@ -434,10 +544,10 @@ class MainActivity : Activity() {
         val user = role == "user"
         val body = panel().apply {
             background = rounded(if (user) Color.rgb(26, 74, 83) else card)
-            addView(text(if (user) "YOU" else "âœ§ NIBLIT", 11, true, if (user) cyan else violet))
+            addView(text(if (user) "YOU" else "✧ NIBLIT", 11, true, if (user) cyan else violet))
             addView(text(message, 14))
             if (!manifestId.isNullOrBlank()) {
-                addView(text("MODEL MANIFEST  Â·  " + manifestId, 9, false, muted))
+                addView(text("MODEL MANIFEST  ·  " + manifestId, 9, false, muted))
             }
         }
         append(messages, body, 7)
@@ -451,12 +561,12 @@ class MainActivity : Activity() {
             addView(button("Refresh capability map", true).apply { setOnClickListener { refreshDoctor() } })
         })
         val capabilities = listOf(
-            "Core & orchestration" to "Runtime manager Â· event bus Â· task queue Â· governed tool execution",
-            "GGUF inference team" to "Native llama.cpp Vulkan Â· model registry Â· immutable model manifests",
-            "Cognition & memory" to "Reasoning Â· evidence awareness Â· memory retrieval and lifecycle",
-            "Lean Algorithms" to "Market analysis Â· strategy evaluation Â· paper trading runtime",
-            "Market Desk" to "MT5 demo adapter Â· market observations Â· Freqtrade dry-run visibility",
-            "Tool integrations" to "Desktop Commander Â· approved plugins Â· private device gateway"
+            "Core & orchestration" to "Runtime manager · event bus · task queue · governed tool execution",
+            "GGUF inference team" to "Native llama.cpp Vulkan · model registry · immutable model manifests",
+            "Cognition & memory" to "Reasoning · evidence awareness · memory retrieval and lifecycle",
+            "Lean Algorithms" to "Market analysis · strategy evaluation · paper trading runtime",
+            "Market Desk" to "MT5 demo adapter · market observations · Freqtrade dry-run visibility",
+            "Tool integrations" to "Desktop Commander · approved plugins · private device gateway"
         )
         for ((name, detail) in capabilities) {
             append(this, panel().apply {
@@ -468,7 +578,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildDoctor() = page().apply {
-        heading(this, "Niblit System Doctor", "Dependency graph Â· process identity Â· inference readiness Â· safe repair")
+        heading(this, "Niblit System Doctor", "Dependency graph · process identity · inference readiness · safe repair")
         doctorSummary = text("Sign in to run a full desktop diagnostic.", 14, true, cyan)
         append(this, panel().apply {
             addView(text("SYSTEM HEALTH", 11, true, cyan))
@@ -485,20 +595,20 @@ class MainActivity : Activity() {
         append(this, text("Repairs are allow-listed and evidence-gated. The current Cloud identity repair does not restart Cloud or unload models. Trading and broker controls are not exposed through the doctor.", 11, false, muted))
     }
     private fun buildMarkets() = page().apply {
-        heading(this, "Market Desk", "Governed demo execution, market data and exit cognition")
+        heading(this, "Market Desk", "Authenticated market data and governed proposals; demo dispatch remains locked pending signed P-256 approval")
         append(this, panel().apply {
             surface(this, Color.rgb(16, 56, 65), 21)
-            addView(text("â—ˆ  MT5 DEMO", 12, true, cyan))
-            addView(text("Edit, review, propose and activate bounded autonomous demo sessions.", 13, false, muted))
+            addView(text("◈  MT5 DEMO", 12, true, cyan))
+            addView(text("Read verified market state and create non-dispatching proposals. Activation requires Core's signed, single-use P-256 demo approval.", 13, false, muted))
         })
         // Governed multi-venue desk (R24). The phone holds no broker credentials:
         // every call is authenticated by the gateway and authorized by Core.
-        heading(this, "Venues", "MT5 demo Â· Binance Testnet data Â· Freqtrade dry-run")
+        heading(this, "Venues", "MT5 demo · Binance Testnet data · Freqtrade dry-run")
         venueStatus = text("Load to read live venue state.", 13, false, muted)
         append(this, panel().apply {
             addView(text("VENUE STATUS", 11, true, cyan))
             addView(venueStatus)
-            addView(button("â†» Load venue overview", true).apply { setOnClickListener { refreshVenues() } })
+            addView(button("↻ Load venue overview", true).apply { setOnClickListener { refreshVenues() } })
         })
         venuePositions = text("No positions loaded.", 13, false, muted)
         append(this, panel().apply {
@@ -510,17 +620,18 @@ class MainActivity : Activity() {
             addView(text("GOVERNED DEMO TRADE", 11, true, cyan))
             addView(venueTrade)
         })
-        append(this, button("1 Â· Propose BTCUSDm demo intent").apply {
+        append(this, button("1 · Propose BTCUSDm demo intent").apply {
             setOnClickListener { proposeVenueIntent() }
         })
-        append(this, button("2 Â· Approve & execute proposal", true).apply {
-            setOnClickListener { approveAndExecuteVenue() }
+        append(this, button("2 · P-256 dispatch approval unavailable", true).apply {
+            isEnabled = false
+            contentDescription = "Demo dispatch is locked until signed P-256 approval is implemented"
         })
         sessionStatus = text("No session status loaded.", 14, true, cyan)
         append(this, panel().apply {
             addView(text("TRADING SESSION", 11, true, muted))
             addView(sessionStatus)
-            addView(button("â†» Refresh sessions", true).apply {
+            addView(button("↻ Refresh sessions", true).apply {
                 setOnClickListener { refreshSessions() }
             })
         })
@@ -534,9 +645,9 @@ class MainActivity : Activity() {
             addView(text("MARKET OBSERVATIONS", 11, true, cyan))
             addView(marketSpinner)
             addView(marketDetails)
-            addView(button("â†» Load markets", true).apply { setOnClickListener { refreshMarkets() } })
+            addView(button("↻ Load markets", true).apply { setOnClickListener { refreshMarkets() } })
         })
-        heading(this, "Auto-trading configuration", "All values are verified by Niblit and your MT5 demo broker.")
+        heading(this, "Demo proposal parameters", "These are local review inputs only; broker execution stays locked pending signed Core approval.")
         val controls = panel()
         fun numeric(label: String, initial: String): EditText {
             controls.addView(text(label, 12, true, muted))
@@ -556,17 +667,18 @@ class MainActivity : Activity() {
         append(this, controls)
         tradeStatus = text("Not reviewed. No session changes sent.", 13, false, muted)
         append(this, panel().apply {
-            addView(text("REVIEWED EXECUTION SCOPE", 11, true, cyan))
+            addView(text("MARKET READINESS", 11, true, cyan))
             addView(tradeStatus)
         })
-        append(this, button("1 Â· Review with Niblit + MT5").apply {
+        append(this, button("1 · Review with Niblit + MT5").apply {
             setOnClickListener { tradeAction("readiness") }
         })
-        append(this, button("2 Â· Propose reviewed session", true).apply {
+        append(this, button("2 · Run recorded market observation", true).apply {
             setOnClickListener { tradeAction("propose") }
         })
-        append(this, button("3 Â· Activate DEMO session").apply {
-            setOnClickListener { tradeAction("activate") }
+        append(this, button("3 · Activate DEMO session · locked").apply {
+            isEnabled = false
+            contentDescription = "Activation requires signed single-use P-256 demo-dispatch approval"
         })
         append(this, button("Stop selected session", true).apply {
             setOnClickListener { tradeAction("stop") }
@@ -575,14 +687,14 @@ class MainActivity : Activity() {
         advisoryText = text("Select an observed instrument and request an AI explanation.", 13, false, muted)
         append(this, panel().apply {
             addView(advisoryText)
-            addView(button("âœ¦ Explain with AI", true).apply {
+            addView(button("✦ Explain with AI", true).apply {
                 setOnClickListener { explainMarket() }
             })
         })
     }
 
     private fun buildAccount() = page().apply {
-        heading(this, "Settings & Client Portal", "Appearance Â· private desktop connection Â· account")
+        heading(this, "Settings & Client Portal", "Appearance · private desktop connection · account")
         append(this, panel().apply {
             addView(text("NATIVE APPEARANCE", 11, true, cyan))
             val glass = Switch(this@MainActivity).apply {
@@ -596,8 +708,29 @@ class MainActivity : Activity() {
                 }
             }
             addView(glass)
-            addView(text("Ambient colour layers remain behind the panels. Disable this to use more opaque surfaces.", 11, false, muted))
-            addView(text("Logo state: cyan idle Â· faster pulse while working Â· green success Â· red failure.", 11, false, muted))
+            addView(text("Ambient colour layers remain behind the panels. Disable this to use fully opaque surfaces.", 11, false, muted))
+            val transparencyLabel = text("Panel transparency: $uiTransparency%", 12, true, cyan)
+            addView(transparencyLabel)
+            addView(SeekBar(this@MainActivity).apply {
+                max = 90
+                progress = uiTransparency
+                contentDescription = "Interface transparency, zero is opaque and ninety is highly transparent"
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        uiTransparency = progress.coerceIn(0, 90)
+                        transparencyLabel.text = "Panel transparency: $uiTransparency%"
+                        if (fromUser) {
+                            getSharedPreferences("niblit-ui", MODE_PRIVATE).edit()
+                                .putInt("ui_transparency", uiTransparency).apply()
+                            rootFrame?.let { applyGlassMode(it) }
+                        }
+                    }
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+                })
+            })
+            addView(text("0% is opaque; 90% is highly transparent. The Niblit ambient mark remains behind the interface.", 11, false, muted))
+            addView(text("Logo state: cyan idle · faster pulse while working · green success · red failure.", 11, false, muted))
         })
         accountStatus = text("Not signed in", 15, true, cyan)
         append(this, panel().apply {
@@ -621,10 +754,10 @@ class MainActivity : Activity() {
         }
         append(this, workspaceAck)
         append(this, button("Log in").apply { setOnClickListener { authenticate(false) } })
-        append(this, button("Sign up Â· Request administrator approval", true).apply { setOnClickListener { authenticate(true) } })
+        append(this, button("Sign up · Request administrator approval", true).apply { setOnClickListener { authenticate(true) } })
         append(this, button("Log out", true).apply { setOnClickListener { signOut() } })
         append(this, text("Account approval is issued by your existing Client Portal. This app never stores broker credentials.", 12, false, muted))
-        append(this, text("Niblit Android 0.5.0 Â· connected desktop runtime", 10, false, muted))
+        append(this, text("Niblit Android 0.5.5 · authenticated Market Desk gateway", 10, false, muted))
     }
     private fun base(): String {
         val raw = hostInput.text.toString().trim().trimEnd('/')
@@ -638,32 +771,75 @@ class MainActivity : Activity() {
         return raw
     }
 
+    private class GatewayHttpException(val statusCode: Int, detail: String) :
+        java.io.IOException("Niblit gateway HTTP $statusCode: $detail")
+
+    private fun restoreRememberedSession() {
+        val saved = rememberedSession.load() ?: return
+        hostInput.setText(saved.host)
+        task("Verifying encrypted remembered session…") {
+            try {
+                val profile = request(saved.host, saved.token, "/mobile/me")
+                runOnUiThread {
+                    if (token != null) return@runOnUiThread
+                    token = saved.token
+                    operatorName = profile.optString("name", "mobile-operator")
+                    isAdmin = profile.optString("role", "viewer").lowercase() in
+                        listOf("owner", "admin", "administrator", "superadmin")
+                    accountStatus.text = "Signed in: $operatorName\nRole: " + profile.optString("role", "viewer")
+                    banner.text = "Connected · remembered Client Portal session"
+                    showTab(TAB_CHAT)
+                    refreshHome()
+                    loadModels()
+                    refreshDoctor()
+                }
+            } catch (exc: GatewayHttpException) {
+                if (exc.statusCode == 401) rememberedSession.clear()
+                throw exc
+            }
+        }
+    }
+
     private fun request(host: String, access: String?, path: String, body: JSONObject? = null): JSONObject {
         val connection = (URL(host + path).openConnection() as HttpsURLConnection).apply {
             connectTimeout = 12000
-            readTimeout = when { path.endsWith("/chat") -> 240000; path.contains("/doctor") || path.contains("/repair") -> 60000; else -> 25000 }
+            readTimeout = when {
+                path.endsWith("/chat") -> 240000
+                path.contains("/doctor") || path.contains("/repair") -> 60000
+                else -> 25000
+            }
             instanceFollowRedirects = false
-            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Accept", "application/json; charset=utf-8")
             if (!access.isNullOrEmpty()) setRequestProperty("Authorization", "Bearer " + access)
             if (body != null) {
                 requestMethod = "POST"
                 doOutput = true
-                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
         }
         return try {
             val code = connection.responseCode
-            require(code in 200..299) { "Niblit gateway HTTP $code" }
-            JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-        } finally { connection.disconnect() }
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            val responseText = String(bytes, Charsets.UTF_8)
+            if (code !in 200..299) {
+                val detail = runCatching { JSONObject(responseText).optString("detail") }
+                    .getOrDefault("")
+                    .ifBlank { connection.responseMessage ?: "Request was refused" }
+                throw GatewayHttpException(code, detail)
+            }
+            if (responseText.isBlank()) JSONObject() else JSONObject(responseText)
+        } finally {
+            connection.disconnect()
+        }
     }
 
     private fun task(message: String, action: () -> Unit) {
         activeOperations += 1
         runOnUiThread {
             setActivityState("busy")
-            banner.text = "â—Œ  " + message
+            banner.text = "◌  " + message
         }
         work.execute {
             try {
@@ -676,7 +852,23 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     activeOperations = (activeOperations - 1).coerceAtLeast(0)
                     setActivityState("failure")
-                    banner.text = "âœ•  " + (exc.message ?: "Private gateway unavailable")
+                    val http = exc as? GatewayHttpException
+                    if (http?.statusCode == 401 && token != null) {
+                        token = null
+                        isAdmin = false
+                        sessionId = null
+                        proposalId = null
+                        proposalHash = null
+                        rememberedSession.clear()
+                        if (::accountStatus.isInitialized) accountStatus.text = "Session expired - sign in again"
+                        showTab(TAB_SETTINGS)
+                    }
+                    banner.text = when (http?.statusCode) {
+                        401 -> "Session expired or not authenticated. Sign in again."
+                        403 -> "Access denied (403): ${http.message}. Session retained; check gateway policy and account role."
+                        503 -> "Gateway reached, but Core, Cloud or Client Portal is unavailable (503). Session retained."
+                        else -> "Request failed: " + (exc.message ?: "Private gateway unavailable")
+                    }
                     Toast.makeText(this, banner.text, Toast.LENGTH_LONG).show()
                 }
             }
@@ -687,7 +879,7 @@ class MainActivity : Activity() {
         val user = usernameInput.text.toString().trim()
         val password = passwordInput.text.toString()
         if (user.length !in 3..80 || password.length < 12) {
-            banner.text = "Username 3â€“80 characters; password 12 characters minimum."
+            banner.text = "Username 3–80 characters; password 12 characters minimum."
             return
         }
         if (signup && (confirmInput.text.toString() != password || !workspaceAck.isChecked)) {
@@ -696,29 +888,32 @@ class MainActivity : Activity() {
         }
         val body = JSONObject().put("username", user).put("password", password)
         if (signup) body.put("shared_workspace_acknowledged", true)
-        task(if (signup) "Requesting admin approvalâ€¦" else "Signing inâ€¦") {
+        task(if (signup) "Requesting admin approval…" else "Signing in…") {
             val response = request(host, null,
                 if (signup) "/mobile/signup" else "/mobile/login", body)
             val newToken = if (signup) null else response.getString("session_token")
             val profile = if (newToken == null) null else request(host, newToken, "/mobile/me")
+            if (newToken != null) {
+                rememberedSession.save(host, newToken, response.optLong("expires_in", 28800L))
+            }
             runOnUiThread {
                 passwordInput.setText("")
                 confirmInput.setText("")
                 if (signup) {
-                    banner.text = "â— Approval requested Â· Administrator review required"
+                    banner.text = "● Approval requested · Administrator review required"
                 } else {
                     token = newToken
                     operatorName = user
                     isAdmin = (profile?.optString("role","viewer") ?: "viewer").lowercase() in
                         listOf("owner","admin","administrator","superadmin")
-                    accountStatus.text = "â— Signed in: " + user +
+                    accountStatus.text = "● Signed in: " + user +
                         "\nRole: " + profile?.optString("role","viewer") +
                         "\nAccount ID: " + profile?.optString("account_id","unavailable")
-                    banner.text = "â— Connected Â· Client Portal"
+                    banner.text = "● Connected · Client Portal"
                     history.clear()
                     messages.removeAllViews()
                     bubble("assistant", "Welcome back, $user. Your desktop AI is available through this private connection.")
-                    showTab(TAB_HOME)
+                    showTab(TAB_CHAT)
                     refreshHome()
                     loadModels()
                     refreshDoctor()
@@ -731,25 +926,34 @@ class MainActivity : Activity() {
         val access = token ?: return
         val host = try { base() } catch (exc: Exception) { banner.text = exc.message; return }
         token = null; isAdmin = false; sessionId = null
+        rememberedSession.clear()
         proposalId = null; proposalHash = null
         history.clear()
-        accountStatus.text = "â— Signed out"
+        accountStatus.text = "● Signed out"
         homeStatus.text = "Sign in to see your desktop's live status."
         messages.removeAllViews()
         bubble("assistant", "Signed out. Sign in to access Niblit.")
         showTab(TAB_SETTINGS)
-        task("Signing outâ€¦") {
+        task("Signing out…") {
             try { request(host, access, "/mobile/logout", JSONObject()) }
-            finally { runOnUiThread { banner.text = "â— Signed out" } }
+            finally { runOnUiThread { banner.text = "● Signed out" } }
         }
     }
 
     private fun refreshHome() {
         val access = token ?: run { homeStatus.text = "Sign in to connect."; return }
         val host = try { base() } catch (exc: Exception) { banner.text = exc.message; return }
-        task("Checking Niblit servicesâ€¦") {
+        task("Checking Niblit services…") {
             val system = request(host, access, "/mobile/system")
-            val sessions = request(host, access, "/mobile/trading/sessions")
+            val overview = request(host, access, "/market/overview")
+            val session = overview.optJSONObject("session")
+            val sessions = JSONObject().put("sessions", JSONArray())
+            if (session != null && session.optString("session_id").isNotBlank()) {
+                sessions.getJSONArray("sessions").put(JSONObject()
+                    .put("id", session.optString("session_id"))
+                    .put("state", session.optString("status"))
+                    .put("symbol", session.optString("symbol")))
+            }
             runOnUiThread {
                 if (token != access) return@runOnUiThread
                 isAdmin = system.optBoolean("demo_controls_available")
@@ -772,7 +976,7 @@ class MainActivity : Activity() {
             val row = arr.optJSONObject(i) ?: continue
             if (row.optString("state") == "active") {
                 sessionId = row.optString("id")
-                active.add(row.optString("symbol") + " Â· Active")
+                active.add(row.optString("symbol") + " · Active")
             }
         }
         sessionStatus.text = if (active.isEmpty()) "No active demo sessions" else active.joinToString("\n")
@@ -829,7 +1033,7 @@ class MainActivity : Activity() {
             .setMessage("The desktop supervisor will verify the exact live Cloud process, interpreter, command line, listener and health endpoint, then repair only its PID/identity records. Cloud will not restart and loaded models will remain in memory.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Repair verified identity") { _, _ ->
-                task("Reconciling verified Cloud identityâ€¦") {
+                task("Reconciling verified Cloud identity…") {
                     request(host, access, "/mobile/doctor/repair", JSONObject().put("action", "reconcile-cloud-identity"))
                     runOnUiThread { banner.text = "OK - Cloud identity reconciled without restart"; refreshDoctor() }
                 }
@@ -838,16 +1042,31 @@ class MainActivity : Activity() {
     private fun refreshSessions() {
         val access = token ?: run { showTab(TAB_SETTINGS); return }
         val host = try { base() } catch (exc: Exception) { banner.text = exc.message; return }
-        task("Refreshing MT5 sessionâ€¦") {
-            val data = request(host, access, "/mobile/trading/sessions")
-            runOnUiThread { if (token == access) updateSessions(data) }
+        task("Refreshing Core Market Desk session…") {
+            val overview = request(host, access, "/market/overview")
+            val session = overview.optJSONObject("session")
+            val mapped = JSONObject().put("sessions", JSONArray())
+            if (session != null && session.optString("session_id").isNotBlank()) {
+                mapped.getJSONArray("sessions").put(JSONObject()
+                    .put("id", session.optString("session_id"))
+                    .put("state", session.optString("status"))
+                    .put("symbol", session.optString("symbol")))
+            }
+            runOnUiThread {
+                if (token != access) return@runOnUiThread
+                updateSessions(mapped)
+                if (session == null) {
+                    sessionStatus.text = "No active Core session. Demo activation remains locked pending signed P-256 approval."
+                }
+                banner.text = "● Market Desk session state refreshed"
+            }
         }
     }
 
     private fun loadModels() {
         val access = token ?: return
         val host = try { base() } catch (exc: Exception) { banner.text = exc.message; return }
-        task("Discovering loaded desktop GGUF modelsâ€¦") {
+        task("Discovering loaded desktop GGUF models…") {
             val data = request(host, access, "/mobile/models")
             val arr = data.optJSONArray("data") ?: JSONArray()
             val found = mutableListOf<String>()
@@ -886,7 +1105,7 @@ class MainActivity : Activity() {
         send.isEnabled = false
         prompt.setText("")
         bubble("user",message)
-        task("Niblit is thinkingâ€¦") {
+        task("Niblit is thinking…") {
             try {
                 val result = request(host,access,"/mobile/chat",payload)
                 val reply = result.optJSONArray("choices")?.optJSONObject(0)
@@ -908,21 +1127,28 @@ class MainActivity : Activity() {
     private fun refreshMarkets() {
         val access = token ?: run { showTab(TAB_SETTINGS); return }
         val host = try { base() } catch (exc: Exception) { banner.text = exc.message; return }
-        task("Refreshing market observationsâ€¦") {
-            val data = request(host,access,"/mobile/observations")
-            val arr = data.optJSONArray("observers") ?: JSONArray()
+        task("Refreshing Core Market Desk…") {
+            val overview = request(host, access, "/market/overview")
+            val catalog = request(host, access, "/market/strategies")
+            val arr = catalog.optJSONArray("strategies") ?: JSONArray()
             val found = mutableListOf<String>()
             for (i in 0 until arr.length()) {
                 val row = arr.optJSONObject(i) ?: continue
-                found.add(row.optString("symbol") + " Â· " + row.optString("adapter") +
-                          " Â· " + row.optString("side","wait"))
+                found.add(row.optString("strategy_id", row.optString("id", "strategy")) +
+                    " · " + row.optString("status", "unknown"))
             }
+            val account = overview.optJSONObject("account") ?: JSONObject()
+            val policy = overview.optJSONObject("policy") ?: JSONObject()
             runOnUiThread {
                 if (token != access) return@runOnUiThread
                 markets.clear(); markets.addAll(found)
                 (marketSpinner.adapter as ArrayAdapter<*>).notifyDataSetChanged()
-                marketDetails.text = found.size.toString() + " market observations; no orders implied."
-                banner.text = "â— Market observations refreshed"
+                marketDetails.text = found.size.toString() + " Core strategies" +
+                    "\nMarket data: " + overview.optString("data_status", "unknown") +
+                    "\nAccount: " + (if (account.optBoolean("connected")) "verified" else account.optString("error", "unavailable")) +
+                    "\nExecution policy: " + policy.optString("execution_mode", "unknown") +
+                    " · demo only: " + policy.optBoolean("demo_only", false)
+                banner.text = "● Authenticated Core Market Desk refreshed"
             }
         }
     }
@@ -930,45 +1156,41 @@ class MainActivity : Activity() {
     private fun refreshVenues() {
         val access = token ?: run { showTab(TAB_SETTINGS); return }
         val host = try { base() } catch (exc: Exception) { banner.text = exc.message; return }
-        task("Reading venue state from Coreâ€¦") {
-            val overview = request(host, access, "/mobile/venues/overview")
-            val positions = request(host, access, "/mobile/venues/mt5/positions")
-            val market = request(host, access, "/mobile/venues/mt5/market?symbol=BTCUSDm&timeframe=M15&count=30")
+        task("Reading authenticated Core Market Desk…") {
+            val overview = request(host, access, "/market/overview")
+            val account = request(host, access, "/market/account")
+            val positions = request(host, access, "/market/positions")
             runOnUiThread {
                 if (token != access) return@runOnUiThread
-                val venues = overview.optJSONObject("venues") ?: JSONObject()
-                val mt5 = venues.optJSONObject("mt5") ?: JSONObject()
-                val freq = venues.optJSONObject("freqtrade") ?: JSONObject()
-                val binance = venues.optJSONObject("binance") ?: JSONObject()
-                val tick = market.optJSONObject("tick") ?: JSONObject()
+                val accountState = overview.optJSONObject("account") ?: JSONObject()
+                val mt5 = account.optJSONObject("mt5") ?: JSONObject()
+                val exposure = overview.optJSONObject("exposure") ?: JSONObject()
+                val policy = overview.optJSONObject("policy") ?: JSONObject()
                 venueStatus.text = buildString {
-                    append("MT5: ").append(mt5.optString("status", "unknown"))
-                    append(" Â· ").append(mt5.optString("account_classification", "?"))
-                    append("\nBalance: ").append(mt5.optString("currency", ""))
-                    append(' ').append(mt5.optDouble("balance", 0.0))
-                    append("  Equity: ").append(mt5.optDouble("equity", 0.0))
-                    append("\nPositions: ").append(mt5.optInt("open_positions", 0))
-                    append("  Live execution: ").append(mt5.optString("live_execution", "DISABLED"))
-                    append("\nFreqtrade: dry-run ").append(freq.optBoolean("reachable"))
-                    append("  Binance Spot Testnet data: ")
-                    append(binance.optJSONObject("spot")?.optString("market_data", "?") ?: "?")
-                    append("\nBTCUSDm bid ").append(tick.optDouble("bid", 0.0))
-                    append(" ask ").append(tick.optDouble("ask", 0.0))
-                    append("\nQuote age: ").append(tick.optDouble("age_seconds", 0.0))
-                    append("s (")
-                    append(if (tick.optBoolean("fresh")) "fresh" else "STALE â€” execution blocked")
-                    append(")")
+                    append("Core Market API: connected")
+                    append("\nPortal role: ").append(account.optJSONObject("operator")?.optString("role", "owner") ?: "authenticated")
+                    append("\nBroker account: ").append(if (accountState.optBoolean("connected")) "verified" else "NOT BOUND")
+                    append("\nAccount mode: ").append(accountState.optString("mode", "unknown"))
+                    if (!accountState.optString("error").isNullOrBlank()) {
+                        append("\nBinding: ").append(accountState.optString("error"))
+                    }
+                    append("\nMT5 telemetry: ").append(if (mt5.optBoolean("connected")) "connected" else mt5.optString("error", "unavailable"))
+                    append("\nPolicy: ").append(policy.optString("execution_mode", "observe"))
+                    append(" · demo only: ").append(policy.optBoolean("demo_only", true))
+                    append("\nOpen positions (Core-owned): ").append(exposure.optInt("open_positions", 0))
+                    append(" · broker projection: ").append(if (exposure.optBoolean("available")) "available" else "unavailable")
+                    append("\nDispatch: disabled by default · paper backend")
                 }
                 val rows = positions.optJSONArray("positions") ?: JSONArray()
-                venuePositions.text = if (rows.length() == 0) "No open demo positions." else
+                venuePositions.text = if (rows.length() == 0) "No Core-owned open positions. Broker position enumeration remains separately gated." else
                     (0 until rows.length()).joinToString("\n") { i ->
                         val p = rows.optJSONObject(i) ?: return@joinToString ""
-                        "â€¢ " + p.optString("symbol") + " " + p.optString("side") +
-                            " " + p.optDouble("volume", 0.0) + " @ " + p.optDouble("price_open", 0.0) +
-                            "\n   P/L " + p.optDouble("profit", 0.0) +
-                            "  SL " + p.optDouble("sl", 0.0) + "  TP " + p.optDouble("tp", 0.0)
+                        "• " + p.optString("symbol") + " " + p.optString("side") +
+                            " " + p.optDouble("volume", 0.0) + " @ " + p.optDouble("entry_price", 0.0) +
+                            "\n   State " + p.optString("state", "unknown") +
+                            " · SL " + p.optDouble("stop_loss", 0.0) + " · TP " + p.optDouble("take_profit", 0.0)
                     }
-                banner.text = "â— Venue state loaded from Core"
+                banner.text = "● Market Desk data loaded through authenticated gateway"
             }
         }
     }
@@ -982,7 +1204,7 @@ class MainActivity : Activity() {
             .put("stop_distance", 250.0).put("take_profit_distance", 500.0)
             .put("max_spread_points", 2000).put("requested_by", operatorName)
             .put("note", "mobile governed demo proposal")
-        task("Core is building the proposalâ€¦") {
+        task("Core is building the proposal…") {
             val result = request(host, access, "/mobile/venues/mt5/intents", body)
             val plan = result.optJSONObject("plan") ?: JSONObject()
             runOnUiThread {
@@ -996,48 +1218,15 @@ class MainActivity : Activity() {
                     "\nRisk: " + plan.optDouble("risk_usd", 0.0) + " " +
                     (plan.optJSONObject("account")?.optString("currency") ?: "") +
                     "  R:R " + plan.optDouble("reward_risk", 0.0) +
-                    "\nNo order submitted. Approve to execute."
-                banner.text = "â— Proposal ready for review"
+                    "\nNo order submitted. Dispatch remains locked pending signed P-256 approval."
+                banner.text = "● Proposal ready for review"
             }
         }
     }
 
     private fun approveAndExecuteVenue() {
-        val access = token ?: run { showTab(TAB_SETTINGS); return }
-        if (!isAdmin) { banner.text = "Administrator approval required"; return }
-        val intent = venueIntentId
-        val hash = venueIntentHash
-        if (intent.isNullOrBlank() || hash.isNullOrBlank()) {
-            banner.text = "Create a proposal first"
-            return
-        }
-        val host = try { base() } catch (exc: Exception) { banner.text = exc.message; return }
-        val proof = JSONObject().put("operator", operatorName).put("plan_hash", hash)
-        AlertDialog.Builder(this)
-            .setTitle("Approve and execute this demo trade?")
-            .setMessage("Core will revalidate the account, quote freshness, spread, risk and the exact " +
-                "approved plan before submitting to the MT5 demo broker. Live trading is disabled.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Approve & execute") { _, _ ->
-                task("Approving with Coreâ€¦") {
-                    request(host, access, "/mobile/venues/mt5/intents/$intent/approve", proof)
-                    val result = request(host, access, "/mobile/venues/mt5/intents/$intent/execute", proof)
-                    val execution = result.optJSONObject("execution") ?: JSONObject()
-                    runOnUiThread {
-                        if (token != access) return@runOnUiThread
-                        venueTrade.text = "Intent " + intent +
-                            "\nState: " + result.optString("state") +
-                            "\nBroker retcode: " + execution.optInt("retcode", -1) +
-                            "\nOrder ticket: " + execution.optLong("order_ticket", 0L) +
-                            "\nDeal ticket: " + execution.optLong("deal_ticket", 0L) +
-                            "\nFill price: " + execution.optDouble("fill_price", 0.0) +
-                            "\nPosition verified: " + execution.optBoolean("position_verified", false)
-                        banner.text = "â— Demo execution: " + result.optString("state")
-                        venueIntentId = null; venueIntentHash = null
-                        refreshVenues()
-                    }
-                }
-            }.show()
+        banner.text = "Demo dispatch is locked: signed, single-use P-256 Core approval is not yet implemented."
+        venueTrade.text = "Proposal remains non-dispatching. No broker request was sent."
     }
 
     private fun explainMarket() {
@@ -1046,89 +1235,66 @@ class MainActivity : Activity() {
         showTab(TAB_CHAT)
     }
 
-    private fun scope(): JSONObject {
-        fun decimal(field: EditText) =
-            field.text.toString().trim().toDouble().also { require(it.isFinite()) }
-        fun number(field: EditText) = field.text.toString().trim().toInt()
-        return JSONObject().put("symbol",symbol.text.toString().trim())
-            .put("volume_lots",decimal(volume)).put("minutes",number(minutes))
-            .put("max_trades",number(entries)).put("max_positions",number(positions))
-            .put("risk_pct",decimal(riskPercent)).put("risk_cash",decimal(riskCash))
-    }
-
     private fun tradeAction(action: String) {
+        if (action == "activate") {
+            banner.text = "Demo activation is locked pending signed, single-use P-256 Core approval."
+            return
+        }
         val access = token ?: run { banner.text = "Sign in first"; showTab(TAB_SETTINGS); return }
-        if (!isAdmin) { banner.text = "Administrator approval required for demo controls"; return }
+        if (!isAdmin) { banner.text = "Administrator authorization required"; return }
         val host = try { base() } catch (exc: Exception) { banner.text = exc.message; return }
-        val payload = try {
-            when (action) {
-                "activate" -> JSONObject()
-                    .put("id",proposalId ?: error("Propose reviewed settings first"))
-                    .put("spec_hash",proposalHash ?: error("Missing proposal fingerprint"))
-                "stop" -> JSONObject().put("id",sessionId ?: JSONObject.NULL)
-                else -> scope()
-            }
-        } catch (exc: Exception) { banner.text = exc.message; return }
-        if (action in listOf("activate","stop")) {
-            AlertDialog.Builder(this)
-                .setTitle(if(action=="activate")"Activate MT5 DEMO session?" else "Stop demo session?")
-                .setMessage(if(action=="activate")
-                    "Niblit may submit demo orders only when its strategies and broker rules qualify. Real-money trading is not enabled."
-                    else "This prevents further entries. An existing broker-open position may remain under its SL/TP.")
-                .setNegativeButton("Cancel",null)
-                .setPositiveButton(if(action=="activate")"Activate" else "Stop") { _, _ ->
-                    submitTrade(host,access,action,payload)
-                }.show()
-        } else submitTrade(host,access,action,payload)
-    }
-
-    private fun submitTrade(host: String, access: String, action: String, body: JSONObject) {
-        task("Niblit demo " + action + "â€¦") {
-            val result = request(host,access,"/mobile/trading/"+action,body)
-            runOnUiThread {
-                if (token != access) return@runOnUiThread
-                when (action) {
-                    "readiness" -> {
-                        proposalId = null; proposalHash = null
-                        val arr = result.optJSONArray("blockers") ?: JSONArray()
-                        val reasons = (0 until arr.length()).joinToString("\n") { i ->
-                            arr.optJSONObject(i)?.let { "â€¢ " + it.optString("reason") } ?: ""
-                        }
-                        tradeStatus.text = "Eligible: " + result.optBoolean("activation_eligible") +
-                            "\n" + reasons.ifEmpty { "No readiness blockers." }
-                    }
-                    "propose" -> {
-                        proposalId = result.optString("id")
-                        proposalHash = result.optString("spec_hash")
-                        tradeStatus.text = "Proposed: " + result.optString("symbol") +
-                            "\nDuration: " + result.optInt("duration_seconds") +
-                            " seconds\nReview the scope, then explicitly activate."
-                    }
-                    "activate" -> {
-                        sessionId = result.optString("id")
-                        proposalId = null; proposalHash = null
-                        tradeStatus.text = "Demo session: " + result.optString("state") +
-                            "\nExpires (Unix): " + result.optDouble("expires")
-                    }
-                    "stop" -> {
-                        sessionId = null
-                        tradeStatus.text = "Session: " + result.optString("state") +
-                            "\nExisting broker positions may remain protected."
-                    }
+        when (action) {
+            "readiness" -> task("Checking authenticated demo readiness…") {
+                val account = request(host, access, "/market/account")
+                val policy = request(host, access, "/market/policy")
+                val controls = account.optJSONObject("controls") ?: JSONObject()
+                val mt5 = account.optJSONObject("mt5") ?: JSONObject()
+                runOnUiThread {
+                    if (token != access) return@runOnUiThread
+                    tradeStatus.text = "Broker account: " + (if (account.optBoolean("connected")) "verified" else "not bound") +
+                        "\nMode: " + account.optString("mode", "unknown") +
+                        "\nMT5 telemetry: " + (if (mt5.optBoolean("connected")) "connected" else mt5.optString("error", "unavailable")) +
+                        "\nDelivery: " + controls.optString("delivery_blocker", "not verified") +
+                        "\nPolicy: " + policy.optString("execution_mode", "observe") +
+                        "\nDispatch: paper by default; not authorized"
+                    banner.text = "● Core readiness checked; dispatch remains locked"
                 }
-                banner.text = "â— Niblit demo " + action + " accepted"
-                refreshSessions()
             }
+            "propose" -> task("Running recorded market observation…") {
+                val selected = symbol.text.toString().trim().ifBlank { "BTCUSDm" }
+                val body = JSONObject()
+                    .put("source", "recorded")
+                    .put("symbols", JSONArray().put(selected))
+                    .put("timeframe", "15m")
+                    .put("bars", 300)
+                val result = request(host, access, "/market/observe", body)
+                val evaluations = result.optJSONArray("evaluations") ?: JSONArray()
+                val opportunities = result.optJSONArray("opportunities") ?: JSONArray()
+                val errors = result.optJSONArray("errors") ?: JSONArray()
+                runOnUiThread {
+                    if (token != access) return@runOnUiThread
+                    tradeStatus.text = "Observation: " + selected +
+                        "\nEvaluations: " + evaluations.length() +
+                        " · signals: " + opportunities.length() +
+                        " · data errors: " + errors.length() +
+                        "\nNo order or session activation was requested."
+                    banner.text = "● Market observation completed without dispatch"
+                }
+            }
+            "stop" -> task("Stopping Core observation workers…") {
+                val result = request(host, access, "/market/session/stop", JSONObject())
+                runOnUiThread {
+                    if (token != access) return@runOnUiThread
+                    sessionId = null
+                    sessionStatus.text = "Observation workers stopped. Open broker positions are untouched."
+                    tradeStatus.text = result.optString("detail", "Observation workers stopped.")
+                    banner.text = "● Core observers stopped; no broker position was closed"
+                }
+            }
+            else -> banner.text = "Unsupported Market Desk action"
         }
     }
 
-    override fun onDestroy() {
-        pulseAnimator?.cancel()
-        token = null
-        history.clear()
-        work.shutdownNow()
-        super.onDestroy()
-    }
 }
 
 

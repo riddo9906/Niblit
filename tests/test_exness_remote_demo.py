@@ -41,7 +41,7 @@ def service(tmp_path,monkeypatch):
     return s,api,terminal
 
 
-def prepare(s):return s.dispatch('prepare',{'symbol':'BTCUSDm','side':'buy','limits':configured_limits(),'position':None})
+def prepare(s):return s.dispatch('prepare',{'symbol':'BTCUSDm','side':'buy','limits':configured_limits()|{'max_entries':3},'position':None})
 
 
 @pytest.mark.parametrize('field,value',[('trade_mode',2),('trade_mode',1),('login',999),('server','Exness-MT5Trial11'),('company','other')])
@@ -268,7 +268,7 @@ def test_unaffordable_structural_stop_is_rejected_not_squeezed(service):
     s,api,t=service
     with pytest.raises(ValueError,match='minimum volume exceeds risk budget'):
         s.dispatch('prepare',{'symbol':'BTCUSDm','side':'buy',
-                   'limits':configured_limits()|{'risk_cash':.001},'position':None})
+                   'limits':configured_limits()|{'risk_cash':.001,'max_entries':3},'position':None})
     assert not api.sent
 
 
@@ -381,7 +381,7 @@ def test_larger_demo_still_blocks_live_and_default_and_missing_guard(service,tmp
     original,api,t=service
     s=demo.DemoService(original.cfg,tmp_path/'scoped-volume',api,max_volume=.10)
     s.bridge.snapshot('BTCUSDm');s.bridge.snapshot('BTCUSDm')
-    limits=configured_limits()|{'max_volume':.05}
+    limits=configured_limits()|{'max_volume':.05,'max_entries':3}
     p=s.dispatch('prepare',{'symbol':'BTCUSDm','side':'buy','limits':limits})
     with pytest.raises(PermissionError):s.orders.confirm(p['ticket'])
     body=p['intent']
@@ -395,7 +395,7 @@ def test_broker_step_rounds_down_under_reviewed_maximum(service,tmp_path):
     old,api,t=service
     s=demo.DemoService(old.cfg,tmp_path/'step-volume',api,max_volume=.10)
     s.bridge.snapshot('BTCUSDm');s.bridge.snapshot('BTCUSDm')
-    p=s.dispatch('prepare',{'symbol':'BTCUSDm','side':'buy','limits':configured_limits()|{'max_volume':.055}})
+    p=s.dispatch('prepare',{'symbol':'BTCUSDm','side':'buy','limits':configured_limits()|{'max_volume':.055,'max_entries':3}})
     assert p['intent']['volume']==.05
 
 
@@ -419,8 +419,8 @@ def test_broker_minimum_above_old_cap_is_supported_only_after_review(service,tmp
     s=demo.DemoService(old.cfg,tmp_path/'minimum-volume',api,max_volume=.10)
     s.bridge.snapshot('BTCUSDm');s.bridge.snapshot('BTCUSDm')
     with pytest.raises(ValueError):
-        s.dispatch('prepare',{'symbol':'BTCUSDm','side':'buy','limits':configured_limits()})
-    p=s.dispatch('prepare',{'symbol':'BTCUSDm','side':'buy','limits':configured_limits()|{'max_volume':.10}})
+        s.dispatch('prepare',{'symbol':'BTCUSDm','side':'buy','limits':configured_limits()|{'max_entries':3}})
+    p=s.dispatch('prepare',{'symbol':'BTCUSDm','side':'buy','limits':configured_limits()|{'max_volume':.10,'max_entries':3}})
     assert p['intent']['volume']==.10
     assert not api.sent
 

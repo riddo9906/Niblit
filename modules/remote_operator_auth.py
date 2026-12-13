@@ -1,14 +1,14 @@
 """Fail-closed remote operator identity and Android asymmetric approval protocol.
 
 This module is not an HTTP route and must only be called from Core's trusted
-operator UI seam. Tailscale identity is obtained from LocalAPI WhoIs for direct
-tailnet peers, or from Tailscale Serve identity headers when the backend is
-loopback-only and Serve is the configured proxy. Caller-supplied identity
-strings are never accepted as proof.
+operator UI seam. Android device identity is obtained exclusively from the
+Windows Tailscale LocalAPI WhoIs result for a direct tailnet peer. Tailscale
+Serve user headers are never accepted as an Android device/node identity.
 """
 from __future__ import annotations
 
 import hashlib
+import hmac
 import ipaddress
 import json
 import secrets
@@ -35,6 +35,7 @@ class VerifiedOperatorIdentity:
     node_id: str
     node_name: str
     source: str
+    peer_ip: str = ""
 
 
 def _same_origin(request: Any) -> bool:
@@ -74,19 +75,21 @@ def resolve_verified_tailscale_identity(
     localapi_whois: Callable[[str], Mapping[str, Any]] | None = None,
     serve_proxy_configured: bool = False,
     allowed_logins: frozenset[str] | set[str] = frozenset(),
+    raise_localapi_errors: bool = False,
 ) -> VerifiedOperatorIdentity | None:
     """Resolve identity from trusted infrastructure, never from request args.
 
-    Direct Tailscale peers require a server-side LocalAPI WhoIs callback.
-    Serve headers are accepted only for loopback peers when Serve is statically
-    configured as the sole reverse proxy and the backend binds loopback.
+    Only direct CGNAT tailnet peers resolved through server-side LocalAPI WhoIs
+    are eligible. Loopback and Tailscale Serve headers cannot identify an
+    enrolled Android device and are always rejected here.
     """
     headers = request.headers
     if any(headers.get(name) for name in FORWARDED_HEADERS):
         return None
     if not _same_origin(request):
         return None
-    peer_text = request.client.host if request.client else ""
+    client = request.client
+    peer_text = client.host if client else ""
     try:
         peer = ipaddress.ip_address(peer_text)
     except ValueError:
@@ -97,24 +100,25 @@ def resolve_verified_tailscale_identity(
         if localapi_whois is None:
             return None
         try:
-            record = localapi_whois(str(peer))
+            peer_port = getattr(client, "port", None)
+            if peer_port is not None:
+                peer_address = f"[{peer}]:{int(peer_port)}" if peer.version == 6 else f"{peer}:{int(peer_port)}"
+                if not 0 <= int(peer_port) <= 65535:
+                    return None
+            else:
+                peer_address = str(peer)
+            record = localapi_whois(peer_address)
             login = str(record.get("user_login") or "").strip().casefold()
             node_id = str(record.get("node_id") or "").strip()
             node_name = str(record.get("node_name") or "").strip()
             if not login or not node_id or not node_name:
                 return None
-            identity = VerifiedOperatorIdentity(login, node_id, node_name, "tailscale_localapi_whois")
+            identity = VerifiedOperatorIdentity(login, node_id, node_name, "tailscale_localapi_whois", str(peer))
         except Exception:
+            if raise_localapi_errors:
+                raise RuntimeError("tailscale_localapi_whois_unavailable") from None
             return None
-    elif peer.is_loopback and serve_proxy_configured:
-        # Tailscale Serve strips incoming copies of these headers and writes
-        # authenticated values. Backend must remain loopback-only.
-        login = str(headers.get("tailscale-user-login") or "").strip().casefold()
-        node_id = "tailscale-serve:" + login
-        node_name = str(headers.get("tailscale-user-name") or "").strip()
-        if not login or not node_id or not node_name:
-            return None
-        identity = VerifiedOperatorIdentity(login, node_id, node_name, "tailscale_serve_identity_headers")
+    # No loopback/Serve fallback: it cannot prove the Android device Node.ID.
     if identity is None:
         return None
     allow = {str(item).strip().casefold() for item in allowed_logins if str(item).strip()}
@@ -141,25 +145,41 @@ def _contains_self_approval(value: Any) -> bool:
         return any(_contains_self_approval(item) for item in value)
     return isinstance(value, str) and value.strip().casefold() == "niblit.approve"
 
-def canonical_challenge_message(challenge: Mapping[str, Any], decision: str) -> bytes:
+def canonical_challenge_message(
+    challenge: Mapping[str, Any],
+    decision: str,
+    *,
+    signed_at: int | None = None,
+    signer_public_key_fingerprint: str = "",
+) -> bytes:
+    """Canonical v2 signature input; endpoint and peer identity are first-class fields."""
+    peer = challenge.get("tailscale_peer")
     payload = {
-        "protocol": "niblit.android-approval.v1",
+        "protocol": "niblit.android-approval.v2",
         "challenge_id": str(challenge["challenge_id"]),
-        "action_digest": str(challenge["action_digest"]),
-        "scope": str(challenge["scope"]),
-        "workspace_root": str(challenge["workspace_root"]),
-        "tailscale_node_id": str(challenge["tailscale_node_id"]),
-        "operator_identity": str(challenge["operator_identity"]),
         "issued_at": int(challenge["issued_at"]),
         "expires_at": int(challenge["expires_at"]),
         "nonce": str(challenge["nonce"]),
-        "decision": decision,
+        "operator_id": str(challenge.get("operator_id") or challenge["operator_identity"]),
+        "device_id": str(challenge.get("device_id") or challenge["tailscale_node_id"]),
+        "tailscale_peer": dict(peer) if isinstance(peer, Mapping) else {},
+        "operator_identity": str(challenge["operator_identity"]),
+        "tailscale_node_id": str(challenge["tailscale_node_id"]),
+        "scope": str(challenge["scope"]),
+        "workspace_root": str(challenge["workspace_root"]),
+        "action_digest": str(challenge["action_digest"]),
+        "endpoint_url": str(challenge.get("endpoint_url") or ""),
+        "tunnel_target": str(challenge.get("tunnel_target") or ""),
+        "target_digest": str(challenge.get("target_digest") or ""),
+        "decision": str(decision),
+        "signer_public_key_fingerprint": str(signer_public_key_fingerprint or "").lower(),
+        "signed_at": int(signed_at if signed_at is not None else challenge["issued_at"]),
     }
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
 class AndroidApprovalChallengeService:
-    """One-shot challenge verifier; Android private key never leaves Android Keystore."""
+    """ECDSA P-256 challenge verifier with optional durable, atomic single-use state."""
 
     def __init__(
         self,
@@ -168,14 +188,28 @@ class AndroidApprovalChallengeService:
         confirmation_sink: Callable[[VerifiedOperatorIdentity, Mapping[str, Any]], bool],
         ttl_seconds: int = 120,
         clock: Callable[[], float] = time.time,
+        challenge_store: Any = None,
     ) -> None:
         self._public_key_resolver = public_key_resolver
         self._confirmation_sink = confirmation_sink
         self._ttl = max(15, min(int(ttl_seconds), 300))
         self._clock = clock
+        self._challenge_store = challenge_store
         self._lock = threading.RLock()
         self._pending: dict[str, dict[str, Any]] = {}
         self._consumed: set[str] = set()
+
+    def _get_challenge(self, challenge_id: str) -> tuple[dict[str, Any] | None, str]:
+        if self._challenge_store is not None:
+            record = self._challenge_store.get(challenge_id)
+            if record is None:
+                return None, "missing"
+            return dict(record["challenge"]), str(record["state"])
+        with self._lock:
+            challenge = self._pending.get(challenge_id)
+            if challenge is None:
+                return None, "consumed" if challenge_id in self._consumed else "missing"
+            return dict(challenge), "pending"
 
     def create_challenge(
         self,
@@ -184,6 +218,9 @@ class AndroidApprovalChallengeService:
         action: Mapping[str, Any],
         scope: str,
         workspace_root: str,
+        endpoint_url: str | None = None,
+        tunnel_target: str | None = None,
+        target_digest: str | None = None,
     ) -> dict[str, Any]:
         if _contains_protected_position(action):
             return {"ok": False, "reason": "protected_position_excluded", "backend_default": "paper", "dispatched": False}
@@ -191,10 +228,30 @@ class AndroidApprovalChallengeService:
         if _contains_self_approval(action) or normalized_scope in {"niblit.approve", "trading.demo.dispatch", "trading.live.dispatch"}:
             return {"ok": False, "reason": "scope_not_eligible_for_remote_operator_approval", "backend_default": "paper", "dispatched": False}
         try:
-            self._public_key_resolver(identity.login, identity.node_id)
+            public_der = self._public_key_resolver(identity.login, identity.node_id)
+            public_key = serialization.load_der_public_key(public_der)
+            if not isinstance(public_key, ec.EllipticCurvePublicKey) or not isinstance(public_key.curve, ec.SECP256R1):
+                raise ValueError("android_key_must_be_ecdsa_p256")
         except Exception:
             return {"ok": False, "reason": "android_authenticator_not_enrolled", "backend_default": "paper", "dispatched": False}
+        endpoint = str(endpoint_url if endpoint_url is not None else action.get("endpoint_url") or "")
+        target = str(tunnel_target if tunnel_target is not None else action.get("tunnel_target") or "")
+        target_hash = str(target_digest if target_digest is not None else action.get("target_digest") or "")
+        if endpoint:
+            expected_target_hash = hashlib.sha256(json.dumps(
+                {"endpoint_url": endpoint, "tunnel_target": target},
+                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            ).encode("utf-8")).hexdigest()
+            if not target or not target_hash or not hmac.compare_digest(expected_target_hash, target_hash):
+                return {"ok": False, "reason": "endpoint_target_binding_invalid", "backend_default": "paper", "dispatched": False}
         now = int(self._clock())
+        peer = {
+            "peer_ip": str(identity.peer_ip or ""),
+            "login": str(identity.login),
+            "node_id": str(identity.node_id),
+            "node_name": str(identity.node_name),
+            "source": str(identity.source),
+        }
         challenge = {
             "challenge_id": "andr-" + uuid.uuid4().hex,
             "action_digest": hashlib.sha256(json.dumps(dict(action), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest(),
@@ -202,12 +259,24 @@ class AndroidApprovalChallengeService:
             "workspace_root": str(workspace_root),
             "tailscale_node_id": identity.node_id,
             "operator_identity": identity.login,
+            "operator_id": identity.login,
+            "device_id": identity.node_id,
+            "tailscale_peer": peer,
+            "endpoint_url": endpoint,
+            "tunnel_target": target,
+            "target_digest": target_hash,
             "issued_at": now,
             "expires_at": now + self._ttl,
             "nonce": secrets.token_urlsafe(32),
         }
-        with self._lock:
-            self._pending[challenge["challenge_id"]] = challenge
+        try:
+            if self._challenge_store is not None:
+                self._challenge_store.create(challenge)
+            else:
+                with self._lock:
+                    self._pending[challenge["challenge_id"]] = challenge
+        except Exception:
+            return {"ok": False, "reason": "challenge_state_persistence_failed", "backend_default": "paper", "dispatched": False}
         return {
             "ok": True,
             "challenge": dict(challenge),
@@ -215,13 +284,24 @@ class AndroidApprovalChallengeService:
                 "title": "Niblit operator approval",
                 "action": str(scope)[:120],
                 "workspace": str(workspace_root),
+                "endpoint_url": endpoint,
+                "tunnel_target": target,
+                "target_digest": target_hash,
                 "action_digest_prefix": challenge["action_digest"][:16],
                 "expires_at": challenge["expires_at"],
-                "decisions": ["approve_once", "deny"],
+                "decisions": ["approve", "reject"],
                 "backend_default": "paper",
                 "dispatched": False,
             },
         }
+
+    def cancel_challenge(self, challenge_id: str) -> bool:
+        if self._challenge_store is not None:
+            return bool(self._challenge_store.cancel(challenge_id, int(self._clock())))
+        with self._lock:
+            challenge = self._pending.pop(challenge_id, None)
+            self._consumed.add(challenge_id)
+            return challenge is not None
 
     def verify_response(
         self,
@@ -230,49 +310,102 @@ class AndroidApprovalChallengeService:
         challenge_id: str,
         decision: str,
         signature_der_b64: str,
+        signed_at: int | None = None,
+        signer_public_key_fingerprint: str | None = None,
     ) -> dict[str, Any]:
         import base64
-        if decision not in {"approve_once", "deny"}:
+        if decision not in {"approve", "reject", "approve_once", "deny"}:
             return {"ok": False, "reason": "invalid_decision", "operator_confirmed": False, "dispatched": False}
-        with self._lock:
-            challenge = self._pending.get(challenge_id)
-            if challenge is None or challenge_id in self._consumed:
-                return {"ok": False, "reason": "challenge_missing_or_consumed", "operator_confirmed": False, "dispatched": False}
-            if self._clock() >= challenge["expires_at"]:
-                self._pending.pop(challenge_id, None)
-                self._consumed.add(challenge_id)
-                return {"ok": False, "reason": "challenge_expired", "operator_confirmed": False, "dispatched": False}
-            if identity.login != challenge["operator_identity"] or identity.node_id != challenge["tailscale_node_id"]:
-                return {"ok": False, "reason": "tailscale_identity_mismatch", "operator_confirmed": False, "dispatched": False}
-            try:
-                public_der = self._public_key_resolver(identity.login, identity.node_id)
-                public_key = serialization.load_der_public_key(public_der)
-                if not isinstance(public_key, ec.EllipticCurvePublicKey):
-                    raise ValueError("wrong key type")
-                signature = base64.b64decode(signature_der_b64, validate=True)
-                public_key.verify(signature, canonical_challenge_message(challenge, decision), ec.ECDSA(hashes.SHA256()))
-            except Exception:
-                return {"ok": False, "reason": "authenticator_signature_invalid", "operator_confirmed": False, "dispatched": False}
-            self._consumed.add(challenge_id)
-            self._pending.pop(challenge_id, None)
+        approved_decision = decision in {"approve", "approve_once"}
+        stored_decision = "approve_once" if approved_decision else "deny"
+        challenge, state = self._get_challenge(challenge_id)
+        if challenge is None or state != "pending":
+            return {"ok": False, "reason": "challenge_missing_or_consumed", "operator_confirmed": False, "dispatched": False}
+        now = int(self._clock())
+        if now >= int(challenge["expires_at"]):
+            if self._challenge_store is not None:
+                self._challenge_store.expire(challenge_id, now)
+            else:
+                with self._lock:
+                    self._pending.pop(challenge_id, None)
+                    self._consumed.add(challenge_id)
+            return {"ok": False, "reason": "challenge_expired", "operator_confirmed": False, "dispatched": False}
+        peer = challenge.get("tailscale_peer") if isinstance(challenge.get("tailscale_peer"), Mapping) else {}
+        if (
+            identity.login.casefold() != str(challenge["operator_identity"]).casefold()
+            or identity.node_id != challenge["tailscale_node_id"]
+            or identity.login.casefold() != str(challenge.get("operator_id") or "").casefold()
+            or identity.node_id != str(challenge.get("device_id") or "")
+            or str(peer.get("node_id") or "") != identity.node_id
+            or str(peer.get("source") or "") != identity.source
+            or (identity.peer_ip and str(peer.get("peer_ip") or "") != identity.peer_ip)
+        ):
+            return {"ok": False, "reason": "tailscale_identity_mismatch", "operator_confirmed": False, "dispatched": False}
+        if signed_at is None or not signer_public_key_fingerprint:
+            return {"ok": False, "reason": "signed_response_metadata_required", "operator_confirmed": False, "dispatched": False}
+        signed_at = int(signed_at)
+        if signed_at < int(challenge["issued_at"]) - 30 or signed_at > min(int(challenge["expires_at"]), now + 30):
+            return {"ok": False, "reason": "signed_response_timestamp_invalid", "operator_confirmed": False, "dispatched": False}
+        try:
+            public_der = self._public_key_resolver(identity.login, identity.node_id)
+            public_key = serialization.load_der_public_key(public_der)
+            if not isinstance(public_key, ec.EllipticCurvePublicKey) or not isinstance(public_key.curve, ec.SECP256R1):
+                raise ValueError("wrong key type")
+            fingerprint = hashlib.sha256(bytes(public_der)).hexdigest()
+            if not hmac.compare_digest(fingerprint, str(signer_public_key_fingerprint).strip().lower()):
+                raise ValueError("signer fingerprint mismatch")
+            signature = base64.b64decode(signature_der_b64, validate=True)
+            message = canonical_challenge_message(
+                challenge, decision, signed_at=signed_at,
+                signer_public_key_fingerprint=fingerprint,
+            )
+            public_key.verify(signature, message, ec.ECDSA(hashes.SHA256()))
+        except Exception:
+            return {"ok": False, "reason": "authenticator_signature_invalid", "operator_confirmed": False, "dispatched": False}
 
-        if decision == "deny":
-            return {"ok": True, "approved": False, "decision": "deny", "operator_confirmed": False, "dispatched": False}
-        # Trusted Core UI callback is the only route into operator confirmation.
+        if self._challenge_store is not None:
+            consumed = self._challenge_store.consume(
+                challenge_id, nonce=str(challenge["nonce"]), now=now,
+                decision=stored_decision, signer_fingerprint=fingerprint,
+            )
+            if consumed != "consumed":
+                reason = "challenge_expired" if consumed == "expired" else "challenge_missing_or_consumed"
+                return {"ok": False, "reason": reason, "operator_confirmed": False, "dispatched": False}
+        else:
+            with self._lock:
+                live = self._pending.get(challenge_id)
+                if live is None or challenge_id in self._consumed:
+                    return {"ok": False, "reason": "challenge_missing_or_consumed", "operator_confirmed": False, "dispatched": False}
+                self._consumed.add(challenge_id)
+                self._pending.pop(challenge_id, None)
+
+        if not approved_decision:
+            return {"ok": True, "approved": False, "decision": decision, "operator_confirmed": False, "backend_default": "paper", "dispatched": False}
         assertion = {
             "challenge_id": challenge_id,
             "action_digest": challenge["action_digest"],
             "scope": challenge["scope"],
             "workspace_root": challenge["workspace_root"],
             "operator_identity": identity.login,
+            "operator_id": identity.login,
             "tailscale_node_id": identity.node_id,
+            "device_id": identity.node_id,
+            "tailscale_peer": dict(challenge["tailscale_peer"]),
+            "endpoint_url": challenge["endpoint_url"],
+            "tunnel_target": challenge["tunnel_target"],
+            "target_digest": challenge["target_digest"],
+            "signer_public_key_fingerprint": fingerprint,
+            "signed_at": signed_at,
             "issuer_channel": "core_operator_ui",
             "operator_confirmed": True,
             "single_use": True,
+            "decision": "approve_once",
+            "backend_default": "paper",
+            "dispatched": False,
         }
         if not self._confirmation_sink(identity, assertion):
             return {"ok": False, "reason": "core_confirmation_sink_refused", "operator_confirmed": False, "dispatched": False}
-        return {"ok": True, "approved": True, "decision": "approve_once", **assertion, "backend_default": "paper", "dispatched": False}
+        return {"ok": True, "approved": True, **assertion, "backend_default": "paper", "dispatched": False}
 
 
 class AndroidKeyEnrollmentRegistry:

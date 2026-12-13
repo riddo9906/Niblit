@@ -1,15 +1,15 @@
-"""Tailscale permission routing & Android approval authenticator challenge flow.
+"""Legacy in-memory HMAC harness for tests.
 
-Bridges remote Tailscale peer/identity checks and Android authenticator
-challenge/response prompts into Core's operator confirmation path while
-preserving paper-trading defaults, position 622748453 exclusion, and
-fail-closed single-use consumption.
+Production Android approval uses ECDSA P-256 and durable single-use challenge
+state in remote_operator_auth / remote_operator_bridge. This module remains a
+small deterministic compatibility harness for unit tests only.
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
 import ipaddress
+import json
 import threading
 import time
 import uuid
@@ -134,6 +134,12 @@ class AndroidApprovalChallenge:
     issued_at: float
     expires_at: float
     nonce: str
+    operator_id: str = ""
+    device_id: str = ""
+    tailscale_peer_json: str = "{}"
+    endpoint_url: str = ""
+    tunnel_target: str = ""
+    target_digest: str = ""
     backend_default: str = "paper"
     dispatched: bool = False
 
@@ -160,6 +166,10 @@ class AndroidApprovalAuthenticator:
         operator_identity: str,
         ttl_seconds: int | None = None,
         now_ts: float | None = None,
+        endpoint_url: str = "",
+        tunnel_target: str = "",
+        target_digest: str = "",
+        tailscale_peer: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         raw_pos = str(action_payload.get("position_id") or "")
         if raw_pos == PROTECTED_POSITION_ID:
@@ -177,10 +187,38 @@ class AndroidApprovalAuthenticator:
                 "dispatched": False,
             }
 
+        endpoint = str(endpoint_url or action_payload.get("endpoint_url") or "")
+        target = str(tunnel_target or action_payload.get("tunnel_target") or "")
+        target_hash = str(target_digest or action_payload.get("target_digest") or "")
+        if endpoint:
+            parsed_endpoint = urlsplit(endpoint)
+            parsed_target = urlsplit(target)
+            if (parsed_endpoint.scheme.lower() != "https" or not parsed_endpoint.hostname
+                    or parsed_endpoint.username or parsed_endpoint.password or parsed_endpoint.query
+                    or parsed_endpoint.fragment or parsed_endpoint.path not in ("", "/")
+                    or parsed_endpoint.port not in (None, 443)
+                    or parsed_target.scheme.lower() != "http"
+                    or parsed_target.hostname not in {"127.0.0.1", "localhost", "::1"}
+                    or parsed_target.port != 8795 or parsed_target.username or parsed_target.password
+                    or parsed_target.path not in ("", "/") or parsed_target.query or parsed_target.fragment):
+                return {"ok": False, "reason": "endpoint_target_not_private_gemini_mcp", "backend_default": "paper", "dispatched": False}
+            endpoint = f"https://{parsed_endpoint.hostname.lower().rstrip('.') }"
+            expected_target_hash = hashlib.sha256(json.dumps(
+                {"endpoint_url": endpoint, "tunnel_target": "http://127.0.0.1:8795"},
+                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            ).encode("utf-8")).hexdigest()
+            if not target_hash or not hmac.compare_digest(target_hash, expected_target_hash):
+                return {"ok": False, "reason": "endpoint_target_digest_mismatch", "backend_default": "paper", "dispatched": False}
+            target = "http://127.0.0.1:8795"
+            action_payload = dict(action_payload)
+            action_payload.update({"endpoint_url": endpoint, "tunnel_target": target, "target_digest": target_hash})
         now = time.time() if now_ts is None else float(now_ts)
         ttl = self._default_ttl_seconds if ttl_seconds is None else max(5, int(ttl_seconds))
-        canonical_bytes = repr(sorted(action_payload.items())).encode("utf-8")
+        canonical_bytes = json.dumps(action_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         digest = hashlib.sha256(canonical_bytes).hexdigest()
+        peer_payload = dict(tailscale_peer or {"login": operator_identity, "node_id": tailscale_node})
+        if peer_payload.get("login") != operator_identity or peer_payload.get("node_id") != tailscale_node:
+            return {"ok": False, "reason": "tailscale_peer_binding_mismatch", "backend_default": "paper", "dispatched": False}
         challenge_id = f"andr-{uuid.uuid4().hex[:16]}"
         nonce = uuid.uuid4().hex
         challenge = AndroidApprovalChallenge(
@@ -193,6 +231,12 @@ class AndroidApprovalAuthenticator:
             issued_at=now,
             expires_at=now + ttl,
             nonce=nonce,
+            operator_id=operator_identity,
+            device_id=tailscale_node,
+            tailscale_peer_json=json.dumps(peer_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False),
+            endpoint_url=endpoint,
+            tunnel_target=target,
+            target_digest=target_hash,
         )
         with self._lock:
             self._challenges[challenge_id] = challenge
@@ -211,6 +255,12 @@ class AndroidApprovalAuthenticator:
                 "workspace_root": workspace_root,
                 "tailscale_node": tailscale_node,
                 "operator_identity": operator_identity,
+                "operator_id": operator_identity,
+                "device_id": tailscale_node,
+                "tailscale_peer": peer_payload,
+                "endpoint_url": endpoint,
+                "tunnel_target": target,
+                "target_digest": target_hash,
                 "action_digest_prefix": digest[:16],
                 "actions": ["approve_once", "deny"],
                 "backend_default": "paper",
@@ -230,10 +280,25 @@ class AndroidApprovalAuthenticator:
             challenge = self._challenges.get(challenge_id)
         if challenge is None:
             raise KeyError(f"Unknown challenge_id: {challenge_id}")
-        message = (
-            f"{challenge.challenge_id}|{challenge.action_digest}|{challenge.scope}|"
-            f"{responder_node}|{responder_identity}|{decision}|{challenge.nonce}"
-        ).encode("utf-8")
+        payload = {
+            "challenge_id": challenge.challenge_id,
+            "issued_at": int(challenge.issued_at),
+            "expires_at": int(challenge.expires_at),
+            "nonce": challenge.nonce,
+            "operator_id": challenge.operator_id,
+            "device_id": challenge.device_id,
+            "tailscale_peer": json.loads(challenge.tailscale_peer_json),
+            "action_digest": challenge.action_digest,
+            "scope": challenge.scope,
+            "workspace_root": challenge.workspace_root,
+            "endpoint_url": challenge.endpoint_url,
+            "tunnel_target": challenge.tunnel_target,
+            "target_digest": challenge.target_digest,
+            "responder_node": responder_node,
+            "responder_identity": responder_identity,
+            "decision": decision,
+        }
+        message = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         return hmac.new(self._signing_key, message, hashlib.sha256).hexdigest()
 
     def verify_and_consume_response(
@@ -277,7 +342,7 @@ class AndroidApprovalAuthenticator:
                     "backend_default": "paper",
                     "dispatched": False,
                 }
-            if current > challenge.expires_at:
+            if current >= challenge.expires_at:
                 self._challenges.pop(challenge_id, None)
                 self._consumed_ids.add(challenge_id)
                 return {
@@ -288,7 +353,8 @@ class AndroidApprovalAuthenticator:
                     "backend_default": "paper",
                     "dispatched": False,
                 }
-            if responder_node != challenge.tailscale_node or responder_identity != challenge.operator_identity:
+            if (responder_node != challenge.tailscale_node or responder_identity != challenge.operator_identity
+                    or responder_node != challenge.device_id or responder_identity != challenge.operator_id):
                 return {
                     "ok": False,
                     "approved": False,

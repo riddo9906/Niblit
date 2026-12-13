@@ -1,55 +1,66 @@
-# Niblit AI Mobile v0.2.1 — Android debug APK
+# Niblit AIOS Android v0.5.2
 
-Niblit AI Mobile is a native Android frontend connected to the existing Windows-hosted Core, local models and Client Portal account system. **This is a signed debug build for personal device testing, not a Play Store release.** It does not include or control the MT5/Freqtrade trading engines.
+Native Android companion for the Windows-hosted Niblit Core, Cloud inference runtime and private mobile gateway. This is a debug APK for personal device testing, not a Play Store release.
 
-## Build completed on 21 November 2026
+## Release identity
 
-- APK: `D:\NiblitAIOS\releases\mobile\niblit-ai-v0.2.1-debug.apk`
-- Source: `android\NiblitMobile\app\src\main\java\ai\niblit\mobile\MainActivity.kt`
-- Android package `ai.niblit.mobile`, version **0.2.1**, versionCode **3**
-- Minimum Android 8 (API 26); targets API 35
-- Kotlin/Gradle `assembleDebug`: **BUILD SUCCESSFUL**
-- Android APK Signature v2 verification: **passed**
-- SHA-256: `52904AE3C69C05C385F13D9D4F9C748C3AA96E60B1F64FE7BD20A97EF86C7BCE`
-- Backend gateway unit tests: **6 passed** (`niblit-cloud-server/tests/test_mobile_gateway.py`).
-- Physical installation, touch layout and ChatGPT-like interaction testing: **NOT DONE**; no Android phone was connected to ADB.
+- Package: `ai.niblit.mobile`
+- Version: `0.5.2` (versionCode `9`)
+- Minimum Android: API 26
+- Target / compile SDK: 35 / 35
+- Build: Java 17, Gradle 8.9, Android SDK Platform 35
+- Release artifact: `D:\NiblitAIOS\releases\mobile\NiblitAIOS-Android-v0.5.2-r50-debug.apk`
 
-## New AI-app layout
+## Android workspace
 
-- **Chat:** branded welcome, quick prompts, model selector, role-labelled conversation bubbles and a message composer.
-- **Markets:** separate read-only market-observation list and evidence-grounded AI briefs.
-- **Account:** Client Portal login, registration with administrator approval, sign out and account ID.
-- Recent chat context is passed to the model as the last 10 prior messages plus the new prompt, bounded to 24 in-memory messages.
-- Session credentials and conversations are not persisted to device storage. The APK has only the INTERNET permission.
-- Never embeds broker credentials, mobile tokens, API secrets or trading execution.
+- Chat-first agentic workspace with a six-destination bottom bar: Home, Chat, Agents, Market Desk, Doctor and Settings.
+- Native GGUF model selection and chat routed through the desktop mobile gateway.
+- Active conversation controls, including New chat.
+- Agent & Capability Hub for Core, inference, cognition, Lean Algorithms, Market Desk and tool integrations.
+- Market Desk for read-only observations, MT5 demo status, governed proposals and explicitly confirmed demo actions; live trading is not enabled by this mobile surface.
+- System Doctor for dependency and managed-service identity diagnostics. Safe Cloud identity reconciliation is exposed only when the server reports it is allowed.
+- Appearance settings include translucent glass surfaces, a persistent 0–90% transparency slider, ambient colour layers and a pulsing Niblit watermark/logo.
 
-## Connect your phone
+## Connectivity and identity
 
-1. Ensure the phone has **Tailscale** and is signed in to the **same private tailnet** as the PC.
-2. On the phone, open **https://niblit.example-tailnet.ts.net/mobile/apk** to download the APK through the private HTTPS gateway. You can alternatively copy the APK from the Windows path above by USB/Bluetooth.
-3. Open the downloaded APK in your trusted file manager and allow that manager to install it. This is a **debug** app for personal device testing only.
-4. Open **Niblit AI → Account** and enter this private HTTPS Gateway URL: `https://niblit.example-tailnet.ts.net`
-5. Sign in with an already approved Niblit Client Portal account. Registration requests require administrator approval.
-6. Navigate to **Chat**, refresh the local model list and send a message. Test short and multi-turn chats. Navigate to **Markets** to view read-only observations and request an advisory.
+The Android client connects only to the private HTTPS gateway, normally:
 
-The Tailscale HTTPS endpoint is **tailnet-only**, not an Internet-public deployment. The desktop proxy forwards to the loopback mobile gateway at `http://127.0.0.1:8214`. The gateway was started and responded `GET /mobile/` → HTTP 200, unauthenticated `/mobile/models` and `/mobile/me` → HTTP 401. The tailnet HTTPS URL likewise returned 200/401. The desktop Core continues at port 5200.
+`https://niblit.example-tailnet.ts.net`
 
-If the desktop gateway is not running after a reboot, start it with:
+The gateway must forward to the loopback mobile service at `127.0.0.1:8214`. The mobile service itself requires loopback requests; do not expose port 8214 directly to the Internet or weaken this check.
+
+- Every authenticated API request uses `Authorization: Bearer <Client Portal session token>`.
+- Login obtains the token from the existing Client Portal; signup remains pending administrator approval.
+- The token and HTTPS gateway origin are persisted encrypted with an Android Keystore AES-GCM key. Passwords are not persisted.
+- The server remains authoritative. The app verifies a remembered token against `/mobile/me` on startup and clears it after HTTP 401 or explicit logout.
+- HTTP 403 is shown as an authorization/policy refusal and does not erase a valid session.
+- HTTP 503 is shown as a gateway/upstream availability failure and does not erase a valid session.
+- Request and response JSON use explicit UTF-8. Error response bodies are decoded as UTF-8 so the actual gateway detail and status can be surfaced.
+- The client does not follow redirects for API requests and accepts only an HTTPS gateway origin without a path, query, fragment or embedded credentials.
+
+## Build
+
+The D-drive toolchain is used; build caches and temporary paths remain on D:
+
 ```powershell
-& 'C:\Users\Riyaad\Documents\GitHub\Niblit\scripts\Start-Niblit-Mobile-Gateway.ps1'
+$env:JAVA_HOME = 'D:\NiblitAIOS\toolchains\android\jdk17'
+$env:ANDROID_HOME = 'D:\NiblitAIOS\toolchains\android\sdk'
+$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+$env:GRADLE_USER_HOME = 'D:\NiblitAIOS\toolchains\android\gradle-home'
+$env:TEMP = 'D:\NiblitAIOS\temp\niblit-android-052'
+$env:TMP = $env:TEMP
+.gradlew.bat --offline --no-daemon --console=plain :app:assembleDebug
 ```
 
-## Rebuild the app
+The resulting APK is written to `app\build\outputs\apk\debug\app-debug.apk`. Copy it to a new versioned release filename; never overwrite an existing release artifact.
 
-Java 17, Android SDK Platform 35, Build Tools 35 and Gradle 8.9 are already installed under `D:\NiblitAIOS\toolchains\android`. Rebuild with:
-```powershell
-& 'C:\Users\Riyaad\Documents\GitHub\Niblit\scripts\Build-Niblit-Android.ps1'
-```
-The script uses the D-drive toolchain and writes only a new or bit-for-bit matching v0.2.1 APK to the versioned release path. Increase versionCode/name and release artifact filename before changing this version again.
+## Gateway checks and status semantics
 
-## Remaining mobile acceptance
+- `GET /mobile/health` is an unauthenticated loopback health check.
+- `GET /mobile/me` without a bearer token must return HTTP 401; this is expected and confirms the authentication boundary is active.
+- HTTP 403 can indicate that a request did not arrive through the private loopback proxy or that the authenticated Client Portal role lacks the requested administrative permission. It must not be bypassed by the app.
+- HTTP 503 indicates that the mobile gateway or an upstream dependency such as Core, Cloud inference or Client Portal is unavailable. The Doctor view is the supported diagnostic path.
 
-- Install and launch on the actual Android device; verify appearance, keyboard, scroll/bubble usability and account approval flow.
-- Verify both 3B and 14B model replies, multi-turn context, gateway reconnection and logout.
-- Verify market observations and advisory error handling when Core/Freqtrade is unavailable.
-- The Android gateway does not expose trade submission, execution grants, or position closing. Live trading validation is separate and remains incomplete.
+## Device acceptance still required
+
+The APK build and static artifact checks do not prove physical-device installation, biometric/device compatibility, an authenticated Client Portal session, model inference, or the complete end-to-end Market Desk workflow. Those require a phone-side install and authenticated acceptance run.

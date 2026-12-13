@@ -138,7 +138,7 @@ def test_actual_gateway_protocol_to_core_route(tmp_path):
             with TestClient(app) as http:
                 result=http.get("/api/trading/sessions").json()["remote_gateway"]
                 assert result["broker_verified"]
-                assert result["gateway_version"] in ("0.2.1","0.2.2","0.3.0","0.3.1","0.3.2","0.3.3","0.4.0")
+                assert result["gateway_version"] in ("0.2.1","0.2.2","0.3.0","0.3.1","0.3.2","0.3.3","0.4.0","0.5.1")
                 assert result["observation"]["history_checkpoint"]>0
                 assert result["execution_enabled"] is False
         finally:

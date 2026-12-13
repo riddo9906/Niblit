@@ -5,6 +5,7 @@ from modules.tailscale_whois_transport import (
     TailscaleLocalAPIWhoIsClient, TailscalePrivateChallengeTransport,
     parse_localapi_whois_payload, resolve_tailscale_operator_permission,
 )
+from modules.remote_operator_auth import resolve_verified_tailscale_identity
 
 
 def _headers(**extra):
@@ -23,9 +24,33 @@ def test_parse_and_query_localapi_whois_with_cgnat_validation():
     client = TailscaleLocalAPIWhoIsClient(command_runner=runner)
     assert client.query_whois("100.100.20.30")["user_login"] == "operator@example.com"
     assert calls[0][0:3] == ["tailscale", "debug", "localapi"]
+    assert calls[0][4] == "v0/whois?addr=100.100.20.30"
     import pytest
     with pytest.raises(ValueError, match="peer_not_in_tailscale_cgnat"):
         client.query_whois("192.0.2.4")
+
+
+def test_whois_uses_the_actual_remote_host_and_port_when_available():
+    request = SimpleNamespace(client=SimpleNamespace(host="100.100.20.30", port=41641), headers=_headers())
+    seen = []
+    identity = resolve_verified_tailscale_identity(
+        request, allowed_logins={"operator@example.com"},
+        localapi_whois=lambda address: seen.append(address) or {
+            "user_login": "operator@example.com", "node_id": "node-1", "node_name": "pixel",
+        },
+    )
+    assert identity and identity.node_id == "node-1"
+    assert seen == ["100.100.20.30:41641"]
+
+
+def test_localapi_timeout_is_classified_and_fails_closed():
+    import subprocess
+    import pytest
+    def timeout_runner(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs.get("timeout", 1))
+    client = TailscaleLocalAPIWhoIsClient(command_runner=timeout_runner, timeout_seconds=1)
+    with pytest.raises(RuntimeError, match="tailscale_localapi_timeout"):
+        client.query_whois("100.100.20.30:41641")
 
 
 def test_direct_whois_permission_and_header_origin_boundaries():
@@ -57,14 +82,13 @@ def test_direct_whois_permission_and_header_origin_boundaries():
     )["reason"] == "forbidden_remote_scope"
 
 
-def test_loopback_serve_requires_explicit_proxy_and_allowlist():
+def test_loopback_and_serve_headers_never_identify_an_android_device():
     args = dict(headers=_headers(**{"tailscale-user-login": "Operator@Example.com",
                                     "tailscale-user-name": "Operator"}),
                 peer_ip="127.0.0.1", scope="operator.command.execute",
                 allowed_logins={"operator@example.com"})
     assert resolve_tailscale_operator_permission(**args)["ok"] is False
-    allowed = resolve_tailscale_operator_permission(**args, serve_proxy_configured=True)
-    assert allowed["ok"] and allowed["identity"].source == "tailscale_serve_identity_headers"
+    assert resolve_tailscale_operator_permission(**args, serve_proxy_configured=True)["ok"] is False
     assert resolve_tailscale_operator_permission(
         **{**args, "headers": _headers(**{"tailscale-user-login": "other@example.com",
                                           "tailscale-user-name": "Other"})},
@@ -108,7 +132,12 @@ def test_remote_transport_wrapper_revalidates_response_peer_before_bridge():
     wrapper = RemoteOperatorApprovalTransport(transport=transport, bridge=Bridge())
     identity = VerifiedOperatorIdentity("operator@example.com", "n-1", "pixel", "tailscale_localapi_whois")
     assert wrapper.send_to_verified_identity(
-        identity, {"challenge": {"challenge_id": "c1"}, "prompt": {"decisions": ["approve_once", "deny"]}})
+        identity, {"challenge": {
+            "challenge_id": "c1", "operator_id": "operator@example.com",
+            "device_id": "n-1", "tailscale_node_id": "n-1",
+            "tailscale_peer": {"node_id": "n-1", "login": "operator@example.com",
+                           "node_name": "pixel", "peer_ip": "", "source": "tailscale_localapi_whois"},
+        }, "prompt": {"decisions": ["approve", "reject"]}})
     assert deliveries
     from types import SimpleNamespace
     request = SimpleNamespace(client=SimpleNamespace(host="100.100.20.30"), headers=_headers())

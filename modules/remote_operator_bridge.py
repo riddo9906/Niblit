@@ -5,7 +5,8 @@ The Core owner supplies trusted identity resolution, challenge delivery and the
 Core operator-UI confirmation callback. Disabled unless explicitly enabled.
 """
 from __future__ import annotations
-import hashlib,ipaddress,json,os,sqlite3,threading,time,uuid
+import hashlib,ipaddress,json,os,secrets,sqlite3,threading,time,uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any,Callable,Mapping
 from cryptography.hazmat.primitives import serialization
@@ -19,7 +20,174 @@ DEFAULT_REGISTRY=Path(r"D:\NiblitAIOS\data\remote-operator\android-public-keys.s
 ENABLE_ENV="NIBLIT_REMOTE_OPERATOR_AUTH_ENABLED"
 
 
-class EnrollmentError(ValueError):pass
+class EnrollmentError(ValueError):
+    pass
+
+
+DEFAULT_CHALLENGE_STATE = Path(r"D:\NiblitAIOS\data\remote-operator\approval-challenges.sqlite3")
+
+
+class DurableApprovalChallengeStore:
+    """D:-resident WAL store; BEGIN IMMEDIATE makes nonce consumption atomic."""
+
+    def __init__(self, path: Path = DEFAULT_CHALLENGE_STATE):
+        self.path = Path(path)
+        if self.path.drive.lower() != "d:":
+            raise ValueError("challenge_state_must_be_on_d_drive")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self._connect()) as db:
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS approval_challenges (
+                    challenge_id TEXT PRIMARY KEY,
+                    challenge_json TEXT NOT NULL,
+                    nonce_sha256 TEXT NOT NULL,
+                    issued_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('pending','consumed','expired')),
+                    created_at INTEGER NOT NULL,
+                    consumed_at INTEGER,
+                    decision TEXT,
+                    signer_fingerprint TEXT
+                )"""
+            )
+            db.execute("CREATE INDEX IF NOT EXISTS idx_approval_challenges_state ON approval_challenges(state, expires_at)")
+            db.execute("""CREATE TABLE IF NOT EXISTS approval_challenge_audit (
+                audit_id INTEGER PRIMARY KEY AUTOINCREMENT, challenge_id TEXT,
+                event_type TEXT NOT NULL, result TEXT NOT NULL, event_at INTEGER NOT NULL,
+                previous_hash TEXT NOT NULL, entry_hash TEXT NOT NULL UNIQUE,
+                payload_json TEXT NOT NULL)""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS approval_challenge_audit_no_update
+                BEFORE UPDATE ON approval_challenge_audit BEGIN
+                SELECT RAISE(ABORT, 'immutable_approval_audit'); END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS approval_challenge_audit_no_delete
+                BEFORE DELETE ON approval_challenge_audit BEGIN
+                SELECT RAISE(ABORT, 'immutable_approval_audit'); END""")
+
+    def _connect(self):
+        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db.execute("PRAGMA busy_timeout=10000")
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=FULL")
+        return db
+
+    def create(self, challenge: Mapping[str, Any]) -> None:
+        payload = json.dumps(dict(challenge), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        nonce_hash = hashlib.sha256(str(challenge["nonce"]).encode("utf-8")).hexdigest()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute(
+                    """INSERT INTO approval_challenges
+                       (challenge_id,challenge_json,nonce_sha256,issued_at,expires_at,state,created_at)
+                       VALUES(?,?,?,?,?,'pending',?)""",
+                    (str(challenge["challenge_id"]), payload, nonce_hash,
+                     int(challenge["issued_at"]), int(challenge["expires_at"]), int(time.time())),
+                )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+
+    def get(self, challenge_id: str) -> dict[str, Any] | None:
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT challenge_json,state FROM approval_challenges WHERE challenge_id=?",
+                (str(challenge_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        return {"challenge": json.loads(row[0]), "state": str(row[1])}
+
+    def record_audit(self, challenge_id: str | None, event_type: str, result: str, now: int) -> None:
+        payload = {"challenge_id": challenge_id, "event_type": str(event_type),
+                   "result": str(result), "event_at": int(now)}
+        payload_json = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute("SELECT entry_hash FROM approval_challenge_audit ORDER BY audit_id DESC LIMIT 1").fetchone()
+                previous = str(row[0]) if row else "0" * 64
+                entry_hash = hashlib.sha256((previous + "\\n" + payload_json).encode("utf-8")).hexdigest()
+                db.execute("INSERT INTO approval_challenge_audit(challenge_id,event_type,result,event_at,previous_hash,entry_hash,payload_json) VALUES(?,?,?,?,?,?,?)",
+                           (challenge_id, str(event_type), str(result), int(now), previous, entry_hash, payload_json))
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+
+    def audit_events(self) -> list[dict[str, Any]]:
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT audit_id,payload_json,previous_hash,entry_hash FROM approval_challenge_audit ORDER BY audit_id").fetchall()
+        return [{"audit_id": int(row[0]), "payload": json.loads(row[1]),
+                 "previous_hash": str(row[2]), "entry_hash": str(row[3])} for row in rows]
+
+    def expire(self, challenge_id: str, now: int) -> bool:
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                cur = db.execute(
+                    """UPDATE approval_challenges SET state='expired'
+                       WHERE challenge_id=? AND state='pending' AND expires_at<=?""",
+                    (str(challenge_id), int(now)),
+                )
+                db.execute("COMMIT")
+                return cur.rowcount == 1
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+
+    def cancel(self, challenge_id: str, now: int) -> bool:
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                cur = db.execute(
+                    "UPDATE approval_challenges SET state='expired' WHERE challenge_id=? AND state='pending'",
+                    (str(challenge_id),),
+                )
+                db.execute("COMMIT")
+                return cur.rowcount == 1
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+
+    def consume(self, challenge_id: str, *, nonce: str, now: int,
+                decision: str, signer_fingerprint: str) -> str:
+        nonce_hash = hashlib.sha256(str(nonce).encode("utf-8")).hexdigest()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    """SELECT nonce_sha256,expires_at,state FROM approval_challenges
+                       WHERE challenge_id=?""",
+                    (str(challenge_id),),
+                ).fetchone()
+                if row is None:
+                    db.execute("COMMIT")
+                    return "missing"
+                if row[2] != "pending":
+                    db.execute("COMMIT")
+                    return "replayed"
+                if int(now) >= int(row[1]):
+                    db.execute(
+                        "UPDATE approval_challenges SET state='expired' WHERE challenge_id=? AND state='pending'",
+                        (str(challenge_id),),
+                    )
+                    db.execute("COMMIT")
+                    return "expired"
+                if not secrets.compare_digest(str(row[0]), nonce_hash):
+                    db.execute("COMMIT")
+                    return "nonce_mismatch"
+                cur = db.execute(
+                    """UPDATE approval_challenges SET state='consumed',consumed_at=?,
+                       decision=?,signer_fingerprint=?
+                       WHERE challenge_id=? AND state='pending'""",
+                    (int(now), str(decision), str(signer_fingerprint), str(challenge_id)),
+                )
+                db.execute("COMMIT")
+                return "consumed" if cur.rowcount == 1 else "replayed"
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
 
 
 class EnrolledAndroidKeyRegistry:
@@ -50,6 +218,32 @@ class EnrolledAndroidKeyRegistry:
         if not isinstance(key,ec.EllipticCurvePublicKey) or not isinstance(key.curve,ec.SECP256R1):
             raise EnrollmentError("android_key_must_be_ecdsa_p256")
         return hashlib.sha256(bytes(public_key_der)).hexdigest()
+
+    def enroll_jwk(self, *, identity: VerifiedOperatorIdentity, jwk: Mapping[str, Any],
+        allowed_scopes: tuple[str, ...] | list[str], operator_enrollment_confirmed: bool = False) -> dict[str, Any]:
+        """Enroll a public-only P-256 JWK; private `d` material is never accepted."""
+        import base64
+        if not isinstance(jwk, Mapping) or jwk.get("kty") != "EC" or jwk.get("crv") != "P-256":
+            raise EnrollmentError("android_jwk_must_be_ec_p256")
+        if "d" in jwk:
+            raise EnrollmentError("private_jwk_material_forbidden")
+        try:
+            def decode_coordinate(value: Any) -> int:
+                raw = str(value or "")
+                if not raw or any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for ch in raw):
+                    raise ValueError
+                padded = raw + "=" * ((4 - len(raw) % 4) % 4)
+                return int.from_bytes(base64.urlsafe_b64decode(padded.encode("ascii")), "big")
+            numbers = ec.EllipticCurvePublicNumbers(decode_coordinate(jwk.get("x")),
+                                                     decode_coordinate(jwk.get("y")), ec.SECP256R1())
+            public_key = numbers.public_key()
+            public_der = public_key.public_bytes(serialization.Encoding.DER,
+                                                 serialization.PublicFormat.SubjectPublicKeyInfo)
+        except Exception as exc:
+            raise EnrollmentError("invalid_android_p256_jwk") from exc
+        return self.enroll(identity=identity, public_key_der=public_der,
+                           allowed_scopes=allowed_scopes,
+                           operator_enrollment_confirmed=operator_enrollment_confirmed)
 
     def enroll(self,*,identity:VerifiedOperatorIdentity,public_key_der:bytes,
         allowed_scopes:tuple[str,...]|list[str],operator_enrollment_confirmed:bool=False)->dict[str,Any]:
@@ -91,21 +285,30 @@ class RemoteOperatorApprovalBridge:
         deliver_challenge:Callable[[VerifiedOperatorIdentity,Mapping[str,Any]],bool],
         allowed_logins:set[str]|frozenset[str],
         localapi_whois:Callable[[str],Mapping[str,Any]]|None=None,
-        serve_proxy_configured:bool=False,enabled:bool|None=None,clock:Callable[[],float]=time.time):
+        serve_proxy_configured:bool=False,enabled:bool|None=None,clock:Callable[[],float]=time.time,
+        challenge_store:DurableApprovalChallengeStore|None=None):
         configured=os.environ.get(ENABLE_ENV,"").strip().lower() in {"1","true","yes","on"}
         self.enabled=configured if enabled is None else (enabled is True and configured)
         self.registry=registry;self.core_sink=core_operator_ui_confirmation
         self.deliver=deliver_challenge;self.allowed_logins=frozenset(allowed_logins)
-        self.localapi_whois=localapi_whois;self.serve_proxy_configured=serve_proxy_configured
+        self.localapi_whois=localapi_whois;self.serve_proxy_configured=False
+        self.challenge_store=challenge_store
         self.clock=clock
+        self._verified_assertions: dict[str, str] = {}
+        self._verified_assertions_lock = threading.RLock()
         self.service=AndroidApprovalChallengeService(
             public_key_resolver=self._resolve_public_key,
             confirmation_sink=self._confirm_core,
-            clock=clock)
+            clock=clock, challenge_store=challenge_store)
+
+    def record_security_event(self, challenge_id: str | None, event_type: str, result: str) -> None:
+        if self.challenge_store is not None:
+            self.challenge_store.record_audit(challenge_id, event_type, result, int(self.clock()))
 
     def _identity(self,request:Any)->VerifiedOperatorIdentity|None:
         return resolve_verified_tailscale_identity(request,localapi_whois=self.localapi_whois,
-            serve_proxy_configured=self.serve_proxy_configured,allowed_logins=self.allowed_logins)
+            serve_proxy_configured=False,allowed_logins=self.allowed_logins,
+            raise_localapi_errors=True)
 
     def _resolve_public_key(self,login:str,node_id:str)->bytes:
         record=self.registry.get_record(login,node_id)
@@ -122,33 +325,82 @@ class RemoteOperatorApprovalBridge:
             return False
         return self.core_sink(identity,dict(assertion))
 
-    def create_challenge(self,*,request:Any,action:Mapping[str,Any],scope:str,workspace_root:str,challenge_registered:Callable[[Mapping[str,Any]],bool]|None=None)->dict[str,Any]:
+    def create_challenge(self,*,request:Any,action:Mapping[str,Any],scope:str,workspace_root:str,
+        challenge_registered:Callable[[Mapping[str,Any]],bool]|None=None,endpoint_url:str|None=None,
+        tunnel_target:str|None=None,target_digest:str|None=None)->dict[str,Any]:
         if not self.enabled:return {"ok":False,"reason":"remote_operator_auth_disabled","backend_default":"paper","dispatched":False}
-        identity=self._identity(request)
-        if identity is None:return {"ok":False,"reason":"tailscale_operator_identity_unverified","backend_default":"paper","dispatched":False}
+        if self.localapi_whois is None:
+            self.record_security_event(None, "challenge_rejected", "tailscale_localapi_whois_unconfigured")
+            return {"ok":False,"reason":"tailscale_localapi_whois_unconfigured","backend_default":"paper","dispatched":False}
+        try:
+            identity=self._identity(request)
+        except RuntimeError:
+            self.record_security_event(None, "challenge_rejected", "tailscale_localapi_whois_unavailable")
+            return {"ok":False,"reason":"tailscale_localapi_whois_unavailable","backend_default":"paper","dispatched":False}
+        if identity is None:
+            self.record_security_event(None, "challenge_rejected", "tailscale_operator_identity_unverified")
+            return {"ok":False,"reason":"tailscale_operator_identity_unverified","backend_default":"paper","dispatched":False}
         record=self.registry.get_record(identity.login,identity.node_id)
-        if record is None:return {"ok":False,"reason":"android_authenticator_not_enrolled","backend_default":"paper","dispatched":False}
+        if record is None:
+            self.record_security_event(None, "challenge_rejected", "android_authenticator_not_enrolled")
+            return {"ok":False,"reason":"android_authenticator_not_enrolled","backend_default":"paper","dispatched":False}
         scope=str(scope or "").strip().casefold()
-        if scope not in record["allowed_scopes"]:return {"ok":False,"reason":"scope_not_enrolled_for_android_authenticator","backend_default":"paper","dispatched":False}
-        created=self.service.create_challenge(identity=identity,action=action,scope=scope,workspace_root=workspace_root)
+        if scope not in record["allowed_scopes"]:
+            self.record_security_event(None, "challenge_rejected", "scope_not_enrolled_for_android_authenticator")
+            return {"ok":False,"reason":"scope_not_enrolled_for_android_authenticator","backend_default":"paper","dispatched":False}
+        created=self.service.create_challenge(identity=identity,action=action,scope=scope,workspace_root=workspace_root,
+            endpoint_url=endpoint_url,tunnel_target=tunnel_target,target_digest=target_digest)
         if not created.get("ok"):return created
         if challenge_registered is not None:
             try:
                 if challenge_registered(dict(created["challenge"])) is not True:
+                    self.service.cancel_challenge(created["challenge"]["challenge_id"])
                     return {"ok":False,"reason":"core_pending_command_binding_failed","backend_default":"paper","dispatched":False}
             except Exception:
+                self.service.cancel_challenge(created["challenge"]["challenge_id"])
                 return {"ok":False,"reason":"core_pending_command_binding_failed","backend_default":"paper","dispatched":False}
         if not self.deliver(identity,created["challenge"]|{"prompt":created["prompt"]}):
+            self.service.cancel_challenge(created["challenge"]["challenge_id"])
+            self.record_security_event(created["challenge"]["challenge_id"], "challenge_rejected", "android_challenge_delivery_failed")
             return {"ok":False,"reason":"android_challenge_delivery_failed","backend_default":"paper","dispatched":False}
+        self.record_security_event(created["challenge"]["challenge_id"], "challenge_created", "delivered")
         return {"ok":True,"challenge_id":created["challenge"]["challenge_id"],"expires_at":created["challenge"]["expires_at"],"delivered":True,"backend_default":"paper","dispatched":False}
 
-    def submit_response(self,*,request:Any,challenge_id:str,decision:str,signature_der_b64:str)->dict[str,Any]:
+    def cancel_challenge(self, challenge_id: str) -> bool:
+        return self.service.cancel_challenge(challenge_id)
+
+    def consume_verified_assertion(self, assertion: Mapping[str, Any]) -> bool:
+        challenge_id = str(assertion.get("challenge_id") or "")
+        canonical = json.dumps(dict(assertion), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        actual = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        with self._verified_assertions_lock:
+            expected = self._verified_assertions.pop(challenge_id, None)
+        return bool(expected and secrets.compare_digest(expected, actual))
+
+    def submit_response(self,*,request:Any,challenge_id:str,decision:str,signature_der_b64:str,
+        signed_at:int|None=None,signer_public_key_fingerprint:str|None=None)->dict[str,Any]:
         if not self.enabled:return {"ok":False,"reason":"remote_operator_auth_disabled","operator_confirmed":False,"dispatched":False}
-        identity=self._identity(request)
-        if identity is None:return {"ok":False,"reason":"tailscale_operator_identity_unverified","operator_confirmed":False,"dispatched":False}
-        result=self.service.verify_response(identity=identity,challenge_id=challenge_id,decision=decision,signature_der_b64=signature_der_b64)
+        if self.localapi_whois is None:
+            return {"ok":False,"reason":"tailscale_localapi_whois_unconfigured","operator_confirmed":False,"dispatched":False}
+        try:
+            identity=self._identity(request)
+        except RuntimeError:
+            self.record_security_event(challenge_id, "response_rejected", "tailscale_localapi_whois_unavailable")
+            return {"ok":False,"reason":"tailscale_localapi_whois_unavailable","operator_confirmed":False,"dispatched":False}
+        if identity is None:
+            self.record_security_event(challenge_id, "response_rejected", "tailscale_operator_identity_unverified")
+            return {"ok":False,"reason":"tailscale_operator_identity_unverified","operator_confirmed":False,"dispatched":False}
+        result=self.service.verify_response(identity=identity,challenge_id=challenge_id,decision=decision,
+            signature_der_b64=signature_der_b64,signed_at=signed_at,
+            signer_public_key_fingerprint=signer_public_key_fingerprint)
         if result.get("ok") and result.get("approved") and result.get("issuer_channel")!="core_operator_ui":
             return {"ok":False,"reason":"core_confirmation_channel_invalid","operator_confirmed":False,"dispatched":False}
+        self.record_security_event(challenge_id, "response_accepted" if result.get("ok") and result.get("approved") else "response_rejected",
+                                   str(result.get("reason") or result.get("decision") or "approved"))
+        if result.get("ok") and result.get("approved") and result.get("scope") == "mcp.endpoint.update":
+            canonical = json.dumps(dict(result), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            with self._verified_assertions_lock:
+                self._verified_assertions[str(result["challenge_id"])] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return result
 
 
@@ -210,15 +462,19 @@ class PrivateTailscaleChallengeTransport:
         if self._dispatch_hook is not None:
             ident=self._bridge._identity(request)
             if ident is None or not bool(self._dispatch_hook(ident,packet)):
+                self._bridge.cancel_challenge(cid)
                 return {"ok":False,"reason":"private_transport_dispatch_failed","backend_default":"paper","dispatched":False}
         with self._lock:
             self._inflight[cid]=packet
         return {"ok":True,"challenge_id":cid,"expires_at":res["expires_at"],"delivered":True,"backend_default":"paper","dispatched":False}
 
-    def receive_signed_response(self,*,request:Any,challenge_id:str,decision:str,signature_der_b64:str)->dict[str,Any]:
+    def receive_signed_response(self,*,request:Any,challenge_id:str,decision:str,signature_der_b64:str,
+        signed_at:int|None=None,signer_public_key_fingerprint:str|None=None)->dict[str,Any]:
         if not self._peer_allowed(request):
             return {"ok":False,"reason":"private_tailscale_peer_rejected","operator_confirmed":False,"dispatched":False}
-        out=self._bridge.submit_response(request=request,challenge_id=challenge_id,decision=decision,signature_der_b64=signature_der_b64)
+        out=self._bridge.submit_response(request=request,challenge_id=challenge_id,decision=decision,
+            signature_der_b64=signature_der_b64,signed_at=signed_at,
+            signer_public_key_fingerprint=signer_public_key_fingerprint)
         if out.get("ok"):
             with self._lock:
                 self._inflight.pop(challenge_id,None)
@@ -273,7 +529,8 @@ class CorePendingCommandBinding:
             scope=snap["scope"],workspace_root=snap["workspace_root"])
 
     def complete_bound_approval(self,*,request:Any,pending_id:str,challenge_id:str,decision:str,
-        signature_der_b64:str,authorize_fn:Callable[...,dict[str,Any]],adapter:Any,
+        signature_der_b64:str,signed_at:int|None=None,signer_public_key_fingerprint:str|None=None,
+        authorize_fn:Callable[...,dict[str,Any]],adapter:Any,
         transport:PrivateTailscaleChallengeTransport|None=None)->dict[str,Any]:
         with self._lock:
             rec=self._pending.get(pending_id)
@@ -287,9 +544,11 @@ class CorePendingCommandBinding:
             snap=dict(rec)
 
         verified=(transport.receive_signed_response(request=request,challenge_id=challenge_id,
-            decision=decision,signature_der_b64=signature_der_b64)
+            decision=decision,signature_der_b64=signature_der_b64,signed_at=signed_at,
+            signer_public_key_fingerprint=signer_public_key_fingerprint)
             if transport is not None else self._bridge.submit_response(request=request,
-            challenge_id=challenge_id,decision=decision,signature_der_b64=signature_der_b64))
+            challenge_id=challenge_id,decision=decision,signature_der_b64=signature_der_b64,
+            signed_at=signed_at,signer_public_key_fingerprint=signer_public_key_fingerprint))
         if not verified.get("ok") or not verified.get("approved"):
             return {"ok":False,"reason":verified.get("reason","android_approval_rejected"),
                     "operator_confirmed":False,"backend_default":"paper","dispatched":False}
@@ -318,6 +577,8 @@ __all__=[
     "CorePendingCommandBinding",
     "EnrolledAndroidKeyRegistry",
     "EnrollmentError",
+    "DurableApprovalChallengeStore",
+    "DEFAULT_CHALLENGE_STATE",
     "PrivateTailscaleChallengeTransport",
     "RemoteOperatorApprovalBridge",
     "build_localapi_whois_resolver",

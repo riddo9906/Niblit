@@ -42,6 +42,10 @@ PHONE_ALLOWED_DESKTOP_ACTIONS = frozenset({
 # Input needs the app's Modify level. It is held only while a lease is live.
 LEASE_NDC_LEVEL = 2
 STREAM_BUSY_RETRY_SECONDS = 15
+# A viewer that sent no chunk for this long no longer owns the one live view.
+# Without a bound, an aborted image request keeps the view claimed forever and
+# every later viewer is refused. Bounded on purpose.
+STREAM_VIEW_IDLE_SECONDS = 10.0
 _DEFAULT_CORE_ORIGINS = (
     "http://127.0.0.1:5173,http://localhost:5173,"
     "http://127.0.0.1:4173,http://localhost:4173,"
@@ -155,13 +159,21 @@ class LiveViewSlots:
     def claim(self, client: str, holder_id: str | None, session_label: str | None) -> dict | None:
         with self._lock:
             if self._owner is not None:
-                return None
+                idle = time.time() - float(
+                    self._owner.get("last_frame_at", self._owner.get("since", 0.0))
+                )
+                if idle > STREAM_VIEW_IDLE_SECONDS:
+                    # The holder stopped sending without ending its view.
+                    self._owner = None
+                else:
+                    return None
             self._owner = {
                 "view_id": f"view_{uuid.uuid4().hex[:10]}",
                 "client": client,
                 "holder_id": holder_id,
                 "session_label": session_label,
                 "since": time.time(),
+                "last_frame_at": time.time(),
             }
             return dict(self._owner)
 
@@ -169,6 +181,12 @@ class LiveViewSlots:
         with self._lock:
             if self._owner is not None and self._owner["view_id"] == view_id:
                 self._owner = None
+
+    def touch(self, view_id: str) -> None:
+        """Record that this view is still delivering: it is not stale."""
+        with self._lock:
+            if self._owner is not None and self._owner["view_id"] == view_id:
+                self._owner["last_frame_at"] = time.time()
 
     def snapshot(self) -> dict | None:
         with self._lock:
@@ -994,6 +1012,7 @@ async def ndc_live_stream(
             async for chunk in upstream.aiter_bytes():
                 if await request.is_disconnected():
                     break
+                VIEW_SLOTS.touch(view["view_id"])
                 yield chunk
         finally:
             await upstream.aclose()

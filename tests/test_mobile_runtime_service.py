@@ -70,16 +70,17 @@ def test_review_propose_activate_stop_round_trip_uses_fixed_paths(monkeypatch):
     assert client.post("/mobile/trading/readiness",headers=headers,json=scope()).json()["execution_performed"] is False
     proposal=client.post("/mobile/trading/propose",headers=headers,json=scope()).json()
     assert proposal["duration_seconds"]==3600
-    assert client.post("/mobile/trading/activate",headers=headers,
-                       json={"id":proposal["id"],"spec_hash":proposal["spec_hash"]}).json()["state"]=="active"
+    activation=client.post("/mobile/trading/activate",headers=headers,
+                           json={"id":proposal["id"],"spec_hash":proposal["spec_hash"]})
+    assert activation.status_code==403
+    assert activation.json()["detail"]["code"]=="signed_p256_demo_approval_required"
     assert client.post("/mobile/trading/stop",headers=headers,json={"id":None}).json()["state"]=="stopped"
     assert calls[0][1]["limits"]["max_volume"]==.10
     assert calls[0][1]["limits"]["max_entries"]==3
     assert calls[0][1]["limits"]["max_positions"]==1
     assert calls[0][1]["limits"]["risk_fraction"]==.0025
     assert calls[0][1]["limits"]["risk_cash"]==25
-    assert calls[2][1]["acknowledgement"]=="ACTIVATE_BOUNDED_DEMO_SESSION"
-    assert all(x[0] in {"/api/trading/sessions/"+p for p in ("readiness","propose","activate","stop")} for x in calls)
+    assert all(x[0] in {"/api/trading/sessions/"+p for p in ("readiness","propose","stop")} for x in calls)
 
 
 def test_session_response_never_leaks_operator_nonce(monkeypatch):

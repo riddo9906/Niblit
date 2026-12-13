@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 import base64
+import hashlib
 import sqlite3
 from types import SimpleNamespace
 from pathlib import Path
@@ -11,6 +12,16 @@ from modules.remote_activation_preflight import _entry_hash,_ledger_health,build
 class Request:
  def __init__(self,peer,headers):self.client=SimpleNamespace(host=peer);self.headers=headers
 
+
+def _signed(private, public_der, challenge, decision, signed_at):
+ fingerprint = hashlib.sha256(public_der).hexdigest()
+ signature = private.sign(
+  canonical_challenge_message(challenge, decision, signed_at=signed_at,
+                              signer_public_key_fingerprint=fingerprint),
+  ec.ECDSA(hashes.SHA256()),
+ )
+ return base64.b64encode(signature).decode(), fingerprint
+
 def test_tailscale_identity_requires_infrastructure_assertion_and_allowlist():
  h={"host":"niblit.example.ts.net","origin":"https://niblit.example.ts.net"}
  req=Request("100.100.20.30",h)
@@ -19,11 +30,10 @@ def test_tailscale_identity_requires_infrastructure_assertion_and_allowlist():
  assert result and result.source=="tailscale_localapi_whois"
  assert resolve_verified_tailscale_identity(req,localapi_whois=lambda _ip:{"user_login":"intruder@example.com","node_id":"node-1","node_name":"pixel"},allowed_logins={"operator@example.com"}) is None
 
-def test_serve_headers_require_loopback_config_and_reject_forwarded_spoof():
+def test_serve_headers_never_prove_android_device_node_or_operator():
  h={"host":"niblit.example.ts.net","origin":"https://niblit.example.ts.net","tailscale-user-login":"operator@example.com","tailscale-user-name":"Operator"}
  assert resolve_verified_tailscale_identity(Request("127.0.0.1",h),serve_proxy_configured=False,allowed_logins={"operator@example.com"}) is None
- result=resolve_verified_tailscale_identity(Request("127.0.0.1",h),serve_proxy_configured=True,allowed_logins={"operator@example.com"})
- assert result and result.node_id=="tailscale-serve:operator@example.com"
+ assert resolve_verified_tailscale_identity(Request("127.0.0.1",h),serve_proxy_configured=True,allowed_logins={"operator@example.com"}) is None
  h["x-forwarded-for"]="100.100.20.30"
  assert resolve_verified_tailscale_identity(Request("127.0.0.1",h),serve_proxy_configured=True,allowed_logins={"operator@example.com"}) is None
 
@@ -33,21 +43,21 @@ def test_android_approval_ecdsa_single_use_deny_expiry_tamper_identity():
  now=[1000.0];identity=VerifiedOperatorIdentity("operator@example.com","node-1","pixel","tailscale_localapi_whois");delivered=[]
  svc=AndroidApprovalChallengeService(public_key_resolver=lambda *_:public,confirmation_sink=lambda _i,a:delivered.append(dict(a)) or True,clock=lambda:now[0])
  created=svc.create_challenge(identity=identity,action={"command":"restart"},scope="service.restart",workspace_root=r"D:\NiblitAIOS")
- challenge=created["challenge"];sig=private.sign(canonical_challenge_message(challenge,"approve_once"),ec.ECDSA(hashes.SHA256()))
- response=svc.verify_response(identity=identity,challenge_id=challenge["challenge_id"],decision="approve_once",signature_der_b64=base64.b64encode(sig).decode())
+ challenge=created["challenge"];sig,fingerprint=_signed(private,public,challenge,"approve",1000)
+ response=svc.verify_response(identity=identity,challenge_id=challenge["challenge_id"],decision="approve",signature_der_b64=sig,signed_at=1000,signer_public_key_fingerprint=fingerprint)
  assert response["ok"] and response["operator_confirmed"] and len(delivered)==1
- assert not svc.verify_response(identity=identity,challenge_id=challenge["challenge_id"],decision="approve_once",signature_der_b64=base64.b64encode(sig).decode())["ok"]
+ assert not svc.verify_response(identity=identity,challenge_id=challenge["challenge_id"],decision="approve",signature_der_b64=sig,signed_at=1000,signer_public_key_fingerprint=fingerprint)["ok"]
  created=svc.create_challenge(identity=identity,action={"command":"status"},scope="operator.command.execute",workspace_root=r"D:\NiblitAIOS")
  ch=created["challenge"]
- bad=svc.verify_response(identity=identity,challenge_id=ch["challenge_id"],decision="approve_once",signature_der_b64=base64.b64encode(b"tampered").decode())
+ bad=svc.verify_response(identity=identity,challenge_id=ch["challenge_id"],decision="approve",signature_der_b64=base64.b64encode(b"tampered").decode(),signed_at=1000,signer_public_key_fingerprint=fingerprint)
  assert bad["reason"]=="authenticator_signature_invalid"
  now[0]=2000
- expired=svc.verify_response(identity=identity,challenge_id=ch["challenge_id"],decision="approve_once",signature_der_b64=base64.b64encode(b"unused").decode())
+ expired=svc.verify_response(identity=identity,challenge_id=ch["challenge_id"],decision="approve",signature_der_b64=base64.b64encode(b"unused").decode(),signed_at=1000,signer_public_key_fingerprint=fingerprint)
  assert expired["reason"]=="challenge_expired"
  created=svc.create_challenge(identity=identity,action={"command":"status"},scope="operator.command.execute",workspace_root=r"D:\NiblitAIOS")
- ch=created["challenge"];sig=private.sign(canonical_challenge_message(ch,"deny"),ec.ECDSA(hashes.SHA256()))
- denied=svc.verify_response(identity=identity,challenge_id=ch["challenge_id"],decision="deny",signature_der_b64=base64.b64encode(sig).decode())
- assert denied["ok"] and denied["decision"]=="deny" and not denied["operator_confirmed"] and len(delivered)==1
+ ch=created["challenge"];sig,fingerprint=_signed(private,public,ch,"reject",2000)
+ denied=svc.verify_response(identity=identity,challenge_id=ch["challenge_id"],decision="reject",signature_der_b64=sig,signed_at=2000,signer_public_key_fingerprint=fingerprint)
+ assert denied["ok"] and denied["decision"]=="reject" and not denied["operator_confirmed"] and len(delivered)==1
 
 def test_android_approval_blocks_protected_position_and_niblit_approve():
  pub=ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
