@@ -675,23 +675,25 @@ def create_app(desk=None, mt5=None, core_hosted=False):
 
     @app.get('/api/mt5/live/status')
     def mt5_live_status():
-        try: return mt5_live_orders.status()
+        try: return app.state.mt5_live_orders.status()
         except Exception: raise HTTPException(503,'Live execution status unavailable')
 
     @app.post('/api/mt5/live/kill-switch/trip')
     def mt5_live_kill_switch_trip(body:LiveKillSwitchAction):
         try:
-            res = mt5_live_orders.kill_switch.trip(body.reason)
-            mt5_live_orders._audit('kill_switch_tripped', None, res)
-            return {**res, 'status': mt5_live_orders.status()}
+            live = app.state.mt5_live_orders
+            res = live.kill_switch.trip(body.reason)
+            live._audit('kill_switch_tripped', None, res)
+            return {**res, 'status': live.status()}
         except Exception as exc: raise HTTPException(503,str(exc) or 'Unable to trip live kill switch')
 
     @app.post('/api/mt5/live/kill-switch/clear')
     def mt5_live_kill_switch_clear():
         try:
-            res = mt5_live_orders.kill_switch.clear()
-            mt5_live_orders._audit('kill_switch_cleared', None, res)
-            return {**res, 'status': mt5_live_orders.status()}
+            live = app.state.mt5_live_orders
+            res = live.kill_switch.clear()
+            live._audit('kill_switch_cleared', None, res)
+            return {**res, 'status': live.status()}
         except PermissionError as exc: raise HTTPException(409,str(exc))
         except Exception as exc: raise HTTPException(503,str(exc) or 'Unable to clear live kill switch')
 

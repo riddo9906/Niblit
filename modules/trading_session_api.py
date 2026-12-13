@@ -78,6 +78,7 @@ def demo_control_policy(status):
         'review_available':True,'activation_available':not locked,
         'delivery_authorized':delivery_authorized,'delivery_blocker':delivery_blocker,
         'recovery':recovery,'funded_execution_available':False,
+        'emergency_stopped':bool(status.get('emergency_stopped')),
         'platform_delivery_enabled':{'mt5':mt5_enabled,'freqtrade':ft_enabled,'exness_demo':remote_enabled},
         'blocker':None if not locked else 'Deployment observation-only lock; no scope activation permitted',
         'stop_notice':'Demo sessions require approved account-bound scopes.'}

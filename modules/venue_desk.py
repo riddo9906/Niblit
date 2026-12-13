@@ -92,14 +92,49 @@ def _adapter() -> httpx.Client:
     return httpx.Client(base_url=MT5_ADAPTER_URL, timeout=25, trust_env=False)
 
 
+def _adapter_failure(response=None, error=None):
+    """Map adapter transport/auth/terminal states to distinct fail-closed diagnostics."""
+    if error is not None:
+        if isinstance(error, httpx.ConnectError):
+            code, state = "adapter_unreachable", "listener_missing"
+        elif isinstance(error, httpx.TimeoutException):
+            code, state = "adapter_timeout", "listener_unresponsive"
+        else:
+            code, state = "adapter_transport_error", "transport_failed"
+        return HTTPException(status_code=503, detail={
+            "code": code, "state": state, "dependency": "mt5_adapter",
+            "error_type": type(error).__name__, "backend_default": "paper", "dispatched": False,
+        })
+
+    try:
+        body = response.json()
+    except (ValueError, TypeError):
+        body = {"error": "invalid_adapter_response"}
+    if response.status_code in (401, 403):
+        return HTTPException(status_code=503, detail={
+            "code": "adapter_unauthorized", "state": "core_handshake_rejected",
+            "dependency_status": response.status_code, "backend_default": "paper", "dispatched": False,
+        })
+    if response.status_code == 503:
+        upstream = str(body.get("error") or "adapter_dependency_unavailable")
+        state = ("terminal_unattached" if upstream == "terminal_unavailable" else
+                 "account_unavailable" if upstream == "account_unavailable" else
+                 "adapter_dependency_unavailable")
+        return HTTPException(status_code=503, detail={
+            "code": upstream, "state": state, "dependency": "mt5_adapter",
+            "backend_default": "paper", "dispatched": False,
+        })
+    return HTTPException(status_code=response.status_code, detail=body)
+
+
 def _adapter_get(path: str, **params):
     try:
         with _adapter() as client:
             response = client.get(path, params=params)
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=503, detail=f"MT5 adapter unreachable: {type(exc).__name__}") from exc
+        raise _adapter_failure(error=exc) from exc
     if response.status_code >= 400:
-        raise HTTPException(status_code=response.status_code, detail=response.json())
+        raise _adapter_failure(response=response)
     return response.json()
 
 
@@ -108,11 +143,10 @@ def _adapter_post(path: str, payload: dict):
         with _adapter() as client:
             response = client.post(path, json=payload)
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=503, detail=f"MT5 adapter unreachable: {type(exc).__name__}") from exc
-    body = response.json()
+        raise _adapter_failure(error=exc) from exc
     if response.status_code >= 400:
-        raise HTTPException(status_code=response.status_code, detail=body)
-    return body
+        raise _adapter_failure(response=response)
+    return response.json()
 
 
 def _freqtrade_credential() -> tuple[str, str] | None:
@@ -261,13 +295,14 @@ def overview():
         result["venues"]["mt5"] = {
             "status": "healthy", "adapter_url": MT5_ADAPTER_URL,
             "account_classification": account["classification"],
-            "server": account["server"], "currency": account["currency"],
+            "trade_mode": account.get("trade_mode"), "currency": account["currency"],
             "balance": account["balance"], "equity": account["equity"],
             "margin_free": account["margin_free"], "leverage": account["leverage"],
             "terminal_trade_allowed": terminal["trade_allowed"],
             "terminal_tradeapi_disabled": terminal["tradeapi_disabled"],
             "open_positions": positions["count"],
             "environment": "DEMO" if account["classification"] == "DEMO" else "BLOCKED",
+            "backend_default": "paper", "dispatched": False,
             "live_execution": "DISABLED",
         }
     except HTTPException as exc:

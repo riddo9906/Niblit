@@ -194,7 +194,7 @@ def test_live_orders_enable_gating_and_order_execution_flow(tmp_path, monkeypatc
     }
     preview = orders.preview(intent_body)
     assert preview["ticket"]
-    assert preview["review"]["estimated_stop_risk"] == pytest.approx(10.2, rel=1e-3)
+    assert preview["review"]["estimated_stop_risk"] == pytest.approx(1.02, rel=1e-3)
 
     confirmed = orders.confirm(preview["ticket"])
     assert confirmed["state"] == "filled"

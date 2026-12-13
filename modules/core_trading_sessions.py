@@ -55,6 +55,8 @@ def scoped_limits(adapter,snap,limits=None):
     ceiling=configured_limits()
     if adapter in ('mt5','exness_demo'):
         ceiling['max_volume']=min(.10,number(float(os.getenv('NIBLIT_AUTO_MAX_LOTS','.10')),'demo lot ceiling',positive=True),snap.get('demo_volume_ceiling',.01))
+    if adapter == 'exness_demo':
+        ceiling['max_entries']=min(ceiling['max_entries'],3)
     selected=dict(ceiling)
     # Use the actual broker minimum for the default proposal when it fits the
     # configured demo ceiling; money-risk and aggregate exposure are evaluated
@@ -86,6 +88,7 @@ class CoreTradingSessions:
         self.pm=permission or PermissionManager(trading_scope=runtime.scope);self.adapters=adapters
         self.clock=clock;self.runtime_id=uuid.uuid4().hex
         self.nonce=__import__('secrets').token_urlsafe(32)
+        self._emergency_stopped = False
         self._mt5_registry_lock = threading.Lock()
         self.lock=threading.RLock();self.bots={};self.journal=Path(journal)
         self.journal.parent.mkdir(parents=True,exist_ok=True)
@@ -337,8 +340,10 @@ class CoreTradingSessions:
             if threaded:self.observe(spec['adapter'],spec['symbol'])
         return self.session(ident)
 
-    def stop(self,ident=None):
+    def stop(self,ident=None,*,emergency:bool=False):
         with self.lock:
+            if emergency:
+                self._emergency_stopped = True
             self.pm.stop_trading(self.gateway,ident)
             telemetry_pending=False
             try:
@@ -447,7 +452,8 @@ class CoreTradingSessions:
                 'configured':False,'gateway_reachable':False,'broker_verified':False,
                 'observation_enabled':False,'execution_enabled':False},
             remote_demo=self.adapters['exness_demo'].status() if 'exness_demo' in self.adapters else {'configured':False},
-            operator_nonce=self.nonce,real_money_enabled=False,execution_at_startup=False)
+            operator_nonce=self.nonce,real_money_enabled=False,execution_at_startup=False,
+            emergency_stopped=self._emergency_stopped)
 
     def funded_preflight(self, policy, evidence):
         """Record a funded engineering decision without granting or delivering."""

@@ -67,13 +67,16 @@ FUNCTION_SCHEMA: dict[str, Any] = {
         ),
         "parameters": {
             "type": "object",
+            # The schema declares structure and types; the content rules below
+            # (symbol/timeframe syntax, candle count, algorithm-id normalisation)
+            # stay in ``_validate`` so a refusal keeps its specific, audited
+            # reason. A schema-level copy would pre-empt that with a generic
+            # validation message and skip the audit record.
             "properties": {
-                "symbol": {"type": "string", "minLength": 1, "maxLength": 32,
-                           "pattern": _SYMBOL.pattern},
-                "timeframe": {"type": "string", "minLength": 2, "maxLength": 8,
-                              "pattern": _TIMEFRAME.pattern, "default": "5m"},
+                "symbol": {"type": "string"},
+                "timeframe": {"type": "string", "default": "5m"},
                 "candles": {
-                    "type": "array", "minItems": 1, "maxItems": MAX_CANDLES,
+                    "type": "array",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -89,8 +92,7 @@ FUNCTION_SCHEMA: dict[str, Any] = {
                     },
                 },
                 "algorithm_ids": {
-                    "type": "array", "maxItems": MAX_ALGORITHMS, "uniqueItems": True,
-                    "items": {"type": "string", "pattern": _ALGORITHM.pattern},
+                    "type": "array", "items": {"type": "string"},
                 },
                 "max_age_seconds": {
                     "type": "integer", "minimum": 1, "maximum": 2_592_000,

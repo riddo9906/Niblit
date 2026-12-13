@@ -310,6 +310,69 @@ def test_disabled_memory_reports_disabled_without_projection(pipeline,monkeypatc
     assert ingest(pipeline,observation()).metadata['market_memory']=={'state':'disabled','queued':False}
 
 
+@pytest.mark.parametrize(
+    'event_type,metadata,expected_writes',
+    [
+        ('cognitive.execution.completed',
+         {'market_analysis':{'signal':'BUY'},'market_memory':{'queued':True}},(0,0)),
+        ('market_episode.ingested',None,(0,0)),
+        ('trade_reflection.ingested',None,(0,0)),
+        ('cognitive.execution.completed',None,(1,1)),
+        ('cognitive.execution.completed',{'authorization':{'allowed':True}},(1,1)),
+    ],
+    ids=[
+        'market-execution-skips-generic-sinks',
+        'ingested-market-episode-skips-generic-sinks',
+        'ingested-trade-reflection-skips-generic-sinks',
+        'plain-conversation-keeps-generic-sinks',
+        'non-market-metadata-keeps-generic-sinks',
+    ],
+)
+def test_post_execution_feedback_market_dedup_and_non_market_writes(
+    monkeypatch, event_type, metadata, expected_writes,
+):
+    from modules import unified_runtime as runtime_module
+
+    runtime=runtime_module.NiblitUnifiedRuntime.__new__(runtime_module.NiblitUnifiedRuntime)
+    writes={'conversation':0,'unified_memory':0}
+
+    class MemoryStub:
+        def record_episode(self, episode):
+            writes['conversation']+=1
+        def remember_contract(self, record):
+            writes['unified_memory']+=1
+
+    class ReflectionStub:
+        def record_turn(self, **kwargs):
+            pass
+        def should_reflect(self):
+            return False
+
+    payload={
+        'request_id':'feedback-request',
+        'trace_id':'feedback-trace',
+        'response':'Execution response',
+        'quality_score':0.8,
+    }
+    if metadata is not None:
+        payload['metadata']=metadata
+    event={'type':event_type,'payload':payload}
+    monkeypatch.setattr(
+        runtime_module, 'is_significant_cognitive_event', lambda event_type, payload: True,
+    )
+    monkeypatch.setattr(
+        'modules.reflection_engine.get_reflection_engine', lambda: ReflectionStub(),
+    )
+    monkeypatch.setattr(
+        'niblit_memory.unified_memory_engine.get_unified_memory', lambda: MemoryStub(),
+    )
+
+    runtime._run_post_execution_feedback(event)
+
+    assert writes['conversation']==expected_writes[0]
+    assert writes['unified_memory']==expected_writes[1]
+
+
 def test_queued_market_permission_revocation_blocks_projection(pipeline):
     receipt=ingest(pipeline,observation()).metadata['market_memory']
     pipeline.gateway.authorize=lambda *args:False

@@ -124,12 +124,46 @@ def test_market_data_failure_is_reported_per_symbol(client, monkeypatch):
     assert "no provider available" in payload["errors"][0]["error"]
 
 
-def test_trading_endpoints_refuse_when_the_runtime_is_absent(client):
-    # No Core trading runtime is bound to this test process; an empty positions
-    # list would be a lie about a flat account.
+def test_trading_endpoints_refuse_when_no_core_is_bound(client, monkeypatch):
+    # An unbound Core means no trading runtime: an empty positions list would be
+    # a lie about a flat account, so the endpoint refuses instead.
+    import server
+
+    monkeypatch.setattr(market_api, "_BOUND_CORE", [None])
+    monkeypatch.setattr(server, "bound_core", lambda: None)
     response = client.get("/market/positions")
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "trading_runtime_unavailable"
+
+
+def test_market_read_never_constructs_a_core(client, monkeypatch):
+    # Constructing a Core on a GET would start schedulers and providers. The
+    # read path must only take a Core that is already bound and refuse otherwise.
+    import server
+
+    monkeypatch.setattr(market_api, "_BOUND_CORE", [None])
+    monkeypatch.setattr(server, "bound_core", lambda: None)
+    monkeypatch.setattr(
+        server, "get_core",
+        lambda: pytest.fail("market reads must not construct a NiblitCore"),
+    )
+    assert market_api.control_state_core() is None
+    response = client.get("/market/positions")
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "trading_runtime_unavailable"
+
+
+def test_market_read_uses_an_already_bound_core(monkeypatch):
+    import server
+
+    bound = object()
+    monkeypatch.setattr(market_api, "_BOUND_CORE", [None])
+    monkeypatch.setattr(server, "bound_core", lambda: bound)
+    monkeypatch.setattr(
+        server, "get_core",
+        lambda: pytest.fail("market reads must not construct a NiblitCore"),
+    )
+    assert market_api.control_state_core() is bound
 
 
 def test_exposure_calculation_is_exact_and_unit_checked(client):

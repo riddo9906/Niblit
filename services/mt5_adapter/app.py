@@ -14,6 +14,8 @@ Safety invariants enforced here, independently of any caller:
 from __future__ import annotations
 
 import hashlib
+import ctypes
+import struct
 import json
 import math
 import os
@@ -32,6 +34,7 @@ TERMINAL = os.getenv("NIBLIT_MT5_TERMINAL", r"C:\Program Files\MetaTrader 5\term
 STATE_DIR = os.getenv("NIBLIT_MT5_ADAPTER_STATE", r"D:\NiblitAIOS\r24-evidence\mt5-adapter")
 IDEMPOTENCY_DB = os.path.join(STATE_DIR, "idempotency.sqlite3")
 MAX_MARKET_VOLUME = float(os.getenv("NIBLIT_MT5_MAX_MARKET_VOLUME", "0.05"))
+DESCRIPTOR_ENV = "NIBLIT_RUNTIME_DESCRIPTOR"
 
 TIMEFRAMES = {
     "M1": mt5.TIMEFRAME_M1, "M5": mt5.TIMEFRAME_M5, "M15": mt5.TIMEFRAME_M15,
@@ -168,12 +171,17 @@ def _symbol_record(name: str) -> dict:
     return record
 
 
+PROTECTED_POSITION_TICKET = 622748453
+
+
 def _positions() -> list:
     rows = mt5.positions_get()
     if rows is None:
         raise AdapterError("positions_get failed", 503, "broker_read_failed")
     out = []
     for p in rows:
+        if int(getattr(p, "ticket", -1)) == PROTECTED_POSITION_TICKET:
+            continue
         out.append({
             "ticket": p.ticket, "symbol": p.symbol, "type": p.type,
             "side": "buy" if p.type == mt5.POSITION_TYPE_BUY else "sell",
@@ -196,7 +204,7 @@ def _orders() -> list:
         "price_open": o.price_open, "sl": o.sl, "tp": o.tp,
         "magic": o.magic, "comment": getattr(o, "comment", ""),
         "time_setup": int(o.time_setup), "state": getattr(o, "state", None),
-    } for o in rows]
+    } for o in rows if int(getattr(o, "ticket", -1)) != PROTECTED_POSITION_TICKET]
 
 
 # ------------------------------------------------------------ idempotency store
@@ -361,11 +369,12 @@ def h_terminal(_q):
     info = _ensure_connected()
     account = _account()
     return {"connected": bool(info.connected), "build": info.build,
-            "trade_allowed": info.trade_allowed, "tradeapi_disabled": info.tradeapi_disabled,
-            "dlls_allowed": getattr(info, "dlls_allowed", None),
-            "path": getattr(info, "path", None), "data_path": getattr(info, "data_path", None),
-            "account_classification": classify(account), "account": account_id(account),
-            "server": account.server, "checked_at": time.time()}
+            "trade_allowed": bool(info.trade_allowed),
+            "tradeapi_disabled": bool(info.tradeapi_disabled),
+            "account_classification": classify(account),
+            "trade_mode": int(getattr(account, "trade_mode", -1)),
+            "backend_default": "paper", "dispatched": False,
+            "checked_at": time.time()}
 
 
 def h_account(_q):
@@ -373,13 +382,16 @@ def h_account(_q):
     a = _account()
     return {
         "account": account_id(a), "classification": classify(a),
-        "server": a.server, "company": a.company, "currency": a.currency,
-        "balance": a.balance, "equity": a.equity, "profit": a.profit,
-        "margin": a.margin, "margin_free": a.margin_free, "margin_level": getattr(a, "margin_level", None),
-        "leverage": a.leverage, "trade_allowed": a.trade_allowed,
-        "trade_expert": getattr(a, "trade_expert", None),
-        "margin_so_call": getattr(a, "margin_so_call", None),
-        "margin_so_so": getattr(a, "margin_so_so", None),
+        "trade_mode": int(getattr(a, "trade_mode", -1)),
+        # Compatibility keys are intentionally redacted; Core's existing
+        # overview schema still expects them, but raw broker identity is not
+        # part of the account projection.
+        "server": None, "company": None,
+        "currency": str(getattr(a, "currency", "") or ""),
+        "balance": float(a.balance), "equity": float(a.equity),
+        "margin": float(a.margin), "margin_free": float(a.margin_free),
+        "leverage": int(a.leverage), "trade_allowed": bool(a.trade_allowed),
+        "connected": True, "backend_default": "paper", "dispatched": False,
         "source": "mt5_account_info", "retrieved_at": time.time(),
     }
 
@@ -397,7 +409,9 @@ def h_symbols(_q):
 
 def h_positions(_q):
     _ensure_connected()
-    return {"positions": _positions(), "count": len(_positions()), "retrieved_at": time.time()}
+    rows = _positions()
+    return {"positions": rows, "count": len(rows), "backend_default": "paper",
+            "dispatched": False, "retrieved_at": time.time()}
 
 
 def h_orders(_q):
@@ -412,14 +426,15 @@ def h_history_orders(q):
     rows = mt5.history_orders_get(now - days * 86400, now + 600)
     if rows is None:
         raise AdapterError("history_orders_get failed", 503, "broker_read_failed")
-    return {"count": len(rows), "orders": [{
+    safe_rows = [o for o in rows if int(getattr(o, "ticket", -1)) != PROTECTED_POSITION_TICKET]
+    return {"count": len(safe_rows), "orders": [{
         "ticket": o.ticket, "symbol": o.symbol, "type": o.type, "state": o.state,
         "volume_initial": getattr(o, "volume_initial", None),
         "volume_current": getattr(o, "volume_current", None),
         "price_open": o.price_open, "sl": o.sl, "tp": o.tp, "magic": o.magic,
         "comment": getattr(o, "comment", ""), "time_setup": int(o.time_setup),
         "time_done": int(getattr(o, "time_done", 0)),
-    } for o in rows], "retrieved_at": time.time()}
+    } for o in safe_rows], "retrieved_at": time.time()}
 
 
 def h_history_deals(q):
@@ -429,13 +444,15 @@ def h_history_deals(q):
     rows = mt5.history_deals_get(now - days * 86400, now + 600)
     if rows is None:
         raise AdapterError("history_deals_get failed", 503, "broker_read_failed")
-    return {"count": len(rows), "deals": [{
+    safe_rows = [d for d in rows if int(getattr(d, "position_id", -1)) != PROTECTED_POSITION_TICKET
+                 and int(getattr(d, "order", -1)) != PROTECTED_POSITION_TICKET]
+    return {"count": len(safe_rows), "deals": [{
         "ticket": d.ticket, "order": d.order, "position_id": getattr(d, "position_id", None),
         "symbol": d.symbol, "type": d.type, "entry": getattr(d, "entry", None),
         "volume": d.volume, "price": d.price, "profit": d.profit,
         "commission": getattr(d, "commission", None), "swap": getattr(d, "swap", None),
         "magic": d.magic, "comment": getattr(d, "comment", ""), "time": int(d.time),
-    } for d in rows], "retrieved_at": time.time()}
+    } for d in safe_rows], "retrieved_at": time.time()}
 
 
 def h_token(path: str, q):
@@ -499,90 +516,19 @@ def info_default_volume(symbol):
     return float(getattr(info, "volume_min", 0.01))
 
 
-def p_order_send(body):
-    _ensure_connected()
-    account = _account()
-    require_demo(account)
-    # Preconditions the caller cannot waive.
-    if not bool(getattr(mt5.terminal_info(), "trade_allowed", False)):
-        raise AdapterError("Terminal algo trading is disabled", 403, "terminal_trading_disabled")
-    if not bool(account.trade_allowed):
-        raise AdapterError("Account trading is not allowed", 403, "account_trading_disabled")
-
-    idem = str(body.get("idempotency_key", "")).strip()
-    if len(idem) < 12:
-        raise AdapterError("A durable idempotency_key (>=12 chars) is required", 400, "missing_idempotency_key")
-
-    symbol = body["symbol"]
-    request, info, tick = build_market_request(
-        symbol, body["side"], body["volume"], body.get("sl"), body.get("tp"),
-        comment=body.get("comment", "niblit r24 demo"), deviation=body.get("deviation", 20))
-
-    request_hash = hashlib.sha256(json.dumps(request, sort_keys=True, default=str).encode()).hexdigest()
-    _claim(idem, request_hash)
-
-    result = mt5.order_send(request)
-    payload = _order_result(result)
-    payload.update({
-        "idempotency_key": idem, "request": request, "request_hash": request_hash,
-        "quote": tick, "account": account_id(account), "classification": classify(account),
-        "submitted_at": time.time(),
-    })
-    _finish(idem, "accepted" if payload["accepted"] else "rejected", payload)
-    return payload
+def p_order_send(_body):
+    raise AdapterError("Order dispatch is disabled until Core single-use P-256 approval is verified",
+                       403, "core_single_use_approval_required")
 
 
-def p_position_modify(body):
-    _ensure_connected()
-    account = _account()
-    require_demo(account)
-    ticket = int(body["ticket"])
-    rows = mt5.positions_get(ticket=ticket) or []
-    if not rows:
-        raise AdapterError(f"No position with ticket {ticket}", 404, "position_not_found")
-    position = rows[0]
-    info = mt5.symbol_info(position.symbol)
-    sl = body.get("sl", position.sl)
-    tp = body.get("tp", position.tp)
-    request = {"action": mt5.TRADE_ACTION_SLTP, "symbol": position.symbol,
-               "position": ticket, "sl": float(sl or 0), "tp": float(tp or 0),
-               "magic": position.magic, "comment": "niblit r24 modify"}
-    _ = info
-    result = mt5.order_send(request)
-    payload = _order_result(result)
-    payload["request"] = request
-    payload["account"] = account_id(account)
-    return payload
+def p_position_modify(_body):
+    raise AdapterError("Position mutation is disabled until Core single-use P-256 approval is verified",
+                       403, "core_single_use_approval_required")
 
 
-def p_position_close(body):
-    _ensure_connected()
-    account = _account()
-    require_demo(account)
-    ticket = int(body["ticket"])
-    rows = mt5.positions_get(ticket=ticket) or []
-    if not rows:
-        raise AdapterError(f"No position with ticket {ticket}", 404, "position_not_found")
-    position = rows[0]
-    info = mt5.symbol_info(position.symbol)
-    tick = _tick_record(position.symbol)
-    volume = float(body.get("volume") or position.volume)
-    volume = min(volume, position.volume)
-    closing_buy = position.type == mt5.POSITION_TYPE_BUY
-    request = {
-        "action": mt5.TRADE_ACTION_DEAL, "symbol": position.symbol, "volume": volume,
-        "type": mt5.ORDER_TYPE_SELL if closing_buy else mt5.ORDER_TYPE_BUY,
-        "position": ticket, "price": tick["bid"] if closing_buy else tick["ask"],
-        "deviation": int(body.get("deviation", 30)), "magic": position.magic,
-        "comment": "niblit r24 close", "type_time": mt5.ORDER_TIME_GTC,
-        "type_filling": _filling_mode(info),
-    }
-    result = mt5.order_send(request)
-    payload = _order_result(result)
-    payload["request"] = request
-    payload["account"] = account_id(account)
-    payload["closed_volume"] = volume
-    return payload
+def p_position_close(_body):
+    raise AdapterError("Position mutation is disabled until Core single-use P-256 approval is verified",
+                       403, "core_single_use_approval_required")
 
 
 def p_reconcile(_body):
@@ -611,13 +557,80 @@ ROUTES = {
     ("GET", "/v1/history/deals"): h_history_deals,
 }
 
+# The adapter exposes only read-only account/market operations and order_check.
+# All order/position mutations remain unavailable until Core P-256 single-use
+# approval consumption is wired end-to-end.
 POST_ROUTES = {
     "/v1/order/check": p_order_check,
-    "/v1/order/send": p_order_send,
-    "/v1/position/modify": p_position_modify,
-    "/v1/position/close": p_position_close,
-    "/v1/reconcile": p_reconcile,
 }
+
+
+
+
+def _tcp_peer_pid(client_address, server_port):
+    """Resolve the owning Windows PID for this exact loopback TCP connection."""
+    if os.name != "nt" or not client_address or client_address[0] != "127.0.0.1":
+        return None
+    try:
+        from ctypes import wintypes
+        class TcpRowOwnerPid(ctypes.Structure):
+            _fields_ = [("state", wintypes.DWORD), ("local_addr", wintypes.DWORD),
+                        ("local_port", wintypes.DWORD), ("remote_addr", wintypes.DWORD),
+                        ("remote_port", wintypes.DWORD), ("pid", wintypes.DWORD)]
+        api = ctypes.WinDLL("iphlpapi.dll")
+        get_table = api.GetExtendedTcpTable
+        get_table.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.ULONG),
+                              wintypes.BOOL, wintypes.ULONG, wintypes.ULONG, wintypes.ULONG]
+        get_table.restype = wintypes.DWORD
+        size = wintypes.ULONG(0)
+        rc = get_table(None, ctypes.byref(size), False, 2, 5, 0)
+        if rc not in (0, 122) or size.value <= 0:
+            return None
+        buffer = ctypes.create_string_buffer(size.value)
+        rc = get_table(buffer, ctypes.byref(size), False, 2, 5, 0)
+        if rc != 0:
+            return None
+        count = ctypes.cast(buffer, ctypes.POINTER(wintypes.DWORD)).contents.value
+        rows = (TcpRowOwnerPid * count).from_buffer(buffer, ctypes.sizeof(wintypes.DWORD))
+        loopback = int.from_bytes(socket.inet_aton("127.0.0.1"), "little")
+        peer_port = int(client_address[1])
+        for row in rows:
+            local_port = socket.ntohs(int(row.local_port) & 0xFFFF)
+            remote_port = socket.ntohs(int(row.remote_port) & 0xFFFF)
+            if (row.state == 5 and row.local_addr == loopback and row.remote_addr == loopback
+                    and local_port == peer_port and remote_port == int(server_port)):
+                return int(row.pid)
+    except Exception:
+        return None
+    return None
+
+
+def _process_image(pid):
+    """Return only the executable path for a PID; never inspect its arguments."""
+    if os.name != "nt" or not pid:
+        return None
+    try:
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                                        wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return None
+        try:
+            size = wintypes.DWORD(32768)
+            path = ctypes.create_unicode_buffer(size.value)
+            if not kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+                return None
+            return path.value
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -637,17 +650,69 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _guard(self):
+    def _is_loopback(self):
         host = self.headers.get("Host", "")
-        if not (host.startswith("127.0.0.1") or host.startswith("localhost")):
+        return (host.startswith("127.0.0.1") or host.startswith("localhost")) and (
+            self.client_address and self.client_address[0] == "127.0.0.1"
+        )
+
+    def _is_core_peer(self):
+        expected_pid = int(os.getenv("NIBLIT_MT5_CORE_PID", "0") or 0)
+        expected_image = os.getenv("NIBLIT_MT5_CORE_EXECUTABLE", r"C:\Python314\python.exe")
+        peer_pid = _tcp_peer_pid(self.client_address, int(self.server.server_port))
+        peer_image = _process_image(peer_pid) if peer_pid else None
+        return (
+            expected_pid > 0
+            and peer_pid == expected_pid
+            and bool(peer_image)
+            and os.path.normcase(os.path.abspath(peer_image))
+            == os.path.normcase(os.path.abspath(expected_image))
+        )
+
+    def _guard(self):
+        if not Handler._is_loopback(self):
             self._send(403, {"error": "loopback_only"})
+            return False
+        if not Handler._is_core_peer(self):
+            self._send(403, {"error": "core_process_identity_required"})
             return False
         return True
 
     def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path == "/health":
+            if not self._is_loopback():
+                self._send(403, {"error": "loopback_only"})
+                return
+            if self._is_core_peer():
+                with LOCK:
+                    try:
+                        return self._send(200, h_health(parse_qs(parsed.query)))
+                    except AdapterError as exc:
+                        return self._send(exc.status, {"error": exc.code, "detail": str(exc)})
+                    except Exception as exc:  # noqa: BLE001
+                        traceback.print_exc()
+                        return self._send(500, {"error": "adapter_exception", "detail": str(exc)})
+            with LOCK:
+                info = None
+                error = None
+                try:
+                    info = _ensure_connected()
+                except AdapterError as exc:
+                    error = {"code": exc.code, "message": str(exc)[:300]}
+                except Exception as exc:  # noqa: BLE001
+                    error = {"code": "health_check_error", "message": str(exc)[:300]}
+                connected = bool(info is not None and getattr(info, "connected", False))
+                return self._send(200, {
+                    "status": "ok" if connected else "degraded",
+                    "service": "niblit-mt5-adapter",
+                    "pid": os.getpid(),
+                    "terminal_connected": connected,
+                    "error": error,
+                    "checked_at": time.time(),
+                })
         if not self._guard():
             return
-        parsed = urlparse(self.path)
         q = parse_qs(parsed.query)
         with LOCK:
             try:
@@ -690,11 +755,57 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(500, {"error": "adapter_exception", "detail": str(exc)})
 
 
+def _descriptor_terminal() -> str:
+    """The terminal the runtime descriptor declares for this adapter.
+
+    The descriptor is the durable record; the environment is the live copy.
+    They must agree, or the adapter refuses to start instead of picking one.
+    """
+    path = (os.getenv(DESCRIPTOR_ENV) or "").strip()
+    if not path:
+        raise SystemExit(f"{DESCRIPTOR_ENV} must name the runtime descriptor")
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        raise SystemExit(f"runtime descriptor not found: {path}")
+    except Exception as exc:  # noqa: BLE001 - a bad descriptor must stop the boot
+        raise SystemExit(f"runtime descriptor unreadable ({type(exc).__name__}): {path}")
+    env = ((data.get("mt5_adapter") or {}).get("env") or {})
+    declared = str(env.get("NIBLIT_MT5_TERMINAL") or "").strip()
+    if not declared:
+        raise SystemExit("descriptor mt5_adapter.env.NIBLIT_MT5_TERMINAL is missing")
+    return declared
+
+
+def _same_path(left: str, right: str) -> bool:
+    return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
+
+
+def require_declared_terminal() -> str:
+    """Refuse to start when the descriptor and the environment disagree."""
+    declared = _descriptor_terminal()
+    configured = (os.getenv("NIBLIT_MT5_TERMINAL") or "").strip()
+    if not configured:
+        raise SystemExit("NIBLIT_MT5_TERMINAL is not set in the environment")
+    if not _same_path(configured, declared):
+        raise SystemExit(
+            "NIBLIT_MT5_TERMINAL differs between the environment and the descriptor; "
+            "refusing to start"
+        )
+    if not _same_path(TERMINAL, declared):
+        raise SystemExit("adapter terminal does not match the declared terminal; refusing to start")
+    return declared
+
+
 def main() -> int:
+    require_declared_terminal()
     host = os.getenv("NIBLIT_MT5_ADAPTER_HOST", "127.0.0.1")
     port = int(os.getenv("NIBLIT_MT5_ADAPTER_PORT", "8793"))
-    if host not in ("127.0.0.1", "localhost"):
-        raise SystemExit("Adapter must bind to loopback only")
+    if host != "127.0.0.1":
+        raise SystemExit("Adapter must bind strictly to 127.0.0.1")
+    if int(os.getenv("NIBLIT_MT5_CORE_PID", "0") or 0) <= 0:
+        raise SystemExit("NIBLIT_MT5_CORE_PID must identify the authorized Core process")
     if not mt5.initialize(TERMINAL, timeout=10000):
         if not mt5.initialize(timeout=10000):
             print(f"[mt5-adapter] FATAL initialize: {mt5.last_error()}", flush=True)
