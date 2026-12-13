@@ -1,4 +1,4 @@
-# Niblit cold-start checklist
+﻿# Niblit cold-start checklist
 
 This page lists what a fresh machine needs before the stack starts.
 The start file is `scripts/Start-Niblit-Stack.ps1`.
@@ -21,8 +21,8 @@ Each prerequisite is marked **checked** (the file proves it) or **operator** (a 
 | Secret files in `D:/NiblitAIOS/secrets` | Core, Cloud, MCP | checked: file names only, values never read |
 | MT5 terminal binaries | MT5 adapter 8793, observer | checked: executor path exists |
 | MT5 terminals signed in | MT5 adapter 8793, Cloud executor | operator: a human must sign in both terminals |
-| GGUF model `D:/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf` | llama.cpp 61096, then 8797 | checked: the file exists |
-| llama.cpp `/health` on 61096 | Local Model MCP 8797 | checked: start file calls `/health` |
+| GGUF model `D:/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf` | llama.cpp 8766, then 8797 | checked: the file exists |
+| llama.cpp `/health` on 8766 | Local Model MCP 8797 | checked: start file calls `/health` |
 | Cloud model manifest approval | Cloud 8791 | operator: Cloud requires a manifest |
 
 ## 2. Start order
@@ -38,7 +38,7 @@ If a service is not ready, the file stops and prints the reason.
 | 3 | Lean analysis | 8792 | `GET /healthz` |
 | 4 | MT5 adapter (observe only) | 8793 | `GET /health` |
 | 5 | Desktop Commander | 8796 | `GET /healthz` |
-| 6 | Local Model MCP (needs llama.cpp 61096) | 8797 | `GET /healthz` |
+| 6 | Local Model MCP (needs llama.cpp 8766) | 8797 | `GET /healthz` |
 | 7 | MCS | 8798 | `GET /mcs/health` |
 | 8 | MCP gateway | 8794 | `GET /healthz` |
 | 9 | Gemini MCP gateway | 8795 | `GET /healthz` |

@@ -1,4 +1,4 @@
-# Start-Niblit-Stack.ps1 — one start-in-order file for the whole Niblit stack.
+﻿# Start-Niblit-Stack.ps1 â€” one start-in-order file for the whole Niblit stack.
 #
 # It reads config/runtime.r23.json, follows its startup_order, starts every
 # service that is down with the start command that service already declares,
@@ -77,7 +77,7 @@ function Test-Tcp([string]$HostName, [int]$Port) {
     } catch { return $false }
 }
 
-# ── Preflight ────────────────────────────────────────────────────────────────
+# â”€â”€ Preflight â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # Each row says "checked" (the file proved it) or "operator" (only a human can).
 $preflight = @()
 function Add-Check([string]$Name, [string]$State, [string]$Detail) {
@@ -142,8 +142,8 @@ else { Add-Check 'MT5 executor terminal binary' 'operator' "missing: $mt5Termina
 Add-Check 'MT5 terminals signed in' 'operator' 'A human must sign in the observer and the separate demo executor terminal.'
 
 $modelFile = 'D:/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf'
-if (Test-Path -LiteralPath $modelFile) { Add-Check 'GGUF model for llama.cpp 61096' 'checked' $modelFile }
-else { Add-Check 'GGUF model for llama.cpp 61096' 'operator' "missing: $modelFile" }
+if (Test-Path -LiteralPath $modelFile) { Add-Check 'GGUF model for llama.cpp 8766' 'checked' $modelFile }
+else { Add-Check 'GGUF model for llama.cpp 8766' 'operator' "missing: $modelFile" }
 Add-Check 'Cloud model manifest policy' 'operator' 'Cloud enforces NIBLIT_MODEL_MANIFEST_REQUIRED=1; the operator must approve the manifest.'
 
 $preflight | Format-Table -AutoSize | Out-String -Width 240 | Write-Host
@@ -154,7 +154,7 @@ if ($CheckOnly) {
     exit 0
 }
 
-# ── Start order ──────────────────────────────────────────────────────────────
+# â”€â”€ Start order â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 function Apply-ServiceEnvironment($Svc) {
     $previous = @{}
     if ($Svc.PSObject.Properties.Name -contains 'env') {
@@ -310,9 +310,9 @@ foreach ($name in @($Config.startup_order)) {
     }
     if ($name -eq 'local_model_mcp') {
         if (-not (Get-ListenerPid 8797)) {
-            $llama = Test-Health 'http://127.0.0.1:61096/health' 8
-            if (-not $llama.ok) { Stop-Stack "Local Model MCP needs llama.cpp on 61096, but /health returned HTTP $($llama.status). Start llama-server with the model file first." }
-            Write-Step 'Local Model MCP prerequisite ready: llama.cpp /health returned 200 on 61096'
+            $llama = Test-Health 'http://127.0.0.1:8766/health' 8
+            if (-not $llama.ok) { Stop-Stack "Local Model MCP needs llama.cpp on 8766, but /health returned HTTP $($llama.status). Start llama-server with the model file first." }
+            Write-Step 'Local Model MCP prerequisite ready: llama.cpp /health returned 200 on 8766'
         }
     }
     if ($name -eq 'lean_trading_runtime') {

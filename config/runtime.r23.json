@@ -1,4 +1,4 @@
-{
+﻿{
     "revision":  "r23.6",
     "description":  "Niblit persistent runtime. Cloud runs the official llama.cpp server backend; Core targets the same Cloud origin. Consumed by scripts/niblit-runtime.ps1.",
     "state_directory":  "D:/NiblitAIOS/runtime-state",
@@ -242,17 +242,17 @@
                              "required":  false,
                              "url":  "http://127.0.0.1:8797/healthz",
                              "depends_on":  [
-                                                "llama_cpp_61096",
+                                                "llama_cpp_8766",
                                                 "core"
                                             ],
-                             "description":  "Local Model MCP edge on 8797. Needs llama.cpp on 61096 and Core on 8801. Refuses to start while its port is occupied."
+                             "description":  "Local Model MCP edge on 8797. Needs llama.cpp on 8766 and Core on 8801. Refuses to start while its port is occupied."
                          },
                          {
-                             "name":  "llama_cpp_61096",
+                             "name":  "llama_cpp_8766",
                              "owner":  "toolchains/llama.cpp",
                              "kind":  "external",
                              "required":  false,
-                             "url":  "http://127.0.0.1:61096/health",
+                             "url":  "http://127.0.0.1:8766/health",
                              "depends_on":  [
 
                                             ],
