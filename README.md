@@ -1,4 +1,4 @@
-# Niblit
+﻿# Niblit
 
 **An evolving AI runtime and programmer workspace, maintained by Enginehead Software Development.**
 
@@ -7,9 +7,13 @@ and domain integrations. It is under active development. The broader AI operatin
 system vision is a roadmap; the project does not currently replace a desktop OS
 or demonstrate reliable autonomous expertise on every device.
 
-[Enginehead Software Development](https://enginehsd.site/) ·
-[Current status](docs/CURRENT_STATUS.md) · [License](LICENSE) ·
-[Licensing scope](docs/LICENSING.md) · [Contributing](CONTRIBUTING.md)
+[Enginehead Software Development](https://enginehsd.site/) Â·
+[Current status](docs/CURRENT_STATUS.md) Â· [License](LICENSE) Â·
+[Licensing scope](docs/LICENSING.md) Â· [Contributing](CONTRIBUTING.md)
+
+## Screenshots
+
+![Niblit AIOS desktop UI home](docs/screenshots/niblit-ui-home.png)
 
 ## What is available
 
@@ -86,3 +90,4 @@ For a focused development or integration enquiry, use the
 [Enginehead website](https://enginehsd.site/) or the repository's issue tracker.
 Never post API keys, private documents, account information or personal memory in
 public issues.
+
