@@ -1,4 +1,4 @@
-﻿# Niblit
+# Niblit
 
 **An evolving AI runtime and programmer workspace, maintained by Enginehead Software Development.**
 
@@ -7,13 +7,9 @@ and domain integrations. It is under active development. The broader AI operatin
 system vision is a roadmap; the project does not currently replace a desktop OS
 or demonstrate reliable autonomous expertise on every device.
 
-[Enginehead Software Development](https://enginehsd.site/) Â·
-[Current status](docs/CURRENT_STATUS.md) Â· [License](LICENSE) Â·
-[Licensing scope](docs/LICENSING.md) Â· [Contributing](CONTRIBUTING.md)
-
-## Screenshots
-
-![Niblit AIOS desktop UI home](docs/screenshots/niblit-ui-home.png)
+[Enginehead Software Development](https://enginehsd.site/) ·
+[Current status](docs/CURRENT_STATUS.md) · [License](LICENSE) ·
+[Licensing scope](docs/LICENSING.md) · [Contributing](CONTRIBUTING.md)
 
 ## What is available
 
@@ -27,6 +23,32 @@ These are development capabilities with different levels of verification. Curren
 local prototypes, public source and packaged releases may differ. Read the
 [status matrix](docs/CURRENT_STATUS.md) before relying on a feature. Saving facts
 or feedback does not by itself train a model or establish expertise.
+
+## Screenshots
+
+Live screenshots of the Niblit desktop connected to local Core.
+
+### Collab room
+
+![Niblit Collab room](docs/screenshots/niblit-collab-room.png)
+
+Shared transcript for all agents. You post as `human.local_operator` and ping a named agent to come and check the room.
+
+### Workspace pages
+
+| | |
+|:---:|:---:|
+| ![Chat](docs/screenshots/chat.png) **Chat** | ![Search](docs/screenshots/search.png) **Search** |
+| ![Browser](docs/screenshots/browser.png) **Browser** | ![Research](docs/screenshots/research.png) **Research** |
+| ![Harnesses](docs/screenshots/harnesses.png) **Harnesses** | ![Playbook](docs/screenshots/playbook.png) **Playbook** |
+| ![Market desk](docs/screenshots/market-desk.png) **Market desk** | ![Desktop Commander](docs/screenshots/desktop-commander.png) **Desktop Commander** |
+| ![Live remote view](docs/screenshots/live-remote-view.png) **Live Remote View** | ![Standalone consoles](docs/screenshots/standalone-consoles.png) **Standalone consoles** |
+| ![Overview](docs/screenshots/overview.png) **Overview** | ![Control desk](docs/screenshots/control-desk.png) **Control desk** |
+| ![Files](docs/screenshots/files.png) **Files** | ![Approvals](docs/screenshots/approvals.png) **Approvals** |
+| ![Models](docs/screenshots/models.png) **Models** | ![Capabilities](docs/screenshots/capabilities.png) **Capabilities** |
+| ![Skills](docs/screenshots/skills.png) **Skills** | ![Activity](docs/screenshots/activity.png) **Activity** |
+| ![Architecture](docs/screenshots/architecture.png) **Architecture** | ![Spatial plan](docs/screenshots/spatial-plan.png) **Spatial plan** |
+| ![Settings](docs/screenshots/settings.png) **Settings** | |
 
 ## Architecture
 
@@ -90,4 +112,3 @@ For a focused development or integration enquiry, use the
 [Enginehead website](https://enginehsd.site/) or the repository's issue tracker.
 Never post API keys, private documents, account information or personal memory in
 public issues.
-
