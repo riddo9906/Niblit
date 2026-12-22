@@ -14,6 +14,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from modules.browser.session import BrowserError, get_browser_manager
+from modules.browser.settings import BrowserSettingsError, get_browser_settings
+from modules.browser.history import get_browser_history
+from modules.browser.vault import VaultError, get_browser_vault
+from modules.browser.action import get_browser_action_store
 from modules.control_api import guard
 from modules.internet.api import get_orchestrator
 from modules.internet.plan import SeedUrlProvider, build_registry
@@ -67,6 +71,39 @@ class InspectionIn(BaseModel):
     main_text: str = Field(default="", max_length=20000)
     links: list[dict[str, Any]] = Field(default_factory=list, max_length=40)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    interactive: list[dict[str, Any]] = Field(default_factory=list, max_length=80)
+    flash: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+    screenshot_path: str = Field(default="", max_length=1024)
+    scroll_x: int = 0
+    scroll_y: int = 0
+
+
+class HistoryIn(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+    title: str = Field(default="", max_length=200)
+    profile: str = Field(default="default", max_length=32)
+    session_id: str = Field(default="", max_length=120)
+    tab_id: str = Field(default="", max_length=120)
+
+
+class VaultSaveIn(BaseModel):
+    site_url: str = Field(min_length=1, max_length=2048)
+    username: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class VaultFillTicketIn(BaseModel):
+    site_url: str = Field(default="", max_length=2048)
+
+
+class VaultConsumeIn(BaseModel):
+    ticket: str = Field(min_length=1, max_length=200)
+
+
+class ActionReportIn(BaseModel):
+    observation: dict[str, Any] = Field(default_factory=dict)
+    error: str = Field(default="", max_length=500)
+    status: Literal["completed", "failed"] = "completed"
 
 
 class ResearchFromPageIn(BaseModel):
@@ -105,6 +142,10 @@ def capabilities(request: Request) -> dict[str, Any]:
             "research_this_page": "core re-acquires the URL through the Internet Manager",
             "save_selection": "proposal → review → admission as user_supplied evidence",
             "inspect": "renderer report, stored as untrusted observation with text digest",
+            "history": "core-owned SQLite history under the Niblit data directory",
+            "settings": "core-owned browser settings incl. adblock toggle and allow list",
+            "vault": "passwords encrypted with Windows DPAPI; listing never returns a password",
+            "actions": "model browser actions need a one-time Core approval; renderer reports observation",
         },
         "sessions": manager.list_sessions(),
     }
@@ -210,7 +251,10 @@ def inspect(payload: InspectionIn, request: Request) -> Any:
             payload={"request_id": payload.request_id, "url": payload.url,
                      "title": payload.title, "ready_state": payload.ready_state,
                      "selected_text": payload.selected_text, "main_text": payload.main_text,
-                     "links": payload.links, "metadata": payload.metadata})
+                     "links": payload.links, "metadata": payload.metadata,
+                     "interactive": payload.interactive, "flash": payload.flash,
+                     "screenshot_path": payload.screenshot_path,
+                     "scroll_x": payload.scroll_x, "scroll_y": payload.scroll_y})
         return record
     except BrowserError as exc:
         return _problem(exc.status, exc.code.replace("-", "-").replace("_", "-"),
@@ -340,3 +384,150 @@ def admit_memory(payload: MemoryAdmitIn, request: Request) -> Any:
     return {"memory": record, "proposal_id": proposal.get("proposal_id"),
             "classification": "user_supplied",
             "note": "stored as a user-supplied observation, not a source-supported claim"}
+
+
+# ── settings ───────────────────────────────────────────────────────────────
+@router.get("/settings")
+def get_settings(request: Request) -> Any:
+    guard(request)
+    return {"contract": "niblit.browser-workspace/1", "settings": get_browser_settings().load()}
+
+
+@router.put("/settings")
+def put_settings(payload: dict[str, Any], request: Request) -> Any:
+    guard(request, mutation=True)
+    try:
+        settings = get_browser_settings().update(payload)
+    except BrowserSettingsError as exc:
+        return _problem(422, exc.code.replace("_", "-"), "Invalid browser setting", exc.detail)
+    return {"contract": "niblit.browser-workspace/1", "settings": settings}
+
+
+# ── history ────────────────────────────────────────────────────────────────
+@router.post("/history", status_code=201)
+def record_history(payload: HistoryIn, request: Request) -> Any:
+    guard(request, mutation=True)
+    try:
+        entry = get_browser_history().record(
+            payload.url, title=payload.title, profile=payload.profile,
+            session_id=payload.session_id, tab_id=payload.tab_id)
+    except BrowserError as exc:
+        return _problem(exc.status, exc.code.replace("_", "-"), "History error", exc.detail)
+    try:
+        get_browser_manager().record_event(
+            payload.session_id, "browser.history.recorded",
+            {"tab_id": payload.tab_id, "url": entry["url"], "history_id": entry["id"]})
+    except BrowserError:
+        pass
+    return {"contract": "niblit.browser-workspace/1", "entry": entry}
+
+
+@router.get("/history")
+def list_history(request: Request, q: str = "", limit: int = 100, profile: str | None = None) -> Any:
+    guard(request)
+    entries = get_browser_history().list(query=q, limit=limit, profile=profile)
+    return {"contract": "niblit.browser-workspace/1", "entries": entries, "count": len(entries)}
+
+
+@router.delete("/history")
+def clear_history(request: Request, profile: str | None = None, session_id: str = "") -> Any:
+    guard(request, mutation=True)
+    removed = get_browser_history().clear(profile=profile)
+    if session_id:
+        try:
+            get_browser_manager().record_event(session_id, "browser.history.cleared", {"removed": removed})
+        except BrowserError:
+            pass
+    return {"contract": "niblit.browser-workspace/1", "removed": removed}
+
+
+@router.delete("/history/{entry_id}")
+def delete_history_entry(entry_id: int, request: Request) -> Any:
+    guard(request, mutation=True)
+    removed = get_browser_history().delete(entry_id)
+    if not removed:
+        return _problem(404, "history-entry-not-found", "History entry not found", str(entry_id))
+    return {"contract": "niblit.browser-workspace/1", "deleted": entry_id}
+
+
+# ── password vault (OS secure store) ───────────────────────────────────────
+@router.get("/vault")
+def list_vault(request: Request) -> Any:
+    guard(request)
+    vault = get_browser_vault()
+    entries = vault.list_entries()
+    return {"contract": "niblit.browser-workspace/1", "entries": entries, "count": len(entries),
+            "protector": vault.protector.name,
+            "note": "passwords are encrypted with the OS store; listing never returns a password"}
+
+
+@router.post("/vault", status_code=201)
+def save_vault(payload: VaultSaveIn, request: Request) -> Any:
+    guard(request, mutation=True)
+    try:
+        entry = get_browser_vault().save(
+            site_url=payload.site_url, username=payload.username, password=payload.password)
+    except VaultError as exc:
+        return _problem(exc.status, exc.code.replace("_", "-"), "Vault error", exc.detail)
+    return {"contract": "niblit.browser-workspace/1", "entry": entry,
+            "note": "stored encrypted with the OS secure store"}
+
+
+@router.delete("/vault/{entry_id}")
+def delete_vault_entry(entry_id: int, request: Request) -> Any:
+    guard(request, mutation=True)
+    if not get_browser_vault().delete(entry_id):
+        return _problem(404, "vault-entry-not-found", "Vault entry not found", str(entry_id))
+    return {"contract": "niblit.browser-workspace/1", "deleted": entry_id}
+
+
+@router.post("/vault/{entry_id}/fill-ticket", status_code=201)
+def vault_fill_ticket(entry_id: int, payload: VaultFillTicketIn, request: Request) -> Any:
+    guard(request, mutation=True)
+    try:
+        ticket = get_browser_vault().issue_fill_ticket(entry_id, origin_url=payload.site_url)
+    except VaultError as exc:
+        return _problem(exc.status, exc.code.replace("_", "-"), "Vault error", exc.detail)
+    return {"contract": "niblit.browser-workspace/1", **ticket}
+
+
+@router.post("/vault/fill/consume")
+def vault_fill_consume(payload: VaultConsumeIn, request: Request) -> Any:
+    guard(request, mutation=True)
+    try:
+        credentials = get_browser_vault().consume_fill_ticket(payload.ticket)
+    except VaultError as exc:
+        return _problem(exc.status, exc.code.replace("_", "-"), "Vault error", exc.detail)
+    return {"contract": "niblit.browser-workspace/1", **credentials}
+
+
+# ── approved browser actions (renderer execution + observation) ────────────
+@router.get("/actions")
+def list_actions(request: Request, session_id: str | None = None, status: str = "pending",
+                 limit: int = 50) -> Any:
+    guard(request)
+    actions = get_browser_action_store().list(
+        session_id=session_id, status=status or None, limit=limit)
+    return {"contract": "niblit.browser-workspace/1", "actions": actions, "count": len(actions)}
+
+
+@router.post("/actions/{action_id}/result")
+def report_action_result(action_id: str, payload: ActionReportIn, request: Request) -> Any:
+    guard(request, mutation=True)
+    store = get_browser_action_store()
+    try:
+        action = store.complete(
+            action_id, observation=payload.observation,
+            error=payload.error, status=payload.status)
+    except KeyError:
+        return _problem(404, "action-not-found", "Browser action not found", action_id)
+    except ValueError as exc:
+        return _problem(409, "action-already-resolved", "Browser action already resolved", str(exc))
+    try:
+        get_browser_manager().record_event(
+            action["session_id"], "browser.action.completed",
+            {"tab_id": action["tab_id"], "action_id": action_id,
+             "action": action["action"], "status": action["status"]})
+    except BrowserError:
+        pass
+    return {"contract": "niblit.browser-workspace/1", "action": action}

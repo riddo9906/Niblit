@@ -30,7 +30,7 @@ from urllib.parse import parse_qs, urlparse
 import MetaTrader5 as mt5
 
 LOCK = threading.RLock()
-TERMINAL = os.getenv("NIBLIT_MT5_TERMINAL", r"C:\Program Files\MetaTrader 5\terminal64.exe")
+TERMINAL = os.getenv("NIBLIT_MT5_TERMINAL", r"D:\NiblitAIOS\mt5-executor-portable\terminal64.exe")
 STATE_DIR = os.getenv("NIBLIT_MT5_ADAPTER_STATE", r"D:\NiblitAIOS\r24-evidence\mt5-adapter")
 IDEMPOTENCY_DB = os.path.join(STATE_DIR, "idempotency.sqlite3")
 MAX_MARKET_VOLUME = float(os.getenv("NIBLIT_MT5_MAX_MARKET_VOLUME", "0.05"))
@@ -633,6 +633,57 @@ def _process_image(pid):
         return None
 
 
+def _core_health_url():
+    """Return the configured Core health URL, or None if none is declared."""
+    explicit = (os.getenv("NIBLIT_MT5_CORE_HEALTH_URL") or "").strip()
+    if explicit:
+        return explicit
+    base = (os.getenv("NIBLIT_CORE_URL") or "").strip()
+    if base:
+        return base.rstrip("/") + "/health"
+    path = (os.getenv(DESCRIPTOR_ENV) or "").strip()
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+        url = ((data.get("core") or {}).get("health_url") or "").strip()
+        return url or None
+    except Exception:
+        return None
+
+
+def _fetch_core_process_id(url):
+    """Ask Core's official /health endpoint for its current process id."""
+    import urllib.request
+
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(request, timeout=1.5) as response:
+        if getattr(response, "status", 200) != 200:
+            return None
+        payload = json.loads(response.read(65536).decode("utf-8"))
+    pid = payload.get("process_id") if isinstance(payload, dict) else None
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    return pid
+
+
+def _learn_core_pid(peer_pid):
+    """Learn a restarted Core pid only when peer identity and /health agree."""
+    url = _core_health_url()
+    if not url or peer_pid <= 0:
+        return False
+    try:
+        reported = _fetch_core_process_id(url)
+    except Exception:
+        return False
+    if reported != peer_pid:
+        return False
+    os.environ["NIBLIT_MT5_CORE_PID"] = str(peer_pid)
+    print(f"[mt5-adapter] learned restarted Core process pid={peer_pid}", flush=True)
+    return True
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "NiblitMT5Adapter/1.0"
 
@@ -659,15 +710,22 @@ class Handler(BaseHTTPRequestHandler):
     def _is_core_peer(self):
         expected_pid = int(os.getenv("NIBLIT_MT5_CORE_PID", "0") or 0)
         expected_image = os.getenv("NIBLIT_MT5_CORE_EXECUTABLE", r"C:\Python314\python.exe")
+        if expected_pid <= 0 or not expected_image:
+            return False
         peer_pid = _tcp_peer_pid(self.client_address, int(self.server.server_port))
         peer_image = _process_image(peer_pid) if peer_pid else None
-        return (
-            expected_pid > 0
-            and peer_pid == expected_pid
-            and bool(peer_image)
+        image_matches = (
+            bool(peer_image)
             and os.path.normcase(os.path.abspath(peer_image))
             == os.path.normcase(os.path.abspath(expected_image))
         )
+        if not image_matches:
+            return False
+        if peer_pid == expected_pid:
+            return True
+        # Core restarted: re-learn its new pid only after the peer's process
+        # image still matches and Core /health reports that exact pid.
+        return _learn_core_pid(peer_pid)
 
     def _guard(self):
         if not Handler._is_loopback(self):

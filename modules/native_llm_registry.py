@@ -122,7 +122,7 @@ class NativeModelRegistry:
         if store_path is not None:
             self.path = Path(store_path)
         else:
-            data_dir = Path(os.getenv("NIBLIT_DATA_DIR", "D:/NiblitAIOS/r21-data"))
+            data_dir = Path(os.getenv("NIBLIT_DATA_DIR") or (Path(__file__).resolve().parents[1] / "runtime" / "r21-data"))
             self.path = data_dir / "native_llm_registry.json"
         self._lock = threading.RLock()
         self._models: dict[str, RegisteredModelRecord] = {}
@@ -269,10 +269,48 @@ class NativeModelRegistry:
             self._save()
             return res.to_dict()
 
+        # Non-GGUF formats have no structural validator here, so this check is
+        # honest about what it proves: the artifact exists and, when it is a
+        # file, its digest. It used to mark any record "verified" without even
+        # looking at the path, which made "verified" mean nothing.
+        path = Path(rec.file_path) if rec.file_path else None
+        if path is None or not path.exists():
+            rec.validation_status = "failed"
+            rec.validation_error = "file_not_found"
+            rec.availability_status = "missing"
+            self._save()
+            return {
+                "valid": False,
+                "model_id": model_id,
+                "format": rec.model_format,
+                "error": "file_not_found",
+            }
+        if path.is_file():
+            if expected_sha256:
+                digest = compute_file_sha256(path)
+                if digest != expected_sha256:
+                    rec.validation_status = "failed"
+                    rec.validation_error = "digest_mismatch"
+                    self._save()
+                    return {
+                        "valid": False,
+                        "model_id": model_id,
+                        "format": rec.model_format,
+                        "error": "digest_mismatch",
+                    }
+                rec.sha256 = digest
+            elif compute_hash:
+                rec.sha256 = compute_file_sha256(path)
         rec.validation_status = "verified"
         rec.validation_error = ""
+        rec.availability_status = "available"
         self._save()
-        return {"valid": True, "model_id": model_id, "format": rec.model_format}
+        return {
+            "valid": True,
+            "model_id": model_id,
+            "format": rec.model_format,
+            "note": "existence and digest only; this format has no structural validator",
+        }
 
     def validate_model(
         self,
@@ -437,7 +475,7 @@ class NativeModelRegistry:
             return self.get_model(model_id) or rec.to_dict()
 
     def discover_local_ggufs(self, models_dir: str | Path | None = None, *, validate: bool = False) -> list[dict[str, Any]]:
-        root = Path(models_dir or os.getenv("NIBLIT_GGUF_MODEL_DIR", "D:/models"))
+        root = Path(models_dir or os.getenv("NIBLIT_GGUF_MODEL_DIR") or (Path(__file__).resolve().parents[1] / "models"))
         if not root.is_dir():
             return []
         discovered: list[dict[str, Any]] = []

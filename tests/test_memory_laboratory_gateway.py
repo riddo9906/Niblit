@@ -185,6 +185,34 @@ def test_retrieval_reports_bounded_candidate_work(tmp_path):
     assert result["results"]
 
 
+def test_common_token_query_does_not_return_unrelated_counting_records(tmp_path):
+    g = gateway(tmp_path, Backend())
+    for index in range(3):
+        g.ingest([(
+            f"Summary {index}: the live cognition layer brief on counting numbers. "
+            "Live recordings and counting worksheets cover natural numbers.",
+            f"feed-{index}.txt:1",
+        )], source=f"feed-{index}.txt", namespace="test", principal="operator")
+    result = g.retrieve("live order caps", namespace="test", principal="operator")
+    assert result["results"] == []
+
+    g.ingest([("Live order caps are 100 units per symbol.", "risk.txt:1")],
+             source="risk.txt", namespace="test", principal="operator")
+    relevant = g.retrieve("live order caps", namespace="test", principal="operator")
+    assert [item["citation"] for item in relevant["results"]] == ["risk.txt:1"]
+    assert all("counting numbers" not in item["content"] for item in relevant["results"])
+
+
+def test_metatrader_port_query_keeps_the_matching_record(tmp_path):
+    g = gateway(tmp_path, Backend())
+    g.ingest([("MetaTrader port 443 demo account configuration for Exness.", "mt5.txt:1")],
+             source="mt5.txt", namespace="test", principal="operator")
+    g.ingest([("Unrelated report about counting numbers.", "other.txt:1")],
+             source="other.txt", namespace="test", principal="operator")
+    result = g.retrieve("MetaTrader port", namespace="test", principal="operator")
+    assert [item["citation"] for item in result["results"]] == ["mt5.txt:1"]
+
+
 def test_exact_identifier_retrieval_preserves_split_chunk_anchor(tmp_path):
     g = gateway(tmp_path, Backend())
     identifier = "12345678-1234-1234-1234-123456789abc"

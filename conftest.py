@@ -8,8 +8,11 @@ Inserting the project root here ensures all local modules are importable
 regardless of how pytest resolves the package hierarchy.
 """
 
+import json
 import os
 import tempfile
+
+import pytest
 os.environ.setdefault("NIBLIT_MEMORY_LAB_ENABLED", "0")  # tests must not import into personal Qdrant memory
 # A test turn must never enter the real chat-trace corpus used for training.
 os.environ.setdefault("NIBLIT_CHAT_TRACE_DIR",
@@ -97,6 +100,26 @@ def pytest_unconfigure(config):
     except Exception:
         pass
     os._exit(_exit_status)
+
+
+@pytest.fixture(autouse=True)
+def _mt5_fixture_known_accounts(monkeypatch):
+    """Provide known test-double accounts without changing production defaults."""
+    if "NIBLIT_MT5_KNOWN_ACCOUNTS" not in os.environ:
+        monkeypatch.setenv(
+            "NIBLIT_MT5_KNOWN_ACCOUNTS",
+            json.dumps([
+                {"login": "1", "server": "OFFLINE_FIXTURE", "environment": "demo"},
+                {"login": "1", "server": "OFFLINE_FIXTURE", "environment": "live"},
+                {"login": "2", "server": "OFFLINE_FIXTURE", "environment": "demo"},
+                {"login": "123", "server": "Exness-MT5Trial10", "environment": "demo"},
+                {"login": "362350183", "server": "XMZA-MT5 12", "environment": "live"},
+                {"login": "1", "server": "XMGlobal-MT5 12", "environment": "demo"},
+                {"login": "1", "server": "MetaQuotes-Demo", "environment": "demo"},
+                {"login": "123", "server": "XMGlobal-MT5 12", "environment": "demo"},
+                {"login": "123", "server": "MetaQuotes-Demo", "environment": "demo"},
+            ]),
+        )
 
 
 if __name__ == "__main__":

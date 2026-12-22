@@ -136,7 +136,7 @@ No activation unless the Operator explicitly approves a change window. Preflight
 
 ## 12. Desktop approval implementation boundary
 
-The inspected desktop MCP implementation uses server-defined command profiles (command_id), shell=false, a 120-second maximum command timeout, 40,000-character output cap, 32-argument cap, and a one-time approval identifier. The approval store currently binds an approval to the tool name and expiry/single-use lifecycle; it does **not** prove a binding to a canonical target path or content/argument digest. The policy JSON marks exact payload binding as a hardening requirement, not a current guarantee. Do not claim that a valid approval_id alone proves the Operator approved a specific file body or command arguments. A stronger approval authority should bind principal/actor, capability, canonical workspace/path, argument or content digest, expiry, nonce and one-time consumption, and audit the binding without logging sensitive content.
+The inspected desktop MCP implementation uses server-defined command profiles (command_id), shell=false, a 120-second maximum command timeout, 40,000-character output cap, 32-argument cap, and a one-time approval identifier. Core's `approval_authority` approval record binds principal, tool, canonical workspace root, canonical action digest, expiry, nonce and single-use consumption; the handler also checks its one-time `approval_id`. A metadata-only desktop approval queue is exposed at `/control/mcp/desktop-approvals` without bearer IDs. Do not claim that the queue alone authorizes a mutation: the approval must still be consumed by the authority.
 
 
 ## 13. Gemini task-coordination scope mismatch

@@ -36,6 +36,9 @@ def _gateway(monkeypatch, tmp_path, request_handler):
         def request(self, method, url, **kwargs):
             return request_handler(method, url, kwargs)
 
+        def get(self, url, params=None, headers=None):
+            return request_handler("GET", url, {"params": params, "headers": headers})
+
         def build_request(self, *args, **kwargs):
             return {"args": args, "kwargs": kwargs}
 
@@ -116,6 +119,31 @@ def test_a_busy_view_keeps_its_429_and_retry_after_on_the_phone(monkeypatch, tmp
     assert response.headers["retry-after"] == "15"
     assert response.json()["code"] == "live_view_busy"
     assert response.json()["detail"]["held_by"] == "desktop-ui"
+
+
+def test_phone_live_stream_asks_core_for_sixty_fps_and_steers_with_lease_fields(monkeypatch, tmp_path):
+    seen: dict = {}
+
+    def handler(method, url, kwargs):
+        seen.update(url=url, params=kwargs.get("params"))
+        return _JsonResponse(429, b'{"ok": false, "code": "live_view_busy"}')
+
+    client = _gateway(monkeypatch, tmp_path, handler)
+    response = client.get("/mobile/desktop/live/stream?holder_id=phone-a&session_label=phone")
+    assert response.status_code == 429
+    assert seen["url"].endswith("/api/ndc/live/stream")
+    assert seen["params"]["fps"] == 60
+    assert seen["params"]["max_width"] == 960
+    assert seen["params"]["quality"] == 40
+    assert seen["params"]["holder_id"] == "phone-a"
+    assert seen["params"]["session_label"] == "phone"
+
+    seen.clear()
+    response = client.get("/mobile/desktop/frame")
+    assert response.status_code == 429
+    assert seen["url"].endswith("/api/ndc/live/frame")
+    assert seen["params"]["max_width"] == 960
+    assert seen["params"]["quality"] == 40
 
 
 def test_the_gateway_has_no_direct_desktop_app_door():

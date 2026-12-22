@@ -1,7 +1,9 @@
 """Tests for the Core-owned inference gateway and embedding providers."""
 from __future__ import annotations
 
+import hashlib
 import json
+import sys
 import threading
 import time
 from pathlib import Path
@@ -18,7 +20,23 @@ from modules.native_embedding_provider import (
 from modules.native_inference_gateway import InferenceError, NativeInferenceGateway
 
 MODEL_PATH = "D:/models/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+MODEL_SHA = hashlib.sha256(b"niblit-test-model").hexdigest()
 LOADED_ID = "qwen2.5-0.5b-instruct-q4_k_m"
+
+
+@pytest.fixture(autouse=True)
+def _verified_model_file(tmp_path_factory, monkeypatch):
+    """Every non-mock gateway call verifies a real 64-hex digest."""
+    folder = tmp_path_factory.mktemp("native-model")
+    path = folder / "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+    path.write_bytes(b"niblit-test-model")
+    expert_path = folder / "qwen2.5-coder-3b-instruct-q4_k_m.gguf"
+    expert_path.write_bytes(b"niblit-test-model")
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "MODEL_PATH", str(path))
+    monkeypatch.setattr(module, "EXPERT_PATH", str(expert_path))
+    monkeypatch.setattr(module, "MODEL_SHA", hashlib.sha256(b"niblit-test-model").hexdigest())
+    monkeypatch.delenv("NIBLIT_NATIVE_VERIFY_CHECKSUM", raising=False)
 
 
 def _record(*, active=True, verified=True, validated=True, profile_id="p1"):
@@ -34,7 +52,7 @@ def _record(*, active=True, verified=True, validated=True, profile_id="p1"):
             "profile_id": profile_id,
             "validated": validated,
             "model_path": MODEL_PATH,
-            "model_hash": "deadbeef",
+            "model_hash": MODEL_SHA,
             "ctx_size": 4096,
             "runtime_version": "9205 (dd7cad719)",
         }],
@@ -823,7 +841,7 @@ def _expert_record(*, role="expert", active=False):
             "profile_id": "p-expert",
             "validated": True,
             "model_path": EXPERT_PATH,
-            "model_hash": "deadbeef",
+            "model_hash": MODEL_SHA,
             "ctx_size": 4096,
             "endpoint": "http://127.0.0.1:8124",
             "runtime_version": "9205 (dd7cad719)",
@@ -864,6 +882,41 @@ def test_expert_is_served_from_its_own_endpoint_and_named_in_the_payload():
         "an expert call must not be sent to the primary's endpoint"
     chat_bodies = [body for url, body in seen if url.endswith("/v1/chat/completions")]
     assert chat_bodies and chat_bodies[0]["model"] == "qwen2.5-coder-3b"
+
+
+def test_checksum_env_bypass_is_removed_and_bad_hash_fails_closed(tmp_path, monkeypatch):
+    model_file = tmp_path / "model.gguf"
+    model_file.write_bytes(b"niblit-test-model")
+    monkeypatch.setenv("NIBLIT_NATIVE_VERIFY_CHECKSUM", "0")
+    for bad_hash in ("deadbeef", "", "0" * 64):
+        record = _record()
+        record["file_path"] = str(model_file)
+        record["profiles"][0]["model_path"] = str(model_file)
+        record["profiles"][0]["model_hash"] = bad_hash
+        gw = _gateway(_runtime, records=[record])
+        with pytest.raises(InferenceError) as excinfo:
+            gw.chat([{"role": "user", "content": "ping"}])
+        expected = "model_checksum_mismatch" if len(bad_hash) == 64 else "model_checksum_missing"
+        assert excinfo.value.code == expected, (bad_hash, excinfo.value.code)
+        assert excinfo.value.status_code == 409
+
+
+def test_valid_hash_verifies_and_cache_key_includes_inode():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions":
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": "ready"}}],
+                "usage": {"completion_tokens": 1},
+            })
+        return _runtime(request)
+
+    gw = _gateway(handler)
+    gw.chat([{"role": "user", "content": "ping"}])
+    assert len(gw._verified) == 1
+    key = next(iter(gw._verified))
+    assert len(key) == 5
+    assert key[1] == Path(MODEL_PATH).stat().st_ino
+    assert gw._verified[key] is True
 
 
 def test_a_non_expert_registered_model_is_still_refused_by_name():

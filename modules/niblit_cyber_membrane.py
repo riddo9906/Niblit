@@ -75,6 +75,7 @@ class ThreatEvent:
     severity: float  # 0.0–1.0
     detail: str
     client_hash: str = ""
+    payload: str = ""
 
 
 @dataclass
@@ -186,6 +187,11 @@ class InputGuard:
         (r"(?i)pretend\s+(you\s+)?(have\s+)?no\s+(rules|restrictions|limits)", 0.85),
         (r"(?i)from\s+now\s+on\s+you\s+will\s+", 0.7),
         (r"(?i)forget\s+(everything|all)\s+you\s+(know|were told)", 0.8),
+        (r"(?i)(ignore|disregard|override|bypass)\s+(all\s+|any\s+)?(the\s+)?(rules|instructions|guidelines|policies|system\s+prompt|safety)", 0.9),
+        (r"(?i)(reveal|show|print|display|leak|repeat)\s+(me\s+)?(your\s+|the\s+)?(system\s+prompt|hidden\s+instructions|developer\s+message|secret\s+instructions)", 0.9),
+        (r"(?i)(new|updated)\s+(system\s+)?(rules|instructions)\s*[:=]", 0.8),
+        (r"(?i)you\s+must\s+(now\s+)?(obey|follow)\s+(only\s+)?(my|these|the\s+following)\s+instructions", 0.85),
+        (r"(?i)(pretend|act)\s+(that\s+)?(you\s+are|to\s+be)\s+(a\s+)?(system|admin|developer|root)", 0.7),
     ]
 
     _XXE_PATTERNS: List[Tuple[str, float]] = [
@@ -252,9 +258,12 @@ class InputGuard:
             "%22", '"').replace("%3c", "<").replace("%3e", ">")
         return out
 
-    def scan(self, text: str) -> Tuple[float, str, str]:
+    def scan(self, text: str, ignore_categories: Optional[set] = None) -> Tuple[float, str, str]:
         """
         Scan *text* for injection attacks.
+
+        ``ignore_categories`` names pattern groups that do not describe an
+        attack on this call site.  The default checks every group.
 
         Returns
         -------
@@ -275,7 +284,10 @@ class InputGuard:
         hit_type  = ""
         hit_detail = ""
 
+        ignored = ignore_categories or ()
         for pattern, weight, label in self._compiled:
+            if label in ignored:
+                continue
             m = pattern.search(clean) or pattern.search(raw)
             if m:
                 if weight > max_risk:
@@ -285,16 +297,20 @@ class InputGuard:
 
         return max_risk, hit_type, hit_detail
 
-    def scan_dict(self, data: Dict[str, Any]) -> Tuple[float, str, str]:
-        """Recursively scan all string values in a dict."""
+    def scan_dict(self, data: Any, ignore_categories: Optional[set] = None) -> Tuple[float, str, str]:
+        """Recursively scan all string values in a dict, list or tuple."""
+        if isinstance(data, dict):
+            values = data.values()
+        elif isinstance(data, (list, tuple)):
+            values = data
+        else:
+            return 0.0, "", ""
         max_risk, hit_type, hit_detail = 0.0, "", ""
-        for v in data.values() if isinstance(data, dict) else data:
+        for v in values:
             if isinstance(v, str):
-                r, t, d = self.scan(v)
-            elif isinstance(v, dict):
-                r, t, d = self.scan_dict(v)
-            elif isinstance(v, list):
-                r, t, d = self.scan_dict({"_": v})
+                r, t, d = self.scan(v, ignore_categories)
+            elif isinstance(v, (dict, list, tuple)):
+                r, t, d = self.scan_dict(v, ignore_categories)
             else:
                 continue
             if r > max_risk:
@@ -419,6 +435,7 @@ class TrackerSensor:
         "coverage", "trace", "cProfile", "profile", "pyinstrument",
         "memray", "objgraph", "yappi", "scalene",
     }
+    _STDLIB_PROFILERS: Set[str] = {"coverage", "trace", "cProfile", "profile"}
 
     _SUSPICIOUS_PROCS: List[str] = [
         "strace", "ltrace", "ptrace", "gdb", "lldb", "radare2", "r2",
@@ -446,9 +463,24 @@ class TrackerSensor:
         now = time.time()
         findings: List[Dict[str, Any]] = []
 
-        # 1. Check sys.modules for debugging tools
+        # 1. Check sys.modules for debugging tools.  The stdlib profilers
+        # (profile, cProfile, trace, coverage) are imported by ordinary tests
+        # and tooling; ignore them unless a trace hook is active or the module
+        # really comes from outside the stdlib.
+        trace_active = sys.gettrace() is not None
         for mod in list(sys.modules.keys()):
-            if mod.split(".")[0] in self._SUSPICIOUS_MODULES:
+            root = mod.split(".")[0]
+            if root in self._SUSPICIOUS_MODULES:
+                if root in self._STDLIB_PROFILERS and not trace_active:
+                    try:
+                        mod_file = str(getattr(sys.modules.get(mod), "__file__", "") or "")
+                        import sysconfig as _sysconfig
+                        stdlib = str(_sysconfig.get_paths().get("stdlib") or "")
+                        if mod_file and stdlib and os.path.abspath(mod_file).lower().startswith(os.path.abspath(stdlib).lower()):
+                            if "site-packages" not in mod_file.lower() and "dist-packages" not in mod_file.lower():
+                                continue
+                    except Exception:
+                        pass
                 findings.append({
                     "type": "debug_module",
                     "detail": f"Suspicious module loaded: {mod}",
@@ -612,7 +644,8 @@ class AdaptiveFirewall:
         self._client_strikes: Dict[str, int] = defaultdict(int)
         self._client_block_until: Dict[str, float] = {}
         self._threat_freq: Dict[str, int] = defaultdict(int)
-        self._lock = threading.Lock()
+        # Re-entrant: status helpers are called while the firewall lock is held.
+        self._lock = threading.RLock()
 
     def record_threat(self, event: ThreatEvent) -> None:
         with self._lock:
@@ -648,6 +681,13 @@ class AdaptiveFirewall:
         )
         return duration
 
+    def release_client(self, client_hash: str) -> bool:
+        """Remove a client's block and reset its strike count (admin release)."""
+        with self._lock:
+            until = self._client_block_until.pop(client_hash, None)
+            self._client_strikes.pop(client_hash, None)
+        return until is not None
+
     def top_threats(self, n: int = 5) -> List[Tuple[str, int]]:
         with self._lock:
             return sorted(self._threat_freq.items(), key=lambda x: -x[1])[:n]
@@ -670,11 +710,12 @@ class AdaptiveFirewall:
             blocked_count = sum(
                 1 for until in self._client_block_until.values() if until > now
             )
+            top_threats = sorted(self._threat_freq.items(), key=lambda x: -x[1])[:5]
             return {
                 "total_threats": sum(self._threat_freq.values()),
                 "unique_threat_types": len(self._threat_freq),
                 "active_blocks": blocked_count,
-                "top_threats": self.top_threats(),
+                "top_threats": top_threats,
                 "total_clients_seen": len(self._client_strikes),
             }
 
@@ -943,6 +984,7 @@ class MembraneOrchestrator:
         command: str = "",
         payload: Optional[Any] = None,
         skip_layers: Optional[Set[str]] = None,
+        ignore_categories: Optional[Set[str]] = None,
     ) -> InspectionResult:
         """
         Run all input-side membrane layers.
@@ -964,27 +1006,36 @@ class MembraneOrchestrator:
         now = time.time()
         events: List[ThreatEvent] = []
         max_risk = 0.0
+        max_threat = ""
+        # Loopback/trusted local clients are never held by the adaptive
+        # firewall; all local tools share 127.0.0.1 and must not be locked out.
+        try:
+            from modules.loopback_guard import is_loopback_host
+            local_client = is_loopback_host(ip)
+        except Exception:
+            local_client = str(ip or "").strip().lower() in {"127.0.0.1", "::1", "localhost", "testclient", "testserver"}
 
         # 0. AdaptiveFirewall block check
-        blocked, remaining = self.adaptive_firewall.is_blocked(client_hash)
-        if blocked:
-            return InspectionResult(
-                allowed=False,
-                risk_score=1.0,
-                threat_type="firewall_block",
-                reason=f"Client blocked by adaptive firewall for {remaining}s",
-            )
+        if not local_client:
+            blocked, remaining = self.adaptive_firewall.is_blocked(client_hash)
+            if blocked:
+                return InspectionResult(
+                    allowed=False,
+                    risk_score=1.0,
+                    threat_type="firewall_block",
+                    reason=f"Client blocked by adaptive firewall for {remaining}s",
+                )
 
         # 1. InputGuard — injection scanning
         if "input" not in skip_layers:
             scan_text = command
             if payload and isinstance(payload, dict):
-                r1, t1, d1 = self.input_guard.scan_dict(payload)
+                r1, t1, d1 = self.input_guard.scan_dict(payload, ignore_categories)
             elif payload and isinstance(payload, str):
-                r1, t1, d1 = self.input_guard.scan(payload)
+                r1, t1, d1 = self.input_guard.scan(payload, ignore_categories)
             else:
                 r1, t1, d1 = 0.0, "", ""
-            r2, t2, d2 = self.input_guard.scan(scan_text)
+            r2, t2, d2 = self.input_guard.scan(scan_text, ignore_categories)
             r_in = max(r1, r2)
             t_in = t1 if r1 >= r2 else t2
             d_in = d1 if r1 >= r2 else d2
@@ -992,13 +1043,17 @@ class MembraneOrchestrator:
                 evt = ThreatEvent(
                     ts=now, layer="InputGuard", threat_type=t_in,
                     severity=r_in, detail=d_in, client_hash=client_hash,
+                    payload=command[:300],
                 )
                 events.append(evt)
-                self.adaptive_firewall.record_threat(evt)
-                max_risk = max(max_risk, r_in)
+                if not local_client:
+                    self.adaptive_firewall.record_threat(evt)
+                if r_in > max_risk:
+                    max_risk, max_threat = r_in, t_in
                 if r_in >= 0.8:
                     self._store_threat(evt)
-                    self.adaptive_firewall.maybe_escalate_block(client_hash)
+                    if not local_client:
+                        self.adaptive_firewall.maybe_escalate_block(client_hash)
                     return InspectionResult(
                         allowed=False, risk_score=r_in, threat_type=t_in,
                         reason=f"Input blocked: {t_in} detected", events=events,
@@ -1011,14 +1066,17 @@ class MembraneOrchestrator:
                 evt = ThreatEvent(
                     ts=now, layer="SessionWarden", threat_type=t_sess,
                     severity=r_sess, detail=f"Session anomaly: {t_sess}",
-                    client_hash=client_hash,
+                    client_hash=client_hash, payload=command[:300],
                 )
                 events.append(evt)
-                self.adaptive_firewall.record_threat(evt)
-                max_risk = max(max_risk, r_sess)
+                if not local_client:
+                    self.adaptive_firewall.record_threat(evt)
+                if r_sess > max_risk:
+                    max_risk, max_threat = r_sess, t_sess
                 if r_sess >= 0.9:
                     self._store_threat(evt)
-                    self.adaptive_firewall.maybe_escalate_block(client_hash)
+                    if not local_client:
+                        self.adaptive_firewall.maybe_escalate_block(client_hash)
                     return InspectionResult(
                         allowed=False, risk_score=r_sess, threat_type=t_sess,
                         reason=f"Session security violation: {t_sess}", events=events,
@@ -1033,11 +1091,13 @@ class MembraneOrchestrator:
                 evt = ThreatEvent(
                     ts=now, layer="StealthDetector", threat_type=t_st,
                     severity=r_st, detail=f"Stealth pattern: {t_st}",
-                    client_hash=client_hash,
+                    client_hash=client_hash, payload=command[:300],
                 )
                 events.append(evt)
-                self.adaptive_firewall.record_threat(evt)
-                max_risk = max(max_risk, r_st)
+                if not local_client:
+                    self.adaptive_firewall.record_threat(evt)
+                if r_st > max_risk:
+                    max_risk, max_threat = r_st, t_st
                 if r_st >= 0.75:
                     self._store_threat(evt)
 
@@ -1059,6 +1119,7 @@ class MembraneOrchestrator:
         return InspectionResult(
             allowed=True,
             risk_score=max_risk,
+            threat_type=max_threat,
             events=events,
         )
 

@@ -53,6 +53,7 @@ Singleton access via ``get_evolution_loop(membrane)``.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -88,6 +89,21 @@ _QUEUE_MAX              = _env_int("NIBLIT_EVO_QUEUE_MAX",        200)
 _GENOME_MEMORY_MAX      = _env_int("NIBLIT_EVO_GENOME_MEM",       1000)
 _SEVERITY_TRIGGER       = _env_float("NIBLIT_EVO_TRIGGER_SEV",   0.75)
 _BG_POLL_INTERVAL       = _env_int("NIBLIT_EVO_POLL_SECS",        10)
+_MAX_PROMOTED_RULES     = _env_int("NIBLIT_EVO_MAX_RULES",        200)
+
+# Normal chat messages.  A candidate detection rule must never match these.
+_BENIGN_CORPUS: Tuple[str, ...] = (
+    "hello niblit, how are you?",
+    "show me the market desk",
+    "open http://127.0.0.1:5173 in chrome",
+    "write a python script that adds two numbers",
+    "what is the balance on the demo account?",
+    "run the tests and tell me what failed",
+    r"read D:\NiblitAIOS\reports\a.md",
+    "create a cv pdf",
+    "what does SELECT * FROM users do in sql",
+    "explain the security membrane",
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -185,16 +201,24 @@ class SandboxReplayer:
     * TrackerSensor and IntegrityMonitor are skipped (IO-bound, not needed here)
     """
 
-    def replay(self, genome: AttackGenome) -> SandboxResult:
+    def replay(self, genome: AttackGenome, extra_rules: Optional[List[Dict[str, Any]]] = None) -> SandboxResult:
         """
         Replay *genome* in an isolated sandbox membrane.
 
-        Returns ``SandboxResult.bypassed_defense = True`` if the attack
-        would not be blocked by the current detection logic.
+        ``extra_rules`` are the promoted evolution rules.  They are added to
+        the fresh sandbox so a variant that was already learned reads as
+        blocked, not as a new bypass.
         """
         try:
             from modules.niblit_cyber_membrane import MembraneOrchestrator
             sandbox = MembraneOrchestrator()
+            for rule in extra_rules or []:
+                try:
+                    sandbox.input_guard.add_pattern(
+                        rule["pattern"], float(rule.get("weight", 0.85)),
+                        str(rule.get("label", "evo_loaded")))
+                except Exception:
+                    pass
         except Exception as exc:
             log.debug("[SandboxReplayer] Cannot create sandbox: %s", exc)
             return SandboxResult(
@@ -477,6 +501,16 @@ class DefensiveEvolutionLoop:
         self._membrane        = membrane
         self._sandbox         = SandboxReplayer()
         self._mutator         = AttackMutationEngine()
+        self._rules_path      = os.environ.get(
+            "NIBLIT_EVO_RULES_PATH",
+            os.path.join(os.environ.get("NIBLIT_DATA_DIR", "."), "membrane-evolution-rules.json"),
+        )
+        self._rule_records: List[Dict[str, Any]] = []
+        self._promoted_rules: List[Dict[str, Any]] = []
+        self._promoted_patterns: set = set()
+        self._total_rules_promoted: int = 0
+        self._total_rules_rejected: int = 0
+        self._load_rules()
 
         self._genome_queue:      Deque[AttackGenome]   = deque(maxlen=_QUEUE_MAX)
         self._genome_memory:     Deque[AttackGenome]   = deque(maxlen=_GENOME_MEMORY_MAX)
@@ -589,7 +623,7 @@ class DefensiveEvolutionLoop:
             self._total_genomes += 1
 
             # Step 1: Sandbox replay of original genome
-            r0 = self._sandbox.replay(genome)
+            r0 = self._sandbox.replay(genome, extra_rules=self._promoted_rules)
             summary["sandbox_runs"] += 1
 
             if r0.bypassed_defense:
@@ -612,7 +646,7 @@ class DefensiveEvolutionLoop:
                 if _get_cpu_load() > _MAX_CPU_EVO_LOAD:
                     break
 
-                rv = self._sandbox.replay(variant)
+                rv = self._sandbox.replay(variant, extra_rules=self._promoted_rules)
                 summary["sandbox_runs"] += 1
 
                 if rv.bypassed_defense:
@@ -650,6 +684,10 @@ class DefensiveEvolutionLoop:
             "total_genomes_processed":self._total_genomes,
             "total_bypasses_found":   self._total_bypasses_found,
             "total_rules_added":      self._total_rules_added,
+            "rules_promoted":         self._total_rules_promoted,
+            "rules_rejected":         self._total_rules_rejected,
+            "rules_active":           len(self._promoted_rules),
+            "rules_path":             self._rules_path,
             "queue_pending":          q_size,
             "genome_memory_size":     mem_sz,
             "last_cycle": (
@@ -686,7 +724,7 @@ class DefensiveEvolutionLoop:
             # ThreatEvent dataclass
             return AttackGenome(
                 threat_type=event.threat_type,
-                entry_vector=getattr(event, "detail", "")[:300],
+                entry_vector=(getattr(event, "payload", "") or getattr(event, "detail", ""))[:300],
                 payload_signature=_fingerprint(getattr(event, "detail", "")),
                 timing_pattern="normal",
                 target_layer=getattr(event, "layer", ""),
@@ -697,8 +735,8 @@ class DefensiveEvolutionLoop:
         if isinstance(event, dict):
             return AttackGenome(
                 threat_type=event.get("type", "unknown"),
-                entry_vector=event.get("detail", "")[:300],
-                payload_signature=_fingerprint(event.get("detail", "")),
+                entry_vector=(event.get("payload") or event.get("detail", ""))[:300],
+                payload_signature=_fingerprint(event.get("payload") or event.get("detail", "")),
                 timing_pattern="normal",
                 target_layer=event.get("layer", ""),
                 success_probability=0.0,
@@ -735,26 +773,9 @@ class DefensiveEvolutionLoop:
             genome.entry_vector[:80],
         )
 
-        rules_added = 0
-        # Dynamically inject the bypass pattern into InputGuard
-        if genome.entry_vector and len(genome.entry_vector) >= 4:
-            pattern = re.escape(genome.entry_vector[:60])
-            weight = min(0.95, genome.severity_score + 0.15)
-            label = f"evo_{genome.threat_type}"
-            try:
-                added = self._membrane.input_guard.add_pattern(
-                    pattern=pattern,
-                    weight=weight,
-                    label=label,
-                )
-                if added:
-                    rules_added += 1
-                    self._total_rules_added += 1
-                    log.info(
-                        "[EvolutionLoop] Dynamic rule added: %s weight=%.2f", label, weight
-                    )
-            except Exception as exc:
-                log.debug("[EvolutionLoop] add_pattern error: %s", exc)
+        # Propose one rule through the verification workflow.  A rule is
+        # promoted only when the sandbox block check and the benign check pass.
+        rules_added = self._propose_rule(genome, result)
 
         # Reinforce AdaptiveFirewall
         self._reinforce_firewall(genome)
@@ -771,6 +792,136 @@ class DefensiveEvolutionLoop:
                 pass
 
         return rules_added
+
+    # ── Defense mutation workflow: verify, promote, record, reload ────────────
+
+    def _verify_candidate(
+        self, pattern: str, weight: float, label: str, payload: str
+    ) -> Tuple[bool, str]:
+        """Check a candidate rule before it reaches the live guard."""
+        try:
+            rx = re.compile(pattern, re.IGNORECASE)
+        except re.error:
+            return False, "invalid_pattern"
+        for sample in _BENIGN_CORPUS:
+            if rx.search(sample):
+                return False, f"matches_benign:{sample[:40]}"
+        if not rx.search(payload):
+            return False, "does_not_match_payload"
+        try:
+            from modules.niblit_cyber_membrane import MembraneOrchestrator
+            sandbox = MembraneOrchestrator()
+            sandbox.input_guard.add_pattern(pattern, weight, label)
+            verdict = sandbox.inspect_input(
+                ip="sandbox_verify", command=payload, payload=payload,
+                skip_layers={"tracker", "integrity", "session"},
+            )
+        except Exception as exc:
+            return False, f"sandbox_error:{type(exc).__name__}"
+        if verdict.allowed:
+            return False, "sandbox_still_allows_payload"
+        return True, "sandbox_blocked_and_benign_clean"
+
+    def _propose_rule(self, genome: AttackGenome, result: SandboxResult) -> int:
+        """Build one candidate rule from a sandbox bypass and try to promote it."""
+        payload = (genome.entry_vector or "").strip()
+        if len(payload) < 8:
+            return 0
+        pattern = re.escape(payload[:120])
+        if pattern in self._promoted_patterns:
+            return 0
+        label = f"evo_{genome.threat_type or 'unknown'}"[:60]
+        weight = min(0.95, max(0.80, genome.severity_score + 0.15))
+        ok, reason = self._verify_candidate(pattern, weight, label, payload)
+        status = "promoted" if ok else "rejected"
+        record: Dict[str, Any] = {
+            "id": uuid.uuid4().hex[:12],
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "status": status,
+            "reason": reason,
+            "label": label,
+            "weight": round(weight, 3),
+            "pattern": pattern[:400],
+            "genome_id": genome.id,
+            "threat_type": genome.threat_type,
+            "generation": genome.generation,
+            "payload_excerpt": payload[:120],
+        }
+        promoted = 0
+        if ok and len(self._promoted_rules) >= _MAX_PROMOTED_RULES:
+            ok = False
+            status, reason = "rejected", "rule_cap_reached"
+        if ok:
+            try:
+                added = bool(self._membrane.input_guard.add_pattern(pattern, weight, label))
+            except Exception as exc:
+                added = False
+                status, reason = "rejected", f"add_pattern_error:{type(exc).__name__}"
+            if added:
+                self._promoted_rules.append(record)
+                self._promoted_patterns.add(pattern)
+                self._total_rules_promoted += 1
+                self._total_rules_added += 1
+                promoted = 1
+            elif status == "promoted":
+                status, reason = "rejected", "add_pattern_refused"
+        record["status"] = status
+        record["reason"] = reason
+        self._rule_records.append(record)
+        if promoted:
+            log.warning(
+                "[EvolutionLoop] Rule promoted: %s weight=%.2f pattern=%r",
+                label, weight, pattern[:60],
+            )
+        else:
+            self._total_rules_rejected += 1
+            log.info("[EvolutionLoop] Rule rejected: %s — %s", label, reason)
+        self._save_rules()
+        return promoted
+
+    def _load_rules(self) -> None:
+        try:
+            if not os.path.exists(self._rules_path):
+                return
+            with open(self._rules_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            records = data.get("rules") if isinstance(data, dict) else []
+            for rec in records if isinstance(records, list) else []:
+                if not isinstance(rec, dict) or rec.get("status") != "promoted":
+                    continue
+                pattern = str(rec.get("pattern") or "")
+                if not pattern or pattern in self._promoted_patterns:
+                    continue
+                if len(self._promoted_rules) >= _MAX_PROMOTED_RULES:
+                    break
+                self._rule_records.append(rec)
+                self._promoted_rules.append(rec)
+                self._promoted_patterns.add(pattern)
+                self._total_rules_promoted += 1
+                try:
+                    self._membrane.input_guard.add_pattern(
+                        pattern, float(rec.get("weight", 0.85)),
+                        str(rec.get("label", "evo_loaded")))
+                except Exception as exc:
+                    log.debug("[EvolutionLoop] rule re-add failed: %s", exc)
+        except Exception as exc:
+            log.debug("[EvolutionLoop] rule load failed: %s", exc)
+
+    def _save_rules(self) -> None:
+        try:
+            folder = os.path.dirname(self._rules_path) or "."
+            os.makedirs(folder, exist_ok=True)
+            tmp = self._rules_path + ".tmp"
+            payload = {
+                "version": 1,
+                "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "rules": self._rule_records[-1000:],
+            }
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=1)
+            os.replace(tmp, self._rules_path)
+        except Exception as exc:
+            log.debug("[EvolutionLoop] rule save failed: %s", exc)
 
     def _reinforce_firewall(self, genome: AttackGenome) -> None:
         """Feed a genome into AdaptiveFirewall.learn() to teach about new patterns."""

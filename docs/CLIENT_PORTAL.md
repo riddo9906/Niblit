@@ -50,7 +50,7 @@ outstanding. Use a persistent server for this SQLite/single-worker implementatio
 
 ## Local model
 
-The responder calls Ollama at 127.0.0.1:11434 with `qwen2.5-coder:3b`, bounded
+The responder calls Ollama at 127.0.0.1:11435 with `qwen2.5-coder:3b`, bounded
 context and output. No OpenAI key or cloud fallback is used. Ollama and this model
 must be installed and running. This connection has not yet been proven against
 the installed runtime. If unavailable, the UI records the failed request without

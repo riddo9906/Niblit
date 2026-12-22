@@ -451,6 +451,85 @@ def test_trading_rejects_arguments_and_exposes_no_execution_surface():
 # Governed loop wiring (real LlmToolLoop)
 # ---------------------------------------------------------------------------
 
+def test_web_search_schema_requires_objective_with_exact_description():
+    loop = FakeLoop([])
+    register_research_tools(loop)
+    ws = loop.schemas["web_search"]["function"]["parameters"]
+    assert ws["required"] == ["query", "objective"]
+    assert ws["properties"]["objective"]["type"] == "string"
+    assert ws["properties"]["objective"]["description"] == (
+        "Goal for this search turn; say which documents should rank first, "
+        "which should be excluded, and what specific facts or figures to pull from them.")
+    from modules.llm_tool_loop import NIBLIT_AGENT_SYSTEM_PROMPT
+    assert ("Call web_search before answering unless you're certain the answer "
+            "can't have changed since your training cutoff.") in NIBLIT_AGENT_SYSTEM_PROMPT
+
+
+def test_web_search_tool_uses_internet_manager_and_keeps_provenance(monkeypatch):
+    calls = []
+
+    def fake_manager(query, *, max_results=5, objective=None):
+        calls.append((query, max_results, objective))
+        return {"query": query, "count": 1, "duration_ms": 1.0, "fallback": False,
+                "results": [{"title": "A", "url": "https://news.example/a",
+                             "domain": "news.example", "snippet": "recent item",
+                             "provider": "tavily"}]}
+
+    monkeypatch.setattr("modules.internet.providers.search_via_manager", fake_manager)
+    loop = FakeLoop([])
+    search = register_research_tools(loop)
+    assert isinstance(search, GovernedSearch)
+    objective = "Rank official load-shedding notices first; exclude forums; pull dates."
+    out = loop.tool_map["web_search"]("eskom load shedding",
+                                     objective=objective, max_results=3)
+    assert calls == [("eskom load shedding", 3, objective)]
+    assert out["count"] == 1 and out["results"][0]["provider"] == "tavily"
+    assert out["results"][0]["url"] == "https://news.example/a"
+    assert out["results"][0]["domain"] == "news.example"
+
+
+def test_web_search_tool_reports_quota_plainly(monkeypatch):
+    def fake_manager(query, *, max_results=5, objective=None):
+        return {"query": query, "results": [], "count": 0, "duration_ms": 1.0,
+                "error": "search failed: web search unavailable: tavily: monthly quota reached (1000/1000)"}
+
+    monkeypatch.setattr("modules.internet.providers.search_via_manager", fake_manager)
+    loop = FakeLoop([])
+    register_research_tools(loop)
+    out = loop.tool_map["web_search"]("eskom", objective="find news", max_results=3)
+    assert out["results"] == [] and out["count"] == 0
+    assert "monthly quota reached" in out["error"]
+
+
+def test_researcher_engine_uses_internet_manager(monkeypatch):
+    from modules.researcher_engine import ResearcherEngine
+
+    def fake_manager(query, *, max_results=5, objective=None):
+        return {"query": query, "count": 1, "duration_ms": 1.0,
+                "results": [{"title": "A", "url": "https://news.example/a",
+                             "domain": "news.example", "snippet": "recent item",
+                             "provider": "tavily"}]}
+
+    monkeypatch.setattr("modules.internet.providers.search_via_manager", fake_manager)
+    engine = ResearcherEngine(enable_vector_cache=False)
+    hits = engine.web_search_hits("eskom", max_results=3)
+    assert hits == [{"title": "A", "url": "https://news.example/a",
+                     "snippet": "recent item", "source": "tavily"}]
+    assert engine.web_search("eskom") == "recent item"
+
+
+def test_researcher_engine_returns_no_hits_at_quota(monkeypatch):
+    from modules.researcher_engine import ResearcherEngine
+
+    monkeypatch.setattr("modules.internet.providers.search_via_manager",
+                        lambda query, *, max_results=5, objective=None: {
+                            "query": query, "results": [], "count": 0,
+                            "error": "monthly quota reached (1000/1000)"})
+    engine = ResearcherEngine(enable_vector_cache=False)
+    assert engine.web_search_hits("eskom") == []
+    assert engine.web_search("eskom") is None
+
+
 def test_research_tools_registration_shapes():
     loop = FakeLoop([])
     search = register_research_tools(loop)
@@ -459,7 +538,7 @@ def test_research_tools_registration_shapes():
     ws = loop.schemas["web_search"]
     assert ws["type"] == "function"
     assert ws["function"]["name"] == "web_search"
-    assert ws["function"]["parameters"]["required"] == ["query"]
+    assert ws["function"]["parameters"]["required"] == ["query", "objective"]
     wf = loop.schemas["web_fetch"]
     assert wf["function"]["parameters"]["required"] == ["url"]
 
@@ -482,9 +561,15 @@ def test_real_loop_accepts_registered_tools_and_validator_passes():
 
     search_call = {"function": {"name": "web_search",
                                 "arguments": json.dumps(
-                                    {"query": "asyncio", "max_results": 2})}}
+                                    {"query": "asyncio", "objective": "documents first",
+                                     "max_results": 2})}}
     tool, args = loop._validate_call(search_call, loop._schemas)
     assert tool == "web_search" and args["query"] == "asyncio"
+    assert args["objective"] == "documents first"
+    missing_objective = {"function": {"name": "web_search",
+                                       "arguments": json.dumps({"query": "asyncio"})}}
+    with pytest.raises(ToolCallError):
+        loop._validate_call(missing_objective, loop._schemas)
 
     # handler invocation style matches the loop's fn(**args) convention
     result = loop._tool_map["trading_runtime_status"]()

@@ -162,8 +162,18 @@ class LiveViewSlots:
                 idle = time.time() - float(
                     self._owner.get("last_frame_at", self._owner.get("since", 0.0))
                 )
+                same_viewer = bool(
+                    holder_id
+                    and self._owner.get("client") == client
+                    and self._owner.get("holder_id") == holder_id
+                    and self._owner.get("session_label") == session_label
+                )
                 if idle > STREAM_VIEW_IDLE_SECONDS:
                     # The holder stopped sending without ending its view.
+                    self._owner = None
+                elif same_viewer:
+                    # The same viewer changed monitor or FPS and reconnected. It
+                    # replaces its own view; this is still one viewer, one capture.
                     self._owner = None
                 else:
                     return None
@@ -935,7 +945,7 @@ def ndc_live_overlay_set(body: DesktopControlBody, request: Request):
 
 @router.get("/frame")
 def ndc_live_frame(
-    request: Request, monitor: int = 0, max_width: int = 1280, quality: int = 65,
+    request: Request, monitor: int = 0, max_width: int = 960, quality: int = 40,
 ):
     _require_local_request(request)
     with httpx.Client(timeout=8, trust_env=False, follow_redirects=False) as client:
@@ -953,8 +963,8 @@ def ndc_live_frame(
 
 @router.get("/stream")
 async def ndc_live_stream(
-    request: Request, monitor: int = 0, fps: int = 8, max_width: int = 1280,
-    quality: int = 65, holder_id: str | None = None, session_label: str | None = None,
+    request: Request, monitor: int = 0, fps: int = 60, max_width: int = 960,
+    quality: int = 40, holder_id: str | None = None, session_label: str | None = None,
 ):
     """Carry the app's MJPEG stream. MJPEG only: there is no second channel."""
     caller = _require_local_request(request)
@@ -1019,8 +1029,18 @@ async def ndc_live_stream(
             await client.aclose()
             VIEW_SLOTS.release(view["view_id"])
             # The stream is the live view. When it goes away the holder has
-            # disconnected, and that ends the session the governed way.
-            CONTROL_LEASE.end_for_holder(holder_id, session_label, reason="disconnect")
+            # disconnected, and that ends the session the governed way. A
+            # same-holder reconnect (monitor or FPS change) is not a disconnect.
+            current = VIEW_SLOTS.snapshot()
+            replaced = bool(
+                current
+                and holder_id
+                and current.get("client") == caller
+                and current.get("holder_id") == holder_id
+                and current.get("session_label") == session_label
+            )
+            if not replaced:
+                CONTROL_LEASE.end_for_holder(holder_id, session_label, reason="disconnect")
 
     return StreamingResponse(
         _proxy(),

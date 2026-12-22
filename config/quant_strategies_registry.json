@@ -1,0 +1,448 @@
+{
+  "contract": "niblit.quant-strategies-registry/1",
+  "version": "2.1.0",
+  "root": "D:\\NiblitAIOS\\quant-strategies",
+  "groups": {
+    ".agents": {
+      "path": "D:\\NiblitAIOS\\quant-strategies\\.agents",
+      "exists": true,
+      "file_count": 3
+    },
+    ".claude-plugin": {
+      "path": "D:\\NiblitAIOS\\quant-strategies\\.claude-plugin",
+      "exists": true,
+      "file_count": 1
+    },
+    "assets": {
+      "path": "D:\\NiblitAIOS\\quant-strategies\\assets",
+      "exists": true,
+      "file_count": 11
+    },
+    "astra": {
+      "path": "D:\\NiblitAIOS\\quant-strategies\\astra",
+      "exists": true,
+      "file_count": 9
+    },
+    "bots": {
+      "path": "D:\\NiblitAIOS\\quant-strategies\\bots",
+      "exists": true,
+      "file_count": 23
+    },
+    "skills": {
+      "path": "D:\\NiblitAIOS\\quant-strategies\\skills",
+      "exists": true,
+      "file_count": 10
+    },
+    "strategies": {
+      "path": "D:\\NiblitAIOS\\quant-strategies\\strategies",
+      "exists": true,
+      "file_count": 37
+    }
+  },
+  "strategies": [
+    "quant.strategy.almgren_chriss_execution",
+    "quant.strategy.aqr_betting_against_beta",
+    "quant.strategy.aqr_carry_currency",
+    "quant.strategy.aqr_century_trend",
+    "quant.strategy.aqr_momentum_rank",
+    "quant.strategy.aqr_tsmom",
+    "quant.strategy.avellaneda_lee_stat_arb",
+    "quant.strategy.bollerslev_variance_risk_premium",
+    "quant.strategy.bridgewater_all_weather",
+    "quant.strategy.fama_french_factors",
+    "quant.strategy.pairs_trading_gatev",
+    "quant.strategy.thorp_kelly_sizing",
+    "quant.strategy.turtle_trading",
+    "quant.strategy.worldquant_101_alphas"
+  ],
+  "bots": [
+    "quant.bot.cftc_hedge_fund_positioning",
+    "quant.bot.crypto_funding_oi",
+    "quant.bot.earnings_calendar_drift",
+    "quant.bot.factor_monitor",
+    "quant.bot.insider_buys",
+    "quant.bot.macro_regime",
+    "quant.bot.options_positioning",
+    "quant.bot.sec_13f_tracker",
+    "quant.bot.short_volume",
+    "quant.bot.vix_term_structure"
+  ],
+  "skills": [
+    "quant.skill.blackrock_tuner",
+    "quant.skill.citadel_fastfill",
+    "quant.skill.goldman_risk_report",
+    "quant.skill.google_forecast",
+    "quant.skill.head_of_desk",
+    "quant.skill.jane_street_gate",
+    "quant.skill.man_group_tick_store",
+    "quant.skill.market_maker",
+    "quant.skill.microsoft_alpha_factory",
+    "quant.skill.point72_streams"
+  ],
+  "astra": [
+    "quant.astra.desk"
+  ],
+  "components": {
+    "almgren-chriss-execution": {
+      "name": "almgren-chriss-execution",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\almgren-chriss-execution\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\almgren-chriss-execution\\strategy.py",
+      "description": "The Almgren-Chriss optimal execution schedule, how to sell a large block over days trading expected cost against risk, with volatility and volume from live data. Use when the user asks how to slice a large order, TWAP versus front-loading or market impact.",
+      "capability_id": "quant.strategy.almgren_chriss_execution",
+      "paper_only": true
+    },
+    "aqr-betting-against-beta": {
+      "name": "aqr-betting-against-beta",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\aqr-betting-against-beta\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\aqr-betting-against-beta\\strategy.py",
+      "description": "AQR's betting against beta on a list of 65 large US stocks, long low-beta and short high-beta with each side scaled to beta 1. Use when the user asks for a low-beta anomaly, BAB factor or beta-neutral long-short ranking.",
+      "capability_id": "quant.strategy.aqr_betting_against_beta",
+      "paper_only": true
+    },
+    "aqr-carry-currency": {
+      "name": "aqr-carry-currency",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\aqr-carry-currency\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\aqr-carry-currency\\strategy.py",
+      "description": "The currency block of the Carry paper, long high-yielding and short low-yielding currencies against the dollar, rank-weighted, using free FRED interest rates. Use when the user asks for an FX carry trade or a rates-differential signal.",
+      "capability_id": "quant.strategy.aqr_carry_currency",
+      "paper_only": true
+    },
+    "aqr-century-trend": {
+      "name": "aqr-century-trend",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\aqr-century-trend\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\aqr-century-trend\\strategy.py",
+      "description": "AQR's blend of 1-, 3- and 12-month trend signals scaled to 10 percent portfolio volatility, on ETF stand-ins. Use when the user asks for a multi-speed trend following portfolio or a volatility-targeted trend book.",
+      "capability_id": "quant.strategy.aqr_century_trend",
+      "paper_only": true
+    },
+    "aqr-momentum-rank": {
+      "name": "aqr-momentum-rank",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\aqr-momentum-rank\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\aqr-momentum-rank\\strategy.py",
+      "description": "The momentum leg of AQR's Value and Momentum Everywhere on 65 large US stocks, rank-weighted long-short on the 2-12 month return. Use when the user asks for cross-sectional momentum or a ranked momentum portfolio.",
+      "capability_id": "quant.strategy.aqr_momentum_rank",
+      "paper_only": true
+    },
+    "aqr-tsmom": {
+      "name": "aqr-tsmom",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\aqr-tsmom\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\aqr-tsmom\\strategy.py",
+      "description": "AQR's time series momentum on ETF stand-ins for futures, long what rose over 12 months and short what fell, each sized to 40 percent volatility. Use when the user asks for trend following, managed-futures style momentum or vol-targeted signals.",
+      "capability_id": "quant.strategy.aqr_tsmom",
+      "paper_only": true
+    },
+    "avellaneda-lee-stat-arb": {
+      "name": "avellaneda-lee-stat-arb",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\avellaneda-lee-stat-arb\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\avellaneda-lee-stat-arb\\strategy.py",
+      "description": "The s-score statistical arbitrage of Avellaneda and Lee, sector-ETF-hedged residual mean reversion on 65 large US stocks. Use when the user asks for stat arb, residual reversion, Ornstein-Uhlenbeck signals or a market-neutral equity book.",
+      "capability_id": "quant.strategy.avellaneda_lee_stat_arb",
+      "paper_only": true
+    },
+    "bollerslev-variance-risk-premium": {
+      "name": "bollerslev-variance-risk-premium",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\bollerslev-variance-risk-premium\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\bollerslev-variance-risk-premium\\strategy.py",
+      "description": "The variance risk premium regression of Bollerslev, Tauchen and Zhou on free VIX and SPY data, plus a simple rule built on it. Use when the user asks for VIX versus realised volatility, the volatility risk premium or whether implied volatility is rich.",
+      "capability_id": "quant.strategy.bollerslev_variance_risk_premium",
+      "paper_only": true
+    },
+    "bridgewater-all-weather": {
+      "name": "bridgewater-all-weather",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\bridgewater-all-weather\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\bridgewater-all-weather\\strategy.py",
+      "description": "Bridgewater's All Weather idea built from ETFs, the same risk in each of four growth and inflation environments. Use when the user asks for a risk parity or all-weather portfolio and what to hold today.",
+      "capability_id": "quant.strategy.bridgewater_all_weather",
+      "paper_only": true
+    },
+    "fama-french-factors": {
+      "name": "fama-french-factors",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\fama-french-factors\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\fama-french-factors\\strategy.py",
+      "description": "Rebuilds the Fama-French SMB and HML factors from Kenneth French's portfolios, trades the same idea with ETFs, and measures your tickers' size and value tilts. Use when the user asks for factor exposure, value or size tilt or Fama-French regressions.",
+      "capability_id": "quant.strategy.fama_french_factors",
+      "paper_only": true
+    },
+    "pairs-trading-gatev": {
+      "name": "pairs-trading-gatev",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\pairs-trading-gatev\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\pairs-trading-gatev\\strategy.py",
+      "description": "The distance-method pairs trading rule of Gatev, Goetzmann and Rouwenhorst on 65 large US stocks, closest pairs by normalised price distance, traded on a 2 standard deviation spread. Use when the user asks for pairs trading, relative value or spread reversion.",
+      "capability_id": "quant.strategy.pairs_trading_gatev",
+      "paper_only": true
+    },
+    "thorp-kelly-sizing": {
+      "name": "thorp-kelly-sizing",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\thorp-kelly-sizing\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\thorp-kelly-sizing\\strategy.py",
+      "description": "Kelly criterion sizing from Edward Thorp, a discrete bet calculator plus a fractional-Kelly allocation across ETFs from their own trailing year. Use when the user asks how much to bet or size, Kelly fraction or optimal leverage.",
+      "capability_id": "quant.strategy.thorp_kelly_sizing",
+      "paper_only": true
+    },
+    "turtle-trading": {
+      "name": "turtle-trading",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\turtle-trading\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\turtle-trading\\strategy.py",
+      "description": "The original Turtle trading rules, System 1 and System 2 breakouts with N-based sizing, pyramiding and 2N stops, run on ETF stand-ins. Use when the user asks for the Turtle system, Donchian breakouts or ATR-based position sizing.",
+      "capability_id": "quant.strategy.turtle_trading",
+      "paper_only": true
+    },
+    "worldquant-101-alphas": {
+      "name": "worldquant-101-alphas",
+      "kind": "strategy",
+      "group": "strategies",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\strategies\\worldquant-101-alphas\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\strategies\\worldquant-101-alphas\\run.py",
+      "description": "Runs 86 of the 101 formulaic alphas WorldQuant published through Zura Kakushadze on about 65 large US stocks, with today's top and bottom names and each alpha's one-year information coefficient. Use when the user asks for WorldQuant alphas, price-volume factors or a cross-sectional signal scan.",
+      "capability_id": "quant.strategy.worldquant_101_alphas",
+      "paper_only": true
+    },
+    "cftc-hedge-fund-positioning": {
+      "name": "cftc-hedge-fund-positioning",
+      "kind": "bot",
+      "group": "bots",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\bots\\cftc-hedge-fund-positioning\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\bots\\cftc-hedge-fund-positioning\\bot.py",
+      "description": "Pulls the CFTC Traders in Financial Futures report and shows Leveraged Funds net positions in S&P 500, Nasdaq-100, 2Y and 10Y Treasury, EUR, JPY, VIX and CME Bitcoin futures with weekly change and 3-year percentile.",
+      "capability_id": "quant.bot.cftc_hedge_fund_positioning",
+      "paper_only": true
+    },
+    "crypto-funding-oi": {
+      "name": "crypto-funding-oi",
+      "kind": "bot",
+      "group": "bots",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\bots\\crypto-funding-oi\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\bots\\crypto-funding-oi\\bot.py",
+      "description": "Pulls perpetual swap funding rates and open interest for BTC, ETH, SOL and the top 20 USDT perps by volume through ccxt public endpoints and lists funding extremes.",
+      "capability_id": "quant.bot.crypto_funding_oi",
+      "paper_only": true
+    },
+    "earnings-calendar-drift": {
+      "name": "earnings-calendar-drift",
+      "kind": "bot",
+      "group": "bots",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\bots\\earnings-calendar-drift\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\bots\\earnings-calendar-drift\\bot.py",
+      "description": "Lists upcoming earnings dates for a watchlist with EPS estimates, the direction of the last surprise and the stock's drift after the last report, using yfinance.",
+      "capability_id": "quant.bot.earnings_calendar_drift",
+      "paper_only": true
+    },
+    "factor-monitor": {
+      "name": "factor-monitor",
+      "kind": "bot",
+      "group": "bots",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\bots\\factor-monitor\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\bots\\factor-monitor\\bot.py",
+      "description": "Shows 1-month, 3-month, year-to-date and 1-year returns of the Fama-French factors, momentum, and AQR's Quality Minus Junk and Betting Against Beta from public data libraries.",
+      "capability_id": "quant.bot.factor_monitor",
+      "paper_only": true
+    },
+    "insider-buys": {
+      "name": "insider-buys",
+      "kind": "bot",
+      "group": "bots",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\bots\\insider-buys\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\bots\\insider-buys\\bot.py",
+      "description": "Scans SEC Form 4 filings for open-market insider purchases (code P) over the latest filing days and ranks the biggest dollar buys and the companies where several insiders bought.",
+      "capability_id": "quant.bot.insider_buys",
+      "paper_only": true
+    },
+    "macro-regime": {
+      "name": "macro-regime",
+      "kind": "bot",
+      "group": "bots",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\bots\\macro-regime\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\bots\\macro-regime\\bot.py",
+      "description": "Pulls yield curve, high-yield spread, financial conditions, Sahm rule, CPI and fed funds from FRED and prints a simple red-flag regime table.",
+      "capability_id": "quant.bot.macro_regime",
+      "paper_only": true
+    },
+    "options-positioning": {
+      "name": "options-positioning",
+      "kind": "bot",
+      "group": "bots",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\bots\\options-positioning\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\bots\\options-positioning\\bot.py",
+      "description": "Reads SPY and QQQ option chains from Yahoo Finance and reports put/call open interest and volume ratios, the strikes with the most open interest and an approximate 25-delta skew.",
+      "capability_id": "quant.bot.options_positioning",
+      "paper_only": true
+    },
+    "sec-13f-tracker": {
+      "name": "sec-13f-tracker",
+      "kind": "bot",
+      "group": "bots",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\bots\\sec-13f-tracker\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\bots\\sec-13f-tracker\\bot.py",
+      "description": "Reads the latest two 13F-HR filings of Citadel Advisors, Bridgewater, Renaissance, Two Sigma, D. E. Shaw, Millennium, AQR, Point72, Jane Street, Elliott and Man Group straight from SEC EDGAR and reports new positions, adds, cuts, exits and what most funds did.",
+      "capability_id": "quant.bot.sec_13f_tracker",
+      "paper_only": true
+    },
+    "short-volume": {
+      "name": "short-volume",
+      "kind": "bot",
+      "group": "bots",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\bots\\short-volume\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\bots\\short-volume\\bot.py",
+      "description": "Reads FINRA daily short sale volume files for a watchlist and compares today's short volume ratio with its 20-day average, plus the highest ratios market-wide.",
+      "capability_id": "quant.bot.short_volume",
+      "paper_only": true
+    },
+    "vix-term-structure": {
+      "name": "vix-term-structure",
+      "kind": "bot",
+      "group": "bots",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\bots\\vix-term-structure\\SKILL.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\bots\\vix-term-structure\\bot.py",
+      "description": "Reads Cboe's VIX9D, VIX, VIX3M, VIX6M and VVIX history and reports contango or backwardation, term ratios and 3-year percentiles.",
+      "capability_id": "quant.bot.vix_term_structure",
+      "paper_only": true
+    },
+    "blackrock-tuner": {
+      "name": "blackrock-tuner",
+      "kind": "skill",
+      "group": "skills",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\skills\\blackrock-tuner\\SKILL.md",
+      "script": null,
+      "description": "Tunes a strategy's settings with BlackRock's own optimizer (blackrock/HOLA, Rust engine) on backtesting.py, on 70% of history, then opens the locked 30% exactly once. Use when the user wants to optimize, tune or find the best parameters of a strategy without overfitting, or when head-of-desk sends an idea to tuning.",
+      "capability_id": "quant.skill.blackrock_tuner",
+      "paper_only": true
+    },
+    "citadel-fastfill": {
+      "name": "citadel-fastfill",
+      "kind": "skill",
+      "group": "skills",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\skills\\citadel-fastfill\\SKILL.md",
+      "script": null,
+      "description": "FastFill and SmartProvide, the two algorithmic strategies of Citadel Securities that the SEC described in its $22.6M order (Release 33-10280), rebuilt rule by rule from the SEC's text and run on live BTC/USD order books from Coinbase, Kraken, Bitstamp and Gemini. Use when the user asks about stale quotes, latency gaps, internalization, \"where the slow price lags\", or wants the execution check before a quote goes to paper.",
+      "capability_id": "quant.skill.citadel_fastfill",
+      "paper_only": true
+    },
+    "goldman-risk-report": {
+      "name": "goldman-risk-report",
+      "kind": "skill",
+      "group": "skills",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\skills\\goldman-risk-report\\SKILL.md",
+      "script": null,
+      "description": "A daily risk report built on Goldman Sachs' own quant toolkit (goldmansachs/gs-quant), which Goldman says its quants created and maintain, run on free market data with no Goldman login. Use when the user asks for risk, volatility, drawdown, correlation, RSI or Bollinger flags on their tickers, or when head-of-desk needs the risk check before paper.",
+      "capability_id": "quant.skill.goldman_risk_report",
+      "paper_only": true
+    },
+    "google-forecast": {
+      "name": "google-forecast",
+      "kind": "skill",
+      "group": "skills",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\skills\\google-forecast\\SKILL.md",
+      "script": null,
+      "description": "Forecasts the next 30 days of any chart with TimesFM, the forecasting model Google Research built (google-research/timesfm), and grades it against a naive forecast before anyone trusts it. Use when the user asks for a forecast, price bands, \"where is this going\", volatility ahead, or when head-of-desk needs the forecast desk.",
+      "capability_id": "quant.skill.google_forecast",
+      "paper_only": true
+    },
+    "head-of-desk": {
+      "name": "head-of-desk",
+      "kind": "skill",
+      "group": "skills",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\skills\\head-of-desk\\SKILL.md",
+      "script": null,
+      "description": "Runs a whole hedge fund desk on the other nine skills in this repo (Jane Street, Citadel Securities, Goldman Sachs, BlackRock, Point72, Man Group, Microsoft, Google, Optiver). Use when the user says \"run the desk\", \"start the fund\", \"night shift\", \"morning brief\" or \"what passed today\". Hands work to each desk in a fixed order, keeps every hand-off as a file, kills what fails and sends one brief. Paper only.",
+      "capability_id": "quant.skill.head_of_desk",
+      "paper_only": true
+    },
+    "jane-street-gate": {
+      "name": "jane-street-gate",
+      "kind": "skill",
+      "group": "skills",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\skills\\jane-street-gate\\SKILL.md",
+      "script": null,
+      "description": "The last gate before any new strategy goes to paper, built on Jane Street's own tutor skill (janestreet/agent_skills, socratic-tutor), which Jane Street says it exported from its internal repository. Use when a strategy is about to be approved, when the user says \"approve\", \"go paper\" or \"quiz me\", or wants to understand a strategy before trusting it. Quizzes the user one question at a time until they can explain it on their own.",
+      "capability_id": "quant.skill.jane_street_gate",
+      "paper_only": true
+    },
+    "man-group-tick-store": {
+      "name": "man-group-tick-store",
+      "kind": "skill",
+      "group": "skills",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\skills\\man-group-tick-store\\SKILL.md",
+      "script": null,
+      "description": "Stores market data the way Man Group does, in ArcticDB (man-group/ArcticDB), keeping every version, and opens it in D-Tale (man-group/dtale), the data explorer built at Man Group's quant arm Man Numeric. Use when the user asks to download, store, update or explore price history, wants \"the data as it was yesterday\", or when head-of-desk needs the data desk.",
+      "capability_id": "quant.skill.man_group_tick_store",
+      "paper_only": true
+    },
+    "market-maker": {
+      "name": "market-maker",
+      "kind": "skill",
+      "group": "skills",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\skills\\market-maker\\SKILL.md",
+      "script": null,
+      "description": "Quotes like a market maker on hftbacktest's GLFT model (nkaz001/hftbacktest) and widens the spread with the volatility features of the model that placed 7th in Optiver's $100K Realized Volatility Prediction contest (michaelpoluektov/orvp). Replays every quote tick by tick with queue position, latency and fees. Use when the user asks for market making, quoting a bid and an ask, spread capture, inventory risk, or when head-of-desk needs the market making desk.",
+      "capability_id": "quant.skill.market_maker",
+      "paper_only": true
+    },
+    "microsoft-alpha-factory": {
+      "name": "microsoft-alpha-factory",
+      "kind": "skill",
+      "group": "skills",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\skills\\microsoft-alpha-factory\\SKILL.md",
+      "script": null,
+      "description": "An alpha factory on Microsoft's AI quant platform (microsoft/qlib) with Microsoft's agent that invents factors on top of it (microsoft/RD-Agent). Keeps a factor only if it still wins on the test years after costs. Use when the user asks for new signals, factors, alphas, \"find me an edge\", a qlib benchmark, or when head-of-desk needs the research desk.",
+      "capability_id": "quant.skill.microsoft_alpha_factory",
+      "paper_only": true
+    },
+    "point72-streams": {
+      "name": "point72-streams",
+      "kind": "skill",
+      "group": "skills",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\skills\\point72-streams\\SKILL.md",
+      "script": null,
+      "description": "A live cross-exchange order book stream on csp, the streaming engine Point72's High Frequency Algo team built (Point72/csp), fed by ccxt from 5 exchanges, with alerts only when a gap survives fees on both sides. Use when the user asks for live prices across exchanges, arbitrage gaps, spreads between venues, or when head-of-desk needs the streams desk.",
+      "capability_id": "quant.skill.point72_streams",
+      "paper_only": true
+    },
+    "astra-desk": {
+      "name": "astra-desk",
+      "kind": "astra",
+      "group": "astra",
+      "skill": "D:\\NiblitAIOS\\quant-strategies\\astra\\night.md",
+      "script": "D:\\NiblitAIOS\\quant-strategies\\astra\\agent.py",
+      "description": "Bounded Astra research and signal-generation worker (paper only, never places orders).",
+      "capability_id": "quant.astra.desk",
+      "paper_only": true
+    }
+  },
+  "paper_guard": {
+    "variable": "NIBLIT_TRADING_BACKEND",
+    "required": "paper",
+    "enforced_on": [
+      "strategy",
+      "bot",
+      "astra"
+    ]
+  },
+  "niblit_default_scopes": "niblit.read",
+  "niblit_trading_backend": "paper"
+}

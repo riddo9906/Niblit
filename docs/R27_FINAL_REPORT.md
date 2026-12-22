@@ -238,12 +238,12 @@ governed tool loop was built on demand. Fixed and re-measured.
 
 **What changed**
 
-* `server.py` — `start_external_warmup()` runs at import (Core startup) in a
-  daemon thread: builds Core, the governed tool loop and the reconciled view, then
-  prints one `[warmup] external surface ready in …ms` line (root logging is
-  WARNING in this runtime, so stdout is the operator-visible channel). Skipped
-  under pytest and with `NIBLIT_EXTERNAL_WARMUP=0`; a failure is logged, never
-  raised.
+* `server.py` — `start_external_warmup()` in a daemon thread builds Core, the
+  governed tool loop and the reconciled view, then prints one
+  `[warmup] external surface ready in …ms` line (root logging is WARNING in this
+  runtime, so stdout is the operator-visible channel). It is skipped under pytest
+  and with `NIBLIT_EXTERNAL_WARMUP=0`; a failure is logged, never raised. Since
+  2026-12-21 it is opt-in only (`NIBLIT_EXTERNAL_WARMUP=1`); see the update below.
 * `modules/external_capability_facade.py` — `warmup()` / `warmup_state()`;
   the live governed view is memoised for `NIBLIT_EXTERNAL_RECONCILE_TTL` seconds
   (default 10) with stale-while-revalidate: past the TTL a read answers from the
@@ -282,7 +282,12 @@ the managed runtime is healthy with matching PIDs. Nothing was committed, staged
 pushed or deployed.
 
 **Rollback**: set `NIBLIT_EXTERNAL_WARMUP=0` and `NIBLIT_EXTERNAL_RECONCILE_TTL=0`
-and restart Core — the previous on-demand behaviour returns exactly.
+and restart Core — on-demand behaviour returns.
+
+**Update 2026-12-21 (piece 4)**: startup warm-up is now off by default. Live
+supervised Core logs measured 74,979.1 ms and 81,461.3 ms of warm-up work at
+boot (governed loop 70–76 s). The heavy build now runs on demand on the first
+external request; set `NIBLIT_EXTERNAL_WARMUP=1` only if boot pre-warm is wanted.
 
 ## Amendment 2026-11-29 — review and simplification pass
 

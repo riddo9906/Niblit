@@ -8,10 +8,17 @@ Discovery and migration decisions are in `PHASE6_MEMORY_INVENTORY.md`.
 
 Docker Desktop runs Qdrant 1.18.0 in `niblit-memory-lab-qdrant-1`, with persistent
 named volume `niblit_memory_qdrant`. HTTP 6333 and gRPC 6334 bind only to
-127.0.0.1. An API key is generated into a private external profile at
-`%LOCALAPPDATA%/Niblit/memory-laboratory/.env`; current launch scripts use that
-external profile. The original Core `.env` and its former Cloud configuration are preserved.
-Do not commit or share the private local profile or Docker inspect environment.
+127.0.0.1. The active private profile is `.env.memory-laboratory` in the Niblit
+repository root, and the active ledger is
+`runtime/memory-framework/ledger.sqlite3`. This ledger on memory desk 8772 is
+the one memory store. `modules.memory_api.MemoryStoreAPI` provides the one
+write/read/search/cascade-delete contract with provenance. Legacy
+`niblit_memory.json`, `niblit_fused.sqlite` and `niblit_data.sqlite` are
+compatibility migration snapshots; `llm_chat_history.sqlite` is marked
+`ui_transcript_only` and is not memory. The original Core `.env` and its former
+Cloud configuration are preserved. Older `%LOCALAPPDATA%/Niblit/memory-laboratory`
+files are not the active store. Do not commit or share the private local profile
+or Docker inspect environment.
 
 From Core in PowerShell:
 
@@ -42,8 +49,9 @@ and [indexing](https://qdrant.tech/documentation/manage-data/indexing/) APIs.
 
 `scripts/Start-Niblit-With-Memory.ps1` starts SOURCE Core through existing
 `main.py`, preserving the established desktop boot path. It enables the new
-projection/context adapter only for that process, using an external persistent
-ledger at `%LOCALAPPDATA%/Niblit/memory-laboratory/ledger.sqlite3`.
+projection/context adapter only for that process, using the persistent ledger
+at `runtime/memory-framework/ledger.sqlite3` configured by `.env` and
+`.env.memory-laboratory`.
 
 On the first explicitly authorized setup, use
 `./scripts/Start-Niblit-With-Memory.ps1 -GrantMemoryAccess`. This grants only

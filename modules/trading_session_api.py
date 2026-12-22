@@ -304,6 +304,9 @@ def register_trading_routes(app,provider,*,native_callback=None):
         return run(lambda:service(request,True).acknowledge_alert(ident) or {'recorded':True})
 
 
+_hosted_market_desk=None
+
+
 def register_market_desk(app,factory):
     """Serve the bundled desk on the authoritative Core, without another port."""
     import threading
@@ -314,9 +317,20 @@ def register_market_desk(app,factory):
                 with self.lock:
                     if self.inner is None:self.inner=factory()
             await self.inner(scope,receive,send)
+        def instance(self):
+            if self.inner is None:
+                with self.lock:
+                    if self.inner is None:self.inner=factory()
+            return self.inner
         def shutdown(self):
             if self.inner is not None:
                 worker=self.inner.state.demo_autotrader;worker.stop()
                 if worker.worker:worker.worker.join(timeout=20)
     hosted=HostedDesk();app.mount('/market-desk',hosted)
+    global _hosted_market_desk
+    _hosted_market_desk=hosted
     return hosted
+
+
+def hosted_market_desk():
+    return _hosted_market_desk

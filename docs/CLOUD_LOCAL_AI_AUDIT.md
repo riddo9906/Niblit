@@ -1,11 +1,13 @@
 # Cloud local-AI bridge audit — 31 October 2026
 
+> Historical audit (31 October 2026). Native Ollama on this PC is on port 11435; 11434 is Docker Model Runner. Fixed 2026-12-17: Cloud `app/config.py` and Core `modules/portal_model.py` now default to 11435.
+
 Read-only source inspection; no provider activated, model downloaded, private
 environment changed or inference request sent.
 
 ## Existing partial implementation
 
-- Cloud `app/config.py`: OLLAMA_BASE_URL, default http://localhost:11434.
+- Cloud `app/config.py`: OLLAMA_BASE_URL, default http://127.0.0.1:11435 (fixed 2026-12-17; was 11434).
 - `app/model_registry.py`: actual Ollama model discovery using GET /api/tags.
   A downloaded model can be discovered when the correct Ollama endpoint is set.
 - `app/providers/ollama_provider.py`: POST /api/chat, model/messages and bounded
@@ -15,7 +17,7 @@ environment changed or inference request sent.
 - `app/providers/registry.py`: registers Ollama only when OLLAMA_BASE_URL is
   explicitly present. This differs from model discovery's default URL behavior.
 - `app/providers/llamacpp_provider.py`: LLAMA_CPP_SERVER_URL and /completion;
-  currently defaults to port11434 (same as Ollama), so explicit configuration
+  previously defaulted to port11434 (same as Ollama); now defaults to llama.cpp port 8766, so explicit configuration
   is needed to avoid a protocol/endpoint mismatch.
 - `app/providers/remote_provider.py`: generic OpenAI-compatible HTTP adapter,
   potentially reusable after protocol/auth validation for Docker Model Runner.

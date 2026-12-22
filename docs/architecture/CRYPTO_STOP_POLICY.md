@@ -1,5 +1,7 @@
 # Crypto strategy protection — implementation and acceptance
 
+> Historical report (7 November 2026). Current live Core is on 8801, UI dev on 5180, and the UI has one Market desk tab (`/market`); ports 5000/5173 and `/trading` below describe that date.
+
 7 November 2026. Current gateway: **0.4.0**. Policy: **crypto-atr-structure/1**.
 
 ## Problem established with broker evidence

@@ -75,8 +75,9 @@ REFRESH_TTL_ENV = "NIBLIT_EXTERNAL_OAUTH_REFRESH_TTL"
 
 DEFAULT_SUBJECT = "chatgpt.user"
 DEFAULT_ACCESS_TTL = 3600
-DEFAULT_REFRESH_TTL = 30 * 24 * 3600
+DEFAULT_REFRESH_TTL = 90 * 24 * 3600
 MAX_REFRESH_TTL_SECONDS = 90 * 24 * 3600
+REFRESH_ROTATION_GRACE_SECONDS = 60
 CODE_TTL_SECONDS = 300
 CONSENT_TTL_SECONDS = 600
 MAX_REDIRECT_URIS = 8
@@ -229,7 +230,8 @@ CREATE TABLE IF NOT EXISTS oauth_requests (
     subject        TEXT NOT NULL,
     created_at     REAL NOT NULL,
     expires_at     REAL NOT NULL,
-    status         TEXT NOT NULL DEFAULT 'pending'
+    status         TEXT NOT NULL DEFAULT 'pending',
+    decision_redirect TEXT
 );
 CREATE TABLE IF NOT EXISTS oauth_codes (
     code_hash      TEXT PRIMARY KEY,
@@ -254,7 +256,8 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
     family     TEXT NOT NULL,
     created_at REAL NOT NULL,
     expires_at REAL NOT NULL,
-    revoked    INTEGER NOT NULL DEFAULT 0
+    revoked    INTEGER NOT NULL DEFAULT 0,
+    rotated_at REAL
 );
 CREATE TABLE IF NOT EXISTS oauth_audit (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -271,12 +274,18 @@ CREATE TABLE IF NOT EXISTS oauth_audit (
 class _Store:
     """SQLite persistence for clients, pending consents, codes and token digests."""
 
-    def __init__(self) -> None:
-        self.path = data_file()
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = Path(path) if path is not None else data_file()
         self._lock = threading.RLock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
             connection.executescript(SCHEMA)
+            cols = {r[1] for r in connection.execute("PRAGMA table_info(oauth_tokens)").fetchall()}
+            if "rotated_at" not in cols:
+                connection.execute("ALTER TABLE oauth_tokens ADD COLUMN rotated_at REAL")
+            cols = {r[1] for r in connection.execute("PRAGMA table_info(oauth_requests)").fetchall()}
+            if "decision_redirect" not in cols:
+                connection.execute("ALTER TABLE oauth_requests ADD COLUMN decision_redirect TEXT")
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(str(self.path), timeout=15)
@@ -358,6 +367,70 @@ class _Store:
             params.append(kind)
         with self._lock, self._connect() as connection:
             return connection.execute(sql, params).fetchone()
+
+    def load_refresh_candidate(self, token: str) -> sqlite3.Row | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute("SELECT * FROM oauth_tokens WHERE token_hash=? AND kind='refresh'", (_digest(token),)).fetchone()
+        if row is None or float(row["expires_at"]) <= time.time():
+            return None
+        if not row["revoked"]:
+            return row
+        rotated = row["rotated_at"]
+        if rotated is not None and float(rotated) + REFRESH_ROTATION_GRACE_SECONDS >= time.time():
+            return row
+        return None
+
+    def rotate_refresh(self, token: str, now: float | None = None) -> bool:
+        moment = time.time() if now is None else float(now)
+        digest = _digest(token)
+        with self._lock, self._connect() as connection:
+            row = connection.execute("SELECT family FROM oauth_tokens WHERE token_hash=? AND kind='refresh' AND revoked=0", (digest,)).fetchone()
+            if row is None:
+                return False
+            connection.execute("UPDATE oauth_tokens SET revoked=1 WHERE family=? AND kind='access'", (row["family"],))
+            cur = connection.execute("UPDATE oauth_tokens SET revoked=1, rotated_at=? WHERE token_hash=? AND revoked=0", (moment, digest))
+            return cur.rowcount == 1
+
+    def _redirect_key(self) -> bytes:
+        key_path = self.path.with_name(self.path.name + ".redirect.key")
+        if key_path.is_file():
+            return key_path.read_bytes()
+        key = secrets.token_bytes(32)
+        key_path.write_bytes(key)
+        try:
+            os.chmod(key_path, 0o600)
+        except OSError:
+            pass
+        return key
+
+    def _seal_redirect(self, url: str) -> str:
+        import base64, hashlib, hmac
+        nonce = secrets.token_bytes(16)
+        key = self._redirect_key()
+        stream = b"".join(hmac.new(key, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest() for i in range((len(url.encode()) // 32) + 1))
+        sealed = bytes(a ^ b for a, b in zip(url.encode("utf-8"), stream))
+        return "enc:" + base64.urlsafe_b64encode(nonce + sealed).decode("ascii")
+
+    def _open_redirect(self, value: str | None) -> str | None:
+        if not value:
+            return None
+        if not value.startswith("enc:"):
+            return value
+        import base64, hashlib, hmac
+        raw = base64.urlsafe_b64decode(value[4:].encode("ascii"))
+        nonce, sealed = raw[:16], raw[16:]
+        key = self._redirect_key()
+        stream = b"".join(hmac.new(key, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest() for i in range((len(sealed) // 32) + 1))
+        return bytes(a ^ b for a, b in zip(sealed, stream)).decode("utf-8")
+
+    def set_decision_redirect(self, request_id: str, url: str) -> None:
+        with self._lock, self._connect() as connection:
+            connection.execute("UPDATE oauth_requests SET decision_redirect=? WHERE request_id=?", (self._seal_redirect(url), request_id))
+
+    def get_decision_redirect(self, request_id: str) -> str | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute("SELECT decision_redirect FROM oauth_requests WHERE request_id=?", (request_id,)).fetchone()
+        return self._open_redirect(row["decision_redirect"] if row else None)
 
     def revoke(self, token: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as connection:
@@ -491,6 +564,19 @@ class NiblitOAuthProvider:
         })
         self.store.audit("authorize.pending", client_id=client.client_id, subject=self.subject,
                          outcome="awaiting_consent", detail={"scopes": granted})
+        # One-approval reconnection: a live operator approval file may approve
+        # this request by rule. Anything else stays pending for /consent.
+        try:
+            from modules import mcp_reauth_policy
+
+            decision = mcp_reauth_policy.try_auto_approve(
+                self.store, request_id=request_id, client_id=client.client_id,
+                client_name=getattr(client, "client_name", None), scopes=granted,
+                subject=self.subject)
+            if decision.get("approved"):
+                return self.approve(request_id)
+        except Exception:
+            log.warning("MCP auto approval check failed; request stays pending", exc_info=True)
         return f"{external_identity.issuer()}/consent?{urlencode({'request_id': request_id})}"
 
     def pending(self, request_id: str) -> dict[str, Any] | None:
@@ -537,10 +623,12 @@ class NiblitOAuthProvider:
             "created_at": now,
             "expires_at": now + CODE_TTL_SECONDS,
         })
+        redirect = self._redirect_for(record, error=None, code=code)
+        self.store.set_decision_redirect(request_id, redirect)
         self.store.audit("authorize.approved", client_id=record["client_id"],
                          subject=record["subject"], outcome="allowed",
                          detail={"scopes": record["scopes"]})
-        return self._redirect_for(record, error=None, code=code)
+        return redirect
 
     def deny(self, request_id: str) -> str:
         record = self.pending(request_id)
@@ -582,7 +670,7 @@ class NiblitOAuthProvider:
     # -- refresh ------------------------------------------------------------
     async def load_refresh_token(self, client: OAuthClientInformationFull,
                                  refresh_token: str) -> RefreshToken | None:
-        row = self.store.load_token(refresh_token, kind="refresh")
+        row = self.store.load_refresh_candidate(refresh_token)
         if (row is None or row["client_id"] != client.client_id
                 or float(row["expires_at"]) <= time.time()):
             return None
@@ -600,11 +688,18 @@ class NiblitOAuthProvider:
         granted = sorted(authority_scopes | ({OFFLINE_ACCESS_SCOPE} if OFFLINE_ACCESS_SCOPE in requested else set()))
         if not authority_scopes:
             raise TokenError("invalid_scope", "no requested scope is available")
-        if not self.store.revoke(refresh_token.token):
+        row = self.store.load_refresh_candidate(refresh_token.token)
+        if row is None or row["client_id"] != client.client_id:
             raise TokenError("invalid_grant", "refresh token is not active")
+        event = "token.refreshed"
+        if not row["revoked"]:
+            if not self.store.rotate_refresh(refresh_token.token):
+                raise TokenError("invalid_grant", "refresh token is not active")
+        else:
+            event = "token.refreshed_grace"
         return self._issue(client, scopes=granted, resource=refresh_token.resource,
                            subject=refresh_token.subject or self.subject,
-                           event="token.refreshed")
+                           event=event)
 
     # -- access tokens (resource-server side) --------------------------------
     async def load_access_token(self, token: str) -> AccessToken | None:

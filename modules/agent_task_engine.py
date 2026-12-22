@@ -265,6 +265,24 @@ class TaskEngine:
             self._set_state(db, task_id, "CANCELLED", error=reason)
         return self.get(task_id)
 
+    def expire(self, task_id: str, reason: str = "expired stale planned task") -> dict[str, Any]:
+        """Safely expire a task that never started (PLANNED, no owner)."""
+        with self.gateway.db() as db:
+            row = self._task_row(db, task_id)
+            if row["state"] in TERMINAL:
+                raise ValueError(f"task is already {row['state']}")
+            if row["state"] != "PLANNED":
+                raise ValueError(f"task is {row['state']}; expire only applies to a PLANNED task")
+            if row["owner_pid"] is not None and self._owner_alive(
+                    row["owner_pid"], row["owner_started"]):
+                raise ValueError("task has a live owner; cannot expire")
+            db.execute("UPDATE agent_tasks SET cancel_requested=1 WHERE id=?", (task_id,))
+            self._event(db, task_id, "task.expired",
+                        {"reason": reason, "previous_state": row["state"]})
+            self._set_state(db, task_id, "CANCELLED", error=reason,
+                            owner_pid=None, owner_started=None)
+        return self.get(task_id)
+
     # ── execution ────────────────────────────────────────────────────────
     def run(self, task_id: str, invoke: Callable[[str, dict], dict]) -> dict[str, Any]:
         """Execute pending steps through the caller's governed dispatcher."""

@@ -304,7 +304,7 @@ class PaperTradingController:
             return {'observation':{k:v for k,v in observation.items() if k!='candles'},'outcome':outcome,
                     'portfolio':self._call('runtime','/v1/paper/account')}
     def advice(self, observation, action):
-        port=int(os.getenv('NIBLIT_CLOUD_SERVER_PRIMARY_PORT','8000'))
+        port=int(os.getenv('NIBLIT_CLOUD_SERVER_PRIMARY_PORT','8791'))
         payload={'model':os.getenv('NIBLIT_PAPER_ADVISOR_MODEL','qwen2.5-0.5b'),'stream':False,'temperature':0,'max_tokens':96,
             'messages':[{'role':'system','content':'Evaluate only this offline simulated trade using the recorded past observations. Reply with exactly one JSON object containing only the boolean approved, for example {"approved":false}. Do not include a reason, explanation, markdown, or any other field.'},
                         {'role':'user','content':json.dumps({'action':action,'symbol':observation['symbol'],'as_of':observation['as_of'],'past_candles':observation['candles'][-5:]})}]}

@@ -263,7 +263,14 @@ def _load_sentence_transformer(model_name: str) -> Any:
                 "ignore",
                 category=DeprecationWarning,
             )
-            model = _SentenceTransformer(model_name)
+            # Default to local files only so boot never makes an unauthenticated
+            # HuggingFace Hub call. Set NIBLIT_HF_ALLOW_DOWNLOAD=1 to opt in.
+            local_only = os.environ.get("NIBLIT_HF_ALLOW_DOWNLOAD", "0").strip().lower() not in ("1", "true", "yes")
+            try:
+                model = _SentenceTransformer(model_name, local_files_only=local_only)
+            except TypeError:
+                # Older sentence-transformers builds do not expose the keyword.
+                model = _SentenceTransformer(model_name)
     finally:
         sys.stdout = old_stdout
         sys.stderr = old_stderr

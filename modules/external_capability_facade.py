@@ -50,6 +50,22 @@ EVIDENCE_ONLY_TOOLS = {"niblit_analyse_market"}
 
 READ_ONLY_LEVEL = "read_only"
 
+#: Desktop mutation tools whose handler enforces a Core digest-bound approval.
+#: The Buffy beta-testing profile may request these without niblit.approve;
+#: no mutation runs until the human operator approves the exact request.
+BUFFY_HANDLER_APPROVAL_TOOLS = frozenset({
+    "desktop_write_file", "desktop_edit_file",
+    "desktop_create_directory", "desktop_delete_file",
+    "desktop_restore_backup", "desktop_apply_changes",
+    "desktop_move_file", "desktop_copy_file",
+})
+
+#: Shared-workspace edit tools whose handler enforces a Core digest-bound
+#: one-time operator approval. Any principal permitted by the tool's role and
+#: scope gate may request approval; no edit runs before the human operator
+#: approves the exact request.
+HANDLER_APPROVAL_TOOLS = frozenset({"niblit_shared_edit"})
+
 #: Human-readable text for the two policy refusals a record can produce.
 _DENIAL_MESSAGES = {
     "role_not_permitted": "role {role!r} may not call {tool}",
@@ -578,9 +594,16 @@ class CapabilityFacade:
         """Operator scope is required for operator-approved capabilities.
 
         The handler-level approval_id is an additional gate, not a substitute
-        for the caller's Core approval authority. This remains fail-closed until
-        target/argument-digest-bound approval records are implemented.
+        for the caller's Core approval authority. Buffy's four desktop
+        mutations are the exception: their handler requests and consumes a
+        Core one-time approval bound to principal/tool/workspace/action, so
+        the call can reach that handler to surface approval_required.
         """
+        if (getattr(principal, "principal_id", "") == "buffy.agent"
+                and record.get("tool_name") in BUFFY_HANDLER_APPROVAL_TOOLS):
+            return False
+        if record.get("tool_name") in HANDLER_APPROVAL_TOOLS:
+            return False
         return record.get("approval") == "operator" and not principal.has_scope("niblit.approve")
 
     @staticmethod
@@ -695,7 +718,13 @@ class CapabilityFacade:
         # authorized. A body field can narrow selection but cannot select a
         # different workspace after the facade's principal check.
         if tool_name in {"desktop_list_dir", "desktop_read_file",
-                         "desktop_write_file", "desktop_run_bounded_command"}:
+                         "desktop_search_content", "desktop_read_multiple_files",
+                         "desktop_file_metadata",
+                         "desktop_write_file", "desktop_edit_file",
+                         "desktop_create_directory", "desktop_delete_file",
+                         "desktop_restore_backup", "desktop_apply_changes",
+                         "desktop_move_file", "desktop_copy_file",
+                         "desktop_run_bounded_command"}:
             requested_argument_workspace = str(arguments.get("workspace_id") or "").strip()
             if requested_argument_workspace and requested_argument_workspace != workspace_id:
                 return deny("workspace_not_permitted",
@@ -791,8 +820,17 @@ class CapabilityFacade:
         status = str(outcome.get("status") or "error")
         result = outcome.get("result")
         reason_code = None
+        approval_request: dict[str, Any] = {}
+        handler_approval = (isinstance(result, dict)
+                            and result.get("reason_code") == "approval_required"
+                            and result.get("status") == "approval_required")
         if status == "success":
             mapped, ok = "success", True
+        elif handler_approval:
+            mapped, ok, reason_code = "approval_required", False, "approval_required"
+            approval_request = {key: result.get(key) for key in (
+                "approval_id", "action_digest", "approval_expires_at", "target_path",
+            ) if result.get(key) is not None}
         elif status == "authorization_required":
             mapped, ok, reason_code = "approval_required", False, "authorization_required"
         elif status == "rejected":
@@ -817,6 +855,7 @@ class CapabilityFacade:
             error=outcome.get("error") if not ok else None,
             reason_code=reason_code,
             audit_recorded=recorded,
+            **approval_request,
             governance={
                 "schema_validated": True,
                 "executor": "core_tool_runtime.execute_governed_command",
@@ -921,6 +960,26 @@ class CapabilityFacade:
                 "DELETE FROM external_idempotency"
                 " WHERE principal_id=? AND idempotency_key=? AND response='' AND created=?",
                 (principal.principal_id, key, claimed_at))
+
+    def record_gateway_call(self, *, request_id: str, principal: Any,
+                            workspace_id: str, capability_id: str, tool_name: str,
+                            authorization: str, execution: str,
+                            reason_code: str | None = None,
+                            duration_ms: float | None = None) -> bool:
+        """Record one gateway-local read call in the same external audit store.
+
+        Gateway-local read-only tools (for example the live desktop view) are
+        audited beside Core facade invocations without creating a second audit
+        system or granting any authority.
+        """
+        from modules import telemetry
+
+        return self._audit(
+            request_id=request_id, trace_id=telemetry.current_trace_id(),
+            principal=principal, workspace_id=workspace_id or "architecture",
+            capability_id=capability_id, tool_name=tool_name,
+            authorization=authorization, execution=execution,
+            reason_code=reason_code, duration_ms=duration_ms)
 
     # ── projections ──────────────────────────────────────────────────────
     def workspaces(self, principal: Any, *, refresh: bool = False) -> dict[str, Any]:
@@ -1180,7 +1239,7 @@ class CapabilityFacade:
         """Task control. Approval and execution are operator-only by policy."""
         engine = self._engine()
         action = str(action or "").strip()
-        operator_only = {"authorize", "approve", "run", "resume", "recover"}
+        operator_only = {"authorize", "approve", "run", "resume", "recover", "expire"}
         if action in operator_only and principal.role != OPERATOR_ROLE:
             raise FacadeError("role_not_permitted", status=403,
                               detail=(f"action {action!r} is reserved for {OPERATOR_ROLE}; "
@@ -1205,6 +1264,8 @@ class CapabilityFacade:
                 return engine.pause(task_id)
             if action == "cancel":
                 return engine.cancel(task_id, reason=f"cancelled by {principal.principal_id}")
+            if action == "expire":
+                return engine.expire(task_id, reason=f"expired by {principal.principal_id}")
             if action == "recover":
                 return {"recovered": engine.recover_stale()}
             invoke = self._governed_invoke(principal)

@@ -27,6 +27,32 @@ def test_admission_does_not_confuse_discussion_with_execution(text, intent):
     assert admission(text)[0] == intent
 
 
+def test_research_evidence_reply_quotes_real_hits_with_provider():
+    receipt = {'id': 'r1', 'tool': 'web_search', 'status': 'success',
+               'result': '{"query": "eskom", "count": 1, "results": [{"title": "A", '
+                         '"url": "https://news.example/a", "provider": "tavily", '
+                         '"snippet": "recent item"}]}'}
+    reply = evidence_reply('research', {}, [receipt])
+    assert 'A — https://news.example/a (provider: tavily)' in reply
+    assert 'recent item' in reply
+
+
+def test_research_evidence_reply_reports_quota_plainly():
+    receipt = {'id': 'r2', 'tool': 'web_search', 'status': 'success',
+               'result': '{"query": "eskom", "count": 0, "results": [], '
+                         '"error": "search failed: web search unavailable: tavily: monthly quota reached (1000/1000)"}'}
+    reply = evidence_reply('research', {}, [receipt])
+    assert 'no results' in reply.lower()
+    assert 'monthly quota reached' in reply
+
+
+def test_research_evidence_reply_keeps_plain_failure_text():
+    receipt = {'id': 'r3', 'tool': 'web_search', 'status': 'error',
+               'error': 'search failed: web search unavailable: tavily: monthly quota reached (1000/1000)'}
+    reply = evidence_reply('research', {}, [receipt])
+    assert 'monthly quota reached' in reply
+
+
 def test_unknown_identity_never_invents_native_generation():
     facts = {'available_models': [], 'provider':'UNKNOWN', 'endpoint':'UNKNOWN', 'observed_at':'now'}
     reply = evidence_reply('identity_challenge', facts, [])
@@ -61,6 +87,33 @@ def test_dispatch_uses_existing_governance_and_records_real_failure(monkeypatch)
     assert result[0]['status'] == 'error' and result[0]['id']
     assert execute_readonly(object(), [('shell', {'command':'anything'})])[0]['status'] == 'rejected'
     assert loop.invoke.call_count == 1
+
+
+def test_web_search_admission_plan_includes_required_objective():
+    intent, plan = admission('Search the web for recent Eskom load shedding news')
+    assert intent == 'research' and plan[0][0] == 'web_search'
+    assert plan[0][1]['query'].startswith('recent Eskom')
+    assert 'objective' in plan[0][1] and plan[0][1]['objective']
+    assert 'official' in plan[0][1]['objective'].lower()
+
+
+def test_web_search_request_routes_to_chat_web_search_tool(monkeypatch):
+    import server
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(server, 'get_core', lambda: SimpleNamespace(command_registry=None))
+    called = {}
+
+    def fake_assistant(core, text, attachment_ids=None, principal_context=None):
+        called['text'] = text
+        return {'reply': 'handled by chat web_search tool'}
+
+    monkeypatch.setattr(server, '_niblit_assistant_chat', fake_assistant)
+    body = server.ChatBody(text='Search the web for one recent news item about Eskom load shedding',
+                           model='niblit', use_model=True)
+    out = server._chat_sync(body)
+    assert out == {'reply': 'handled by chat web_search tool'}
+    assert called['text'].startswith('Search the web for')
 
 
 def test_chat_endpoint_self_assessment_executes_and_persists(monkeypatch):
@@ -415,3 +468,77 @@ def test_safe_model_execution_provenance_preserves_facts_and_strips_paths_and_se
     assert 'api_key' not in serialized
     assert 'do-not-forward' not in serialized
     assert '1234' not in serialized
+
+
+def test_search_chat_model_writes_answer_from_hits_and_keeps_source_links(monkeypatch):
+    import json
+    import server
+    from modules import cognitive_chat
+    facts = {'controller': 'Niblit Core', 'available_models': ['qwen2.5-coder-3b'],
+             'provider': 'niblit-cloud-managed-gguf', 'endpoint': 'managed_cloud_runtime',
+             'default_model': 'qwen2.5-coder-3b', 'selected_model': 'qwen2.5-coder-3b',
+             'status': 'observed', 'observed_at': 'now'}
+    monkeypatch.setattr(cognitive_chat, 'inference_snapshot', lambda: facts)
+    receipt = {'id': 'r1', 'tool': 'web_search', 'status': 'success',
+               'result': json.dumps({'query': 'eskom', 'count': 1, 'results': [{
+                   'title': 'A', 'url': 'https://news.example/a',
+                   'provider': 'tavily', 'snippet': 'recent item'}]})}
+    monkeypatch.setattr(cognitive_chat, 'execute_readonly', lambda core, plan: [receipt])
+    calls = {}
+
+    def fake_model(text, model, attachment_ids=None, cognitive_context=None,
+                   principal_context=None, request_id=None):
+        calls['context'] = cognitive_context
+        calls['model'] = model
+        return {'reply': 'Eskom news: recent item.', 'model': 'qwen2.5-coder-3b',
+                'source': 'cloud_managed_gguf'}
+
+    monkeypatch.setattr(server, '_model_backed_chat', fake_model)
+    core = SimpleNamespace(command_registry=None)
+    out = server._niblit_assistant_chat(core, 'Search the web for recent Eskom news')
+    assert calls['context']['admission'] == 'research'
+    assert calls['context']['web_search']['sources'][0]['url'] == 'https://news.example/a'
+    assert 'https://news.example/a' in out['reply']
+    assert out['model'] == 'qwen2.5-coder-3b'
+    assert 'Web search results (not independently verified)' not in out['reply']
+
+
+def test_search_chat_says_model_unreachable_and_keeps_hits(monkeypatch):
+    import json
+    import server
+    from modules import cognitive_chat, llm_chat_memory
+    from fastapi.responses import JSONResponse
+    facts = {'controller': 'Niblit Core', 'available_models': ['qwen2.5-coder-3b'],
+             'provider': 'niblit-cloud-managed-gguf', 'endpoint': 'managed_cloud_runtime',
+             'default_model': 'qwen2.5-coder-3b', 'selected_model': 'qwen2.5-coder-3b',
+             'status': 'observed', 'observed_at': 'now'}
+    monkeypatch.setattr(cognitive_chat, 'inference_snapshot', lambda: facts)
+    receipt = {'id': 'r1', 'tool': 'web_search', 'status': 'success',
+               'result': json.dumps({'query': 'eskom', 'count': 1, 'results': [{
+                   'title': 'A', 'url': 'https://news.example/a',
+                   'provider': 'tavily', 'snippet': 'recent item'}]})}
+    monkeypatch.setattr(cognitive_chat, 'execute_readonly', lambda core, plan: [receipt])
+    monkeypatch.setattr(
+        server, '_model_backed_chat',
+        lambda *args, **kwargs: JSONResponse(
+            {'reply': '', 'error': {'code': 'local_inference_unavailable',
+                                    'message': 'offline'}}, status_code=502))
+    memory = Mock()
+    memory.add_exchange.return_value = True
+    monkeypatch.setattr(llm_chat_memory, 'get_llm_chat_memory', lambda: memory)
+    core = SimpleNamespace(command_registry=None)
+    out = server._niblit_assistant_chat(core, 'Search the web for recent Eskom news')
+    assert 'could not reach the local model' in out['reply'].lower()
+    assert 'https://news.example/a' in out['reply']
+    assert out['web_search']['sources'][0]['url'] == 'https://news.example/a'
+    assert out['model'] is None
+
+
+def test_bounded_result_text_never_slices_json_in_half():
+    import json
+    from modules.cognitive_chat import _bounded_result_text
+    big = {'query': 'q', 'results': [{'url': 'u' * 5000} for _ in range(5)]}
+    parsed = json.loads(_bounded_result_text(big, 500))
+    assert isinstance(parsed, dict)
+    assert len(parsed.get('results') or []) <= 5
+    assert 'unreadable' not in json.dumps(parsed)

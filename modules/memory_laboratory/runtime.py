@@ -410,8 +410,8 @@ class MemoryRuntime:
                 return max(1, min(ceiling, int(os.getenv(name, str(default)))))
             except (ValueError, TypeError):
                 return default
-        general_limit = bounded('NIBLIT_MEMORY_GENERAL_JOBS_PER_CYCLE', 32, 32)
-        market_limit = bounded('NIBLIT_MEMORY_MARKET_JOBS_PER_CYCLE', 8, 8)
+        general_limit = bounded('NIBLIT_MEMORY_GENERAL_JOBS_PER_CYCLE', 4, 32)
+        market_limit = bounded('NIBLIT_MEMORY_MARKET_JOBS_PER_CYCLE', 1, 8)
         head = self._phase("general_projection", lambda:self.tick(min(4, general_limit)))
         if self.stop_event.is_set():
             return
@@ -436,8 +436,14 @@ class MemoryRuntime:
             if self.thread and self.thread.is_alive():
                 return
             self.stop_event.clear()
+            def _pause():
+                try:
+                    return max(1.0, min(60.0, float(os.environ.get('NIBLIT_MEMORY_PROJECTION_PAUSE', '5.0'))))
+                except (ValueError, TypeError):
+                    return 5.0
+
             def work():
-                while not self.stop_event.wait(2):
+                while not self.stop_event.is_set():
                     try:
                         self.run_once()
                     except Exception as exc:
@@ -445,6 +451,9 @@ class MemoryRuntime:
                         self.phase_status["worker"] = {"state":"error", "checked_at":time.time(),
                                                        "error":self._safe_error(exc)}
                         self.stop_event.wait(5)
+                        continue
+                    if self.stop_event.wait(_pause()):
+                        break
             self.thread = threading.Thread(target=work, name="MemoryProjectionWorker", daemon=True)
             self.thread.start()
 

@@ -33,7 +33,9 @@ their realized-return/error record. These scores are not trade P&L.
 
 The recent 200-bar input is a small, regime-specific exploratory sample, not broad
 independent profitability validation. History gaps stop research. MT5 broker bar
-timestamps retain their unverified broker clock; local availability is stored separately.
+timestamps carry an explicit `time_mapping` trust record; until two native clock
+receipts prove the mapping, it stays `verified: false` with trust source
+`broker_clock_unverified`. Local availability is stored separately.
 
 ## Candidate creation while waiting
 

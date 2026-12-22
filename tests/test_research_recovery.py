@@ -74,7 +74,7 @@ def test_cancelled_async_waiter_does_not_release_running_worker(authority):
     asyncio.run(exercise());assert a.status()['state']=='idle'
 
 
-@pytest.mark.parametrize('busy_port,busy_model',[(5000,False),(None,True),(None,False)])
+@pytest.mark.parametrize('busy_port,busy_model',[(8801,False),(None,True),(None,False)])
 def test_existing_recovery_requires_stopped_producers_and_idle_model(tmp_path,monkeypatch,busy_port,busy_model):
     import importlib.util,sys
     from pathlib import Path

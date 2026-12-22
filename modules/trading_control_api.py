@@ -25,6 +25,40 @@ CLOUD_URL_ENV = "NIBLIT_CLOUD_SERVER_URL"
 DEFAULT_CLOUD = "http://127.0.0.1:8791"
 
 
+def cloud_post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+    """POST one JSON request to Cloud with the local service identity."""
+    base = _cloud_base()
+    token = _service_token()
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    try:
+        with httpx.Client(timeout=60.0, trust_env=False, follow_redirects=False) as client:
+            response = client.post(base + path, json=body, headers=headers)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            503,
+            detail={"code": "governed_control_unavailable", "detail": "Cloud governance is unreachable."},
+        ) from exc
+    if response.status_code >= 400:
+        detail: Any = {"code": f"governed_control_http_{response.status_code}"}
+        try:
+            payload = response.json()
+            if isinstance(payload, dict) and payload.get("detail") is not None:
+                detail = payload["detail"]
+        except ValueError:
+            pass
+        raise HTTPException(response.status_code, detail=detail)
+    try:
+        result = response.json()
+    except ValueError as exc:
+        raise HTTPException(502, detail={"code": "governed_control_invalid_response"}) from exc
+    if not isinstance(result, dict):
+        raise HTTPException(502, detail={"code": "governed_control_invalid_response"})
+    result["proxied_by"] = "niblit-core"
+    result.pop("token", None)
+    result.pop("service_token", None)
+    return result
+
+
 def _cloud_base() -> str:
     raw = (os.getenv(CLOUD_URL_ENV) or DEFAULT_CLOUD).strip().rstrip("/")
     parts = urlsplit(raw)

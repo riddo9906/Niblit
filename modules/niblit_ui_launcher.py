@@ -9,7 +9,7 @@ Responsibilities
     the configured port (default **5000**).  If it is not already running the
     launcher starts it in a background daemon thread, then waits for readiness
     with retries (``NIBLIT_API_START_TIMEOUT``, default 45 s).
-3.  Best-effort probe the Niblit Cloud inference server (port 8000).
+3.  Best-effort probe the Niblit Cloud inference server (port 8791).
 4.  Launch the desktop UI (Tauri dev mode) as a tracked subprocess and return
     a :class:`UiLaunchResult` with a valid lifecycle handle.
 
@@ -39,9 +39,9 @@ log = logging.getLogger("NiblitUiLauncher")
 
 # ── Port / URL defaults ───────────────────────────────────────────────────────
 
-#: Niblit Core API port (NOT the cloud inference server on 8000).
+#: Niblit Core API port (NOT the cloud inference server on 8791).
 _NIBLIT_API_DEFAULT_PORT = 5000
-_NIBLIT_CLOUD_DEFAULT_PORT = 8000
+_NIBLIT_CLOUD_DEFAULT_PORT = 8791
 
 #: Health-check path on the Niblit Core API.
 _API_HEALTH_PATH = "/health"

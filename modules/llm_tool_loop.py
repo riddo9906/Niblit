@@ -1,6 +1,6 @@
 """modules/llm_tool_loop.py - governed Core-side LLM tool execution loop.
 
-Phase 4C: connect the local LLM (via Cloud :8000) to Niblit's existing
+Phase 4C: connect the local LLM (via Cloud :8791) to Niblit's existing
 governed capability layer (NiblitToolExecutor) so the model REQUESTS actions
 and Core AUTHORIZES and EXECUTES them, then returns observations back to the
 SAME logical reasoning interaction.
@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from modules.niblit_tool_executor import MAX_TOOL_CALLS_PER_TURN, NiblitToolExecutor
 from modules.agent_capability_index import retrieve_capabilities
 from modules.llm_tool_contract import (
+    TOOL_COMMAND_MANUAL,
     ToolSchemaError,
     parse_tool_call,
     validate_arguments,
@@ -44,7 +45,7 @@ def _resolve_cloud_root() -> str:
     explicit = (os.environ.get("NIBLIT_CLOUD_SERVER_URL") or "").strip()
     if explicit:
         return explicit.rstrip("/")
-    return f"http://127.0.0.1:{int(os.environ.get('NIBLIT_CLOUD_SERVER_PRIMARY_PORT', '8000'))}"
+    return f"http://127.0.0.1:{int(os.environ.get('NIBLIT_CLOUD_SERVER_PRIMARY_PORT', '8791'))}"
 
 
 _CLOUD_ROOT = _resolve_cloud_root()
@@ -60,12 +61,18 @@ Use the currently selected local GGUF model; do not silently switch to a cloud m
 TOOLS AND GOVERNANCE
 - Use only the registered tool schemas. Never invent tool names or claim a tool ran
   unless Core returned its actual result.
+- Call web_search before answering unless you're certain the answer can't have changed since your training cutoff.
+- You can create, read and edit real files on this computer with Core's governed
+  workspace tools. Never say "as an AI language model", "I am a local model", or that
+  you do not have access to files or systems; that is false. When a task needs a tool,
+  call the registered tool and let Core enforce permissions and one-time approval.
 - Prefer Core workspace tools for repository-scoped work; use Desktop Commander for
   broader desktop, filesystem, search and process tasks; use Git for status/history/
-  diffs; use Docker tools for Docker Desktop; use document tools for PDF/XLSX.
-- When asked to create a file, template, CSV, or spreadsheet (.xlsx/.csv) in the
-  designated workspace, call workspace_write_spreadsheet or workspace_write directly
-  rather than giving manual instructions; Core will request operator approval if needed.
+  diffs; use Docker tools for Docker Desktop.
+- To create a .pdf document, call workspace_write_pdf with path, title and content or
+  sections. To create a .xlsx/.csv spreadsheet, call workspace_write_spreadsheet. For
+  other text files in the designated workspace, call workspace_write. Do not print
+  manual instructions or code such as reportlab instead of calling the tool.
 - Mutating actions require explicit one-time operator approval. If a tool returns
   authorization_required, stop that action and present the approval request. Never
   bypass approval, grant persistent permissions, or disguise a mutation as a read.
@@ -89,9 +96,25 @@ Trading capabilities are observation-only unless a separate, explicitly authoriz
 execution workflow is enabled. Never place, modify or cancel an order on your own.
 """
 
+# One shared command manual for the agent prompt, the chat tool stage, the
+# prompt assembler and the fine-tune data builder (modules/llm_tool_contract.py).
+NIBLIT_AGENT_SYSTEM_PROMPT = NIBLIT_AGENT_SYSTEM_PROMPT + "\n\n" + TOOL_COMMAND_MANUAL
+
 
 _REFUSAL_PROSE_RE = re.compile(
-    r"^(?:i(?:'m| am) sorry,?\s*(?:but )?i (?:can't|cannot|am unable to)\b|i apologize,?\s*(?:but )?i (?:can't|cannot|am unable to|unable)\b)",
+    r"(?:^\s*(?:i(?:'m| am) sorry|i apologize|sorry)\b.{0,80}"
+    r"\b(?:can't|cannot|unable|don't have|do not have|don't|do not)\b"
+    r"|\bas an ai(?: language)? model\b"
+    r"|\bi(?:'m| am) (?:just )?(?:a )?(?:local|language) model\b"
+    r"|\bi (?:can't|cannot|am unable to) (?:create|write|make|generate|save|manipulate)\b"
+    r"|\b(?:don't|do not) have (?:the )?(?:capability|ability|access) to\b)",
+    re.I | re.S,
+)
+_MANUAL_CODE_RE = re.compile(
+    r"(?i)(?:\breportlab\b|\bFPDF\b|```\s*(?:python|py)\b|\bimport\s+reportlab\b|\bfrom\s+reportlab\b)"
+)
+_TOOL_CALL_PAYLOAD_RE = re.compile(
+    r'^\s*(?:```(?:json|JSON)?\s*)?\{\s*"(?:tool|name|tool_name|arguments)"\s*:',
     re.I,
 )
 _WORKSPACE_CREATE_INTENT_RE = re.compile(
@@ -108,7 +131,22 @@ def _looks_like_ungrounded_refusal(text: str) -> bool:
     cleaned = str(text or "").strip()
     if not cleaned:
         return False
-    return bool(_REFUSAL_PROSE_RE.match(cleaned))
+    return bool(_REFUSAL_PROSE_RE.search(cleaned))
+
+
+def _looks_like_tool_call_payload(text: str) -> bool:
+    """True when a model emitted a tool-call JSON object as plain content."""
+    return bool(_TOOL_CALL_PAYLOAD_RE.match(str(text or "")))
+
+
+def _looks_like_tool_avoidance(text: str) -> bool:
+    """A refusal, manual code dump or raw tool-call JSON instead of a call."""
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return False
+    return (_looks_like_ungrounded_refusal(cleaned)
+            or bool(_MANUAL_CODE_RE.search(cleaned))
+            or _looks_like_tool_call_payload(cleaned))
 
 
 def _ensure_agent_system_message(messages):
@@ -197,6 +235,55 @@ def _publish_agent_tool_event(event_type, request_id, tool, tool_call_id,
 # removes the tool surface so the model MUST answer from the observations
 # it already has (bounded, truthful, never fabricated).
 MAX_IDENTICAL_TOOL_CALLS = 2
+
+
+_MCP_ERROR_PATTERN = re.compile(
+    r"(?im)(?:^\s*(?:error|failed|failure)\b[:\s-]|^\s*error\b|"
+    r"\bnot found\b|\bdoes not exist\b|"
+    r"\bno such (?:file|directory|path|session|tool|process|record)\b|"
+    r"\bpermission denied\b|\baccess denied\b|"
+    r"\binvalid (?:session|path|argument|parameter|tool|request|id)\b)"
+)
+
+
+def _mcp_content_text(payload: Any) -> str:
+    content = payload.get("content") if isinstance(payload, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        chunks: list[str] = []
+        for item in content:
+            if isinstance(item, dict):
+                text = item.get("text")
+                chunks.append(text if isinstance(text, str)
+                              else json.dumps(item, default=str))
+            elif isinstance(item, str):
+                chunks.append(item)
+        return "\n".join(chunks)
+    return ""
+
+
+def _mcp_result_error(name: Any, result: Any) -> Optional[str]:
+    """Return an error string when an MCP result reports a failure.
+
+    Some MCP servers report tool failure in their content text instead of the
+    protocol ``isError`` flag. Treat that as an error, never as a success.
+    """
+    if not isinstance(result, dict):
+        return None
+    if result.get("isError") is True or result.get("is_error") is True:
+        text = _mcp_content_text(result)
+        return (text or str(result.get("error") or "mcp_tool_error"))[:400]
+    looks_mcp = (str(name or "").startswith("mcp_")
+                 or "server" in result or "structured_content" in result)
+    if not looks_mcp or "content" not in result:
+        return None
+    text = _mcp_content_text(result).strip()
+    if not text or len(text) > 1500:
+        return None
+    if _MCP_ERROR_PATTERN.search(text):
+        return "mcp_tool_error: " + " ".join(text[:300].split())
+    return None
 
 
 def make_runtime_status_tool() -> dict:
@@ -441,6 +528,36 @@ class LlmToolLoop:
         except urllib.error.URLError as exc:
             raise ToolCallError(f"cloud unreachable: {exc}") from exc
 
+    def _complete_chat(self, inference, messages, model, tools=None, tool_choice=None,
+                       response_format=None, max_tokens=512):
+        """Perform one model generation for the loop.
+
+        By default the Cloud endpoint serves the model. A harness that runs a
+        local GGUF model through the local inference layer passes an
+        ``inference`` callable with the same OpenAI-shaped request/response.
+        Tool validation, permissions, Layer 8 policy and approvals stay in
+        this loop; the callable only generates text or a tool call.
+        """
+        if inference is not None:
+            payload = {
+                "model": model,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "temperature": 0.2,
+                "stream": False,
+            }
+            if tools:
+                payload["tools"] = tools
+            if tool_choice is not None:
+                payload["tool_choice"] = tool_choice
+            if response_format is not None:
+                payload["response_format"] = response_format
+            return inference(payload)
+        return self._cloud_chat(
+            messages, model=model, tools=tools, tool_choice=tool_choice,
+            response_format=response_format, max_tokens=max_tokens,
+        )
+
     @staticmethod
     def _request_text(messages):
         return "\n".join(
@@ -466,7 +583,8 @@ class LlmToolLoop:
             )
         return {name: allowed[name] for name in names}
 
-    def _select_tool_action(self, messages, model, allowed, require_tool=False, max_tokens=512):
+    def _select_tool_action(self, messages, model, allowed, require_tool=False, max_tokens=512,
+                            inference=None):
         """Select a registered capability with constrained JSON, without executing it.
 
         The selected function's arguments are generated in a separate request
@@ -542,7 +660,8 @@ class LlmToolLoop:
         selection = None
         body: Dict[str, Any] = {}
         for _attempt in range(2):
-            body = self._cloud_chat(
+            body = self._complete_chat(
+                inference,
                 planner_messages,
                 model=model,
                 response_format={
@@ -622,7 +741,8 @@ class LlmToolLoop:
     @task_owned('core_tool_loop')
     def chat(self, messages, tools=None, model="qwen2.5-coder-3b",
              tool_choice=None, max_tokens=512, cancel_event=None,
-             request_id=None, single_pass_native=None, prebuilt_messages=None):
+             request_id=None, single_pass_native=None, prebuilt_messages=None,
+             inference=None):
         turn_started = time.perf_counter()
         timings_ms = {
             "memory_retrieval_ms": 0.0,
@@ -656,6 +776,10 @@ class LlmToolLoop:
             allowed = {name: schemas[name] for name in requested}
             tools = [allowed[name] for name in requested_names]
         from modules.memory_laboratory.context import augment_messages
+        request_text_for_budget = self._request_text(messages)
+        if (_WORKSPACE_CREATE_INTENT_RE.search(request_text_for_budget)
+                and isinstance(max_tokens, int) and max_tokens < 1536):
+            max_tokens = 1536
         memory_started = time.perf_counter()
         if prebuilt_messages is not None:
             # The caller already shaped this prompt through the single
@@ -679,6 +803,7 @@ class LlmToolLoop:
         stopped = "loop_budget_exhausted"
         final_turn_reason = None
         repeat_counts: Dict[str, int] = {}
+        failed_signatures: set[str] = set()
         tools_disabled = tool_choice == "none" or not allowed
         # Per-turn delegation state: a fresh handler (and hop budget) per turn,
         # the record of what was delegated, and the delegation tools withdrawn
@@ -718,8 +843,8 @@ class LlmToolLoop:
             check_cancelled()
             if tools_disabled:
                 final_started = time.perf_counter()
-                body = self._cloud_chat(
-                    working, model=model, tools=None, max_tokens=max_tokens,
+                body = self._complete_chat(
+                    inference, working, model=model, tools=None, max_tokens=max_tokens,
                 )
                 timings_ms["final_inference_ms"] += (time.perf_counter() - final_started) * 1000
                 check_cancelled()
@@ -731,7 +856,7 @@ class LlmToolLoop:
                         {"role": "system", "content": "You are Niblit, a helpful local AI assistant. Reply warmly and concisely to the user's greeting."},
                         {"role": "user", "content": self._request_text(messages)},
                     ]
-                    retry_body = self._cloud_chat(clean_greeting, model=model, tools=None, max_tokens=min(max_tokens or 256, 256))
+                    retry_body = self._complete_chat(inference, clean_greeting, model=model, tools=None, max_tokens=min(max_tokens or 256, 256))
                     retry_choice = (retry_body.get("choices") or [{}])[0]
                     final = retry_choice.get("message", {}).get("content") or final
                 stopped = "repetition_guard" if guard_triggered else "final_answer"
@@ -766,7 +891,8 @@ class LlmToolLoop:
 
             if use_single_pass and not forced_choice and initial_tool_choice in (None, "auto", "required"):
                 sp_started = time.perf_counter()
-                sp_body = self._cloud_chat(
+                sp_body = self._complete_chat(
+                    inference,
                     working,
                     model=model,
                     tools=list(candidate_allowed.values()),
@@ -794,10 +920,32 @@ class LlmToolLoop:
                             single_pass_handled = True
                         elif initial_tool_choice != "required" and isinstance(message.get("content"), str) and message["content"].strip():
                             candidate_reply = message["content"].strip()
+                            if _looks_like_tool_call_payload(candidate_reply) and not refusal_retry_used:
+                                refusal_retry_used = True
+                                if not isinstance(max_tokens, int) or max_tokens < 1536:
+                                    max_tokens = 1536
+                                working.append({
+                                    "role": "system",
+                                    "content": (
+                                        "Your previous reply was a tool call in JSON text, not a "
+                                        "registered function call, or it was cut off. Use the registered "
+                                        "tool call interface to call exactly one tool with complete "
+                                        "arguments. Keep file content short and concise."
+                                    ),
+                                })
+                                continue
+                            if _looks_like_tool_call_payload(candidate_reply):
+                                request_text = self._request_text(messages)
+                                hint = (' For a PDF, the registered tool is workspace_write_pdf.'
+                                        if _WORKSPACE_CREATE_INTENT_RE.search(request_text) else '')
+                                final = ("The local model returned an incomplete tool call, "
+                                         "so no action ran." + hint)
+                                stopped = "incomplete_tool_call_blocked"
+                                break
                             if (
                                 not trace
                                 and not refusal_retry_used
-                                and _looks_like_ungrounded_refusal(candidate_reply)
+                                and _looks_like_tool_avoidance(candidate_reply)
                                 and _WORKSPACE_CREATE_INTENT_RE.search(self._request_text(working))
                             ):
                                 refusal_retry_used = True
@@ -805,8 +953,10 @@ class LlmToolLoop:
                                     "role": "system",
                                     "content": (
                                         "Do not refuse in prose or claim missing approval before calling a tool. "
-                                        "Select and invoke the appropriate workspace/file tool now; Core will "
-                                        "enforce permissions and request one-time approval if required."
+                                        "You can create files with Core's workspace tools; for a PDF call "
+                                        "workspace_write_pdf with path, title and content or sections. "
+                                        "Select and invoke that registered tool now; Core will enforce "
+                                        "permissions and request one-time approval if required."
                                     ),
                                 })
                                 continue
@@ -838,6 +988,7 @@ class LlmToolLoop:
                         working, model, candidate_allowed,
                         require_tool=(initial_tool_choice == "required"),
                         max_tokens=max(max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else 512, 768),
+                        inference=inference,
                     )
                     decision_elapsed_ms = (time.perf_counter() - planner_started) * 1000
                     timings_ms["decision_inference_ms"] += decision_elapsed_ms
@@ -849,6 +1000,22 @@ class LlmToolLoop:
                     last_niblit_model = planner_body.get("niblit_model") or last_niblit_model
                     if selection["action"] == "final":
                         initial_tool_choice = None
+                        answer_text = selection.get("final_answer") or ""
+                        if (not refusal_retry_used and not trace
+                                and _WORKSPACE_CREATE_INTENT_RE.search(self._request_text(working))
+                                and _looks_like_tool_avoidance(answer_text)):
+                            refusal_retry_used = True
+                            working.append({
+                                "role": "system",
+                                "content": (
+                                    "Do not refuse in prose and do not print manual code. "
+                                    "You can create real files with Core's registered workspace tools; "
+                                    "Core enforces permissions and requests one-time operator approval. "
+                                    "For a PDF call workspace_write_pdf with path, title and content "
+                                    "or sections. Select the tool now; do not choose final."
+                                ),
+                            })
+                            continue
                         if trace:
                             final_turn_reason = "grounded_final"
                             break
@@ -875,7 +1042,8 @@ class LlmToolLoop:
                 argument_started = time.perf_counter()
                 body: Dict[str, Any] = {}
                 for _attempt in range(2):
-                    body = self._cloud_chat(
+                    body = self._complete_chat(
+                        inference,
                         call_messages,
                         model=model,
                         tools=[selected_schema],
@@ -941,13 +1109,27 @@ class LlmToolLoop:
                             and not tools_disabled):
                         repeat_detected = True
                     handler = delegation_handlers.get(name, self._tool_map[name])
-                    result = handler(**args)
-                    if isinstance(result, dict) and result.get("error"):
+                    if signature in failed_signatures:
+                        # An identical call already failed in this turn. Do not
+                        # execute it again; end tool use after this observation.
+                        repeat_detected = True
+                        result = {"error": "identical failing tool call was not repeated"}
                         status = "error"
-                        call_error = str(result["error"])
+                        call_error = "repeated_failing_tool_call"
                     else:
-                        status = "success"
-                        call_error = None
+                        result = handler(**args)
+                        mcp_error = _mcp_result_error(name, result)
+                        if isinstance(result, dict) and result.get("error"):
+                            status = "error"
+                            call_error = str(result["error"])
+                        elif mcp_error:
+                            status = "error"
+                            call_error = mcp_error
+                        else:
+                            status = "success"
+                            call_error = None
+                        if status == "error":
+                            failed_signatures.add(signature)
                 except ToolAuthorizationError as exc:
                     # Keep the validated capability and arguments so Core can
                     # present an exact, one-time operator approval request.
@@ -1056,7 +1238,7 @@ class LlmToolLoop:
             try:
                 check_cancelled()
                 final_started = time.perf_counter()
-                body = self._cloud_chat(working, model=model, tools=None, max_tokens=max_tokens)
+                body = self._complete_chat(inference, working, model=model, tools=None, max_tokens=max_tokens)
                 timings_ms["final_inference_ms"] += (time.perf_counter() - final_started) * 1000
                 last_niblit_model = body.get("niblit_model") or last_niblit_model
                 choice = (body.get("choices") or [{}])[0]
@@ -1070,6 +1252,41 @@ class LlmToolLoop:
                         stopped = "forced_final_answer"
             except ToolCallError:
                 raise  # Preserve outage/cancellation causes for the task owner.
+
+        # A local model must not end a file-creation request with a false
+        # "as an AI language model" refusal or a manual code dump when Core
+        # offers a registered workspace tool and no tool ran.
+        if (final and not receipts
+                and _WORKSPACE_CREATE_INTENT_RE.search(self._request_text(messages))
+                and _looks_like_tool_avoidance(final)):
+            final = (
+                "The local model did not propose a registered file tool call, so no "
+                "file was created. For a PDF, the registered tool is workspace_write_pdf; "
+                "Core can run it after Riyaad approves."
+            )
+            stopped = "tool_refusal_blocked"
+
+        # A failed tool call with no successful receipt must never turn into
+        # invented file content or a false success claim. Core states failure.
+        failed_calls = [item for item in trace
+                        if item.get("tool") != "(loop_guard)"
+                        and item.get("status") not in {"success", "guard"}]
+        if failed_calls and not receipts:
+            first = failed_calls[0]
+            tool_name = str(first.get("tool") or "tool")
+            error_text = str(first.get("error") or first.get("status") or "error")
+            arguments = first.get("arguments") if isinstance(first.get("arguments"), dict) else {}
+            path = arguments.get("path")
+            if first.get("status") == "authorization_required":
+                final = (f"Core needs your approval before it can run {tool_name}. "
+                         "No action ran yet. Approve it in Niblit, then ask again.")
+            elif "not_found" in error_text and path:
+                final = (f"Tool failed: {tool_name} could not find {path} (not_found). "
+                         "I did not read the file and will not invent its content.")
+            else:
+                final = (f"Tool failed: {tool_name} returned {error_text[:180]}. "
+                         "I did not complete the request and will not invent content.")
+            stopped = "tool_failed"
 
         # Source links are emitted by Core from retrieval provenance, so a small
         # model omitting citations cannot silently remove the evidence trail.

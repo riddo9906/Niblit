@@ -12,10 +12,10 @@ import pytest
 
 def functions():
     tree=ast.parse((Path(__file__).parents[1]/'server.py').read_text('utf-8'))
-    wanted={'chat','_niblit_assistant_chat','_model_backed_chat','_niblit_local_completion','_niblit_response_validation','_assembled_chat_prompt'}
+    wanted={'chat','_chat_endpoint','_niblit_assistant_chat','_model_backed_chat','_niblit_local_completion','_niblit_response_validation','_assembled_chat_prompt'}
     nodes=[node for node in tree.body if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)) and node.name in wanted]
     for node in nodes:node.decorator_list=[]
-    scope={'ChatBody':object,'_json':json,'os':os,'asyncio':asyncio,'logging':__import__('logging'),'re':__import__('re'),'JSONResponse':__import__('fastapi.responses',fromlist=['JSONResponse']).JSONResponse,'_artifact_owner':lambda req: None,'_artifact_handle':lambda *a, **k: None,'_local_operator_principal_context':lambda req: None,'_trace_chat_response':lambda *a, **k: None}
+    scope={'ChatBody':object,'_json':json,'os':os,'asyncio':asyncio,'logging':__import__('logging'),'re':__import__('re'),'JSONResponse':__import__('fastapi.responses',fromlist=['JSONResponse']).JSONResponse,'_artifact_owner':lambda req: None,'_artifact_handle':lambda *a, **k: None,'_local_operator_principal_context':lambda req: None,'_trace_chat_response':lambda *a, **k: None,'_record_chat_memory_turn':lambda *a, **k: None}
     exec(compile(ast.Module(body=nodes,type_ignores=[]),'server.py','exec'),scope)
     return scope
 
@@ -23,8 +23,8 @@ def functions():
 def test_chat_endpoint_delegates_niblit_selection_to_core_chat_sync():
     scope=functions();sync=Mock(return_value={'reply':'grounded'})
     scope['_chat_sync']=sync
-    body=SimpleNamespace(text='Hello',model='niblit',use_model=True,attachment_ids=[])
-    request=SimpleNamespace(headers={},scope={})
+    body=SimpleNamespace(text='Hello',model='niblit',use_model=True,attachment_ids=[],request_id=None)
+    request=SimpleNamespace(headers={},scope={},client=SimpleNamespace(host='127.0.0.1'))
     result=asyncio.run(scope['chat'](body,request))
     assert result['reply']=='grounded'
     sync.assert_called_once_with(body, principal_context=None)
@@ -33,8 +33,8 @@ def test_chat_endpoint_delegates_niblit_selection_to_core_chat_sync():
 def test_chat_endpoint_preserves_governed_command_routing():
     scope=functions();sync=Mock(return_value={'reply':'governed result'})
     scope['_chat_sync']=sync
-    body=SimpleNamespace(text='trade live',model='niblit',use_model=True,attachment_ids=[])
-    request=SimpleNamespace(headers={},scope={})
+    body=SimpleNamespace(text='trade live',model='niblit',use_model=True,attachment_ids=[],request_id=None)
+    request=SimpleNamespace(headers={},scope={},client=SimpleNamespace(host='127.0.0.1'))
     result=asyncio.run(scope['chat'](body,request))
     assert result['reply']=='governed result'
     sync.assert_called_once_with(body, principal_context=None)

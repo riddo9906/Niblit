@@ -137,7 +137,7 @@ class ChartView:
     @staticmethod
     def safe_symbol(symbol):return symbol.replace('/','_').replace('\\','_').replace(':','_')
     def native_clock(self,native):
-        result={'verified':False,'reason':'Awaiting two native indicator clock receipts; no guessed broker timezone'}
+        result={'verified':False,'trust_source':'broker_clock_unverified','reason':'Awaiting two native indicator clock receipts; no guessed broker timezone'}
         try:
             _,account,terminal=self.mt5.connect();scope='mt5-'+self.mt5.identity(account)
             if scope!='mt5-'+native['account']['identity']:raise ValueError('account changed')
@@ -148,7 +148,7 @@ class ChartView:
             if not 0<=time.time()-utc<=20 or abs(offset)>50400 or abs(server-utc-offset)>2 or abs(server-last)>60:raise ValueError('clock stale or inconsistent')
             key=(scope,native['symbol']);prior=self.clock_receipts.get(key)
             if prior and prior['offset_seconds']==offset and utc-prior['utc']>=5:
-                return {'verified':True,'offset_seconds':offset,'server':server,'utc':utc,'previous_utc':prior['utc'],'basis':'Two fresh local MQL TimeTradeServer/TimeGMT receipts; contemporaneous offset, not historical timezone proof'}
+                return {'verified':True,'trust_source':'native_indicator_clock_receipts','offset_seconds':offset,'server':server,'utc':utc,'previous_utc':prior['utc'],'basis':'Two fresh local MQL TimeTradeServer/TimeGMT receipts; contemporaneous offset, not historical timezone proof'}
             self.clock_receipts[key]={'offset_seconds':offset,'utc':utc}
             return {**result,'offset_seconds':offset}
         except Exception as exc:return {**result,'error_type':type(exc).__name__}

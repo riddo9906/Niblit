@@ -45,6 +45,16 @@ EVENT_TYPES = (
     "browser.popup.routed",
     "browser.download.blocked",
     "browser.permission.denied",
+    "browser.history.recorded",
+    "browser.history.cleared",
+    "browser.settings.updated",
+    "browser.vault.saved",
+    "browser.vault.deleted",
+    "browser.vault.filled",
+    "browser.action.requested",
+    "browser.action.completed",
+    "browser.action.refused",
+    "browser.profile.cleared",
 )
 
 MAX_TEXT_CHARS = 20_000
@@ -316,6 +326,22 @@ class BrowserSessionManager:
                       if isinstance(link, Mapping)],
             "metadata": {str(key)[:40]: str(value)[:300]
                          for key, value in (payload.get("metadata") or {}).items()},
+            "interactive": [{"tag": str(item.get("tag") or "")[:20],
+                             "role": str(item.get("role") or "")[:40],
+                             "text": str(item.get("text") or "")[:120],
+                             "selector": str(item.get("selector") or "")[:400],
+                             "href": str(item.get("href") or "")[:2048],
+                             "type": str(item.get("type") or "")[:40]}
+                            for item in (payload.get("interactive") or [])[:80]
+                            if isinstance(item, Mapping)],
+            "flash": [{"url": str(item.get("url") or "")[:2048],
+                       "kind": str(item.get("kind") or "")[:40],
+                       "title": str(item.get("title") or "")[:200]}
+                      for item in (payload.get("flash") or [])[:20]
+                      if isinstance(item, Mapping)],
+            "screenshot_path": str(payload.get("screenshot_path") or "")[:1024],
+            "scroll_x": int(payload.get("scroll_x") or 0),
+            "scroll_y": int(payload.get("scroll_y") or 0),
             "trust": "untrusted_renderer_report",
             "captured_at": _iso(self.clock()),
         }

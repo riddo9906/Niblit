@@ -117,3 +117,20 @@ def test_registered_unified_status_handler_keeps_authority(core, monkeypatch):
     core.command_registry.register('unified status', lambda text: 'canonical status')
     result = execute_operator_command(core, 'unified status', confirmed=True, root=ROOT)
     assert result['result'] == 'canonical status'
+
+
+def test_analyze_architecture_missing_argument_returns_usage():
+    from niblit_core import NiblitCore
+    result = NiblitCore._cmd_analyze_architecture(SimpleNamespace(software_studier=None), '')
+    assert result.startswith('Usage: analyze architecture <name>')
+
+
+def test_core_chat_fallback_is_an_error_not_success(core):
+    def fake_handle(text):
+        core._last_response_source = 'fallback'
+        return 'Hello! Here is unrelated chatter.'
+    core.handle = fake_handle
+    result = execute_operator_command(core, 'analyze architecture', confirmed=True, root=ROOT)
+    assert result['status'] == 'error'
+    assert 'generic chat fallback' in result['error']
+    assert result['result'] == 'Hello! Here is unrelated chatter.'

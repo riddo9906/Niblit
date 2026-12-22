@@ -229,3 +229,6 @@ diagnostics/**/*.log
 
 # Machine-local diagnostics evidence.
 diagnostics/native-llm-live-20261208/
+
+# Local runtime state files
+/runtime-state/

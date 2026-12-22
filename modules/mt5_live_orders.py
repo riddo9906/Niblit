@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import Enum
 import json
 import math
@@ -11,9 +12,19 @@ import threading
 import time
 from typing import Any, Callable
 
-from modules.mt5_bridge import LOCK, MT5Unavailable
+from modules.mt5_bridge import (
+    LOCK,
+    MT5Unavailable,
+    PORTABLE_MT5_TERMINAL,
+    require_known_mt5_account,
+    require_portable_terminal,
+)
 
 LIVE_MAGIC = 29102027
+LIVE_MAX_VOLUME = 0.01
+LIVE_MAX_ORDERS_PER_DAY = 1
+LIVE_SAME_SYMBOL_COOLDOWN_SECONDS = 900.0
+LIVE_MAX_OPEN_POSITIONS = 1
 
 
 class LiveExecutionState(str, Enum):
@@ -29,31 +40,68 @@ class LiveExecutionState(str, Enum):
 
 @dataclass(frozen=True)
 class LiveRiskPolicy:
-    max_volume: float = 0.01
+    max_volume: float = LIVE_MAX_VOLUME
     max_risk_cash_per_trade: float = 10.0
     max_daily_loss_cash: float = 25.0
-    max_open_live_positions: int = 1
+    max_open_live_positions: int = LIVE_MAX_OPEN_POSITIONS
+    max_orders_per_day: int = LIVE_MAX_ORDERS_PER_DAY
+    same_symbol_cooldown_seconds: float = LIVE_SAME_SYMBOL_COOLDOWN_SECONDS
     max_consecutive_rejections_or_unknowns: int = 3
     preview_ttl_seconds: float = 30.0
     max_quote_age_seconds: float = 15.0
     max_price_drift_fraction: float = 0.0001
     require_stop_loss: bool = True
+    require_take_profit: bool = True
     allowed_symbols: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        # Riyaad's live caps are fixed, not defaults to tune.
+        if (
+            type(self.max_volume) not in (int, float)
+            or not math.isfinite(self.max_volume)
+            or not 0 < self.max_volume <= LIVE_MAX_VOLUME
+        ):
+            raise ValueError(
+                f"Live max_volume {self.max_volume} refused: the hard cap is {LIVE_MAX_VOLUME} lots"
+            )
+        if self.max_open_live_positions != LIVE_MAX_OPEN_POSITIONS:
+            raise ValueError(
+                f"Live max_open_live_positions {self.max_open_live_positions} refused: fixed at {LIVE_MAX_OPEN_POSITIONS}"
+            )
+        if self.max_orders_per_day != LIVE_MAX_ORDERS_PER_DAY:
+            raise ValueError(
+                f"Live max_orders_per_day {self.max_orders_per_day} refused: fixed at {LIVE_MAX_ORDERS_PER_DAY}"
+            )
+        if not math.isfinite(self.same_symbol_cooldown_seconds) or self.same_symbol_cooldown_seconds < LIVE_SAME_SYMBOL_COOLDOWN_SECONDS:
+            raise ValueError(
+                f"Live same_symbol_cooldown_seconds {self.same_symbol_cooldown_seconds} refused: "
+                f"at least {LIVE_SAME_SYMBOL_COOLDOWN_SECONDS} seconds required"
+            )
 
     @classmethod
     def from_env(cls) -> "LiveRiskPolicy":
         raw_syms = os.getenv("NIBLIT_MT5_LIVE_SYMBOLS", "").strip()
         allowed = tuple(s.strip() for s in raw_syms.split(",") if s.strip())
+        # An environment value cannot raise the fixed 0.01 lot cap.
+        try:
+            requested_volume = float(os.getenv("NIBLIT_MT5_LIVE_MAX_VOLUME", str(LIVE_MAX_VOLUME)))
+        except (TypeError, ValueError):
+            requested_volume = LIVE_MAX_VOLUME
+        if not math.isfinite(requested_volume):
+            requested_volume = LIVE_MAX_VOLUME
         return cls(
-            max_volume=min(0.05, max(0.01, float(os.getenv("NIBLIT_MT5_LIVE_MAX_VOLUME", "0.01")))),
+            max_volume=min(LIVE_MAX_VOLUME, max(requested_volume, 0.0001) if requested_volume < LIVE_MAX_VOLUME else LIVE_MAX_VOLUME),
             max_risk_cash_per_trade=max(0.01, float(os.getenv("NIBLIT_MT5_LIVE_MAX_RISK_CASH", "10.0"))),
             max_daily_loss_cash=max(0.01, float(os.getenv("NIBLIT_MT5_LIVE_MAX_DAILY_LOSS", "25.0"))),
-            max_open_live_positions=max(1, int(os.getenv("NIBLIT_MT5_LIVE_MAX_POSITIONS", "1"))),
+            max_open_live_positions=LIVE_MAX_OPEN_POSITIONS,
+            max_orders_per_day=LIVE_MAX_ORDERS_PER_DAY,
+            same_symbol_cooldown_seconds=LIVE_SAME_SYMBOL_COOLDOWN_SECONDS,
             max_consecutive_rejections_or_unknowns=max(1, int(os.getenv("NIBLIT_MT5_LIVE_MAX_FAILURES", "3"))),
             preview_ttl_seconds=float(os.getenv("NIBLIT_MT5_LIVE_TTL_SECONDS", "30.0")),
             max_quote_age_seconds=float(os.getenv("NIBLIT_MT5_LIVE_MAX_QUOTE_AGE", "15.0")),
             max_price_drift_fraction=min(0.0001, max(0.0, float(os.getenv("NIBLIT_MT5_LIVE_MAX_DRIFT", "0.0001")))),
             require_stop_loss=os.getenv("NIBLIT_MT5_LIVE_REQUIRE_SL", "1").strip() != "0",
+            require_take_profit=os.getenv("NIBLIT_MT5_LIVE_REQUIRE_TP", "1").strip() != "0",
             allowed_symbols=allowed,
         )
 
@@ -198,15 +246,54 @@ class LiveOrders:
                 and not circuit_open
                 and unresolved == 0
             ),
+            "orders_today": self._orders_today(),
             "policy": {
                 "max_volume": self.policy.max_volume,
                 "max_risk_cash_per_trade": self.policy.max_risk_cash_per_trade,
                 "max_daily_loss_cash": self.policy.max_daily_loss_cash,
                 "max_open_live_positions": self.policy.max_open_live_positions,
+                "max_orders_per_day": self.policy.max_orders_per_day,
+                "same_symbol_cooldown_seconds": self.policy.same_symbol_cooldown_seconds,
+                "require_stop_loss": self.policy.require_stop_loss,
+                "require_take_profit": self.policy.require_take_profit,
                 "preview_ttl_seconds": self.policy.preview_ttl_seconds,
                 "allowed_symbols": list(self.policy.allowed_symbols),
             },
         }
+
+    @staticmethod
+    def _utc_day_start(now: float) -> float:
+        day = datetime.fromtimestamp(now, tz=timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        return day.timestamp()
+
+    def _orders_today(self, now: float | None = None) -> int:
+        now = time.time() if now is None else float(now)
+        with self._db() as db:
+            return int(db.execute(
+                "SELECT COUNT(*) AS c FROM mt5_live_tickets WHERE created >= ? AND state != ?",
+                (self._utc_day_start(now), LiveExecutionState.PREVIEW.value),
+            ).fetchone()["c"])
+
+    def _symbol_ordered_within(self, symbol: str, window_seconds: float, now: float | None = None) -> bool:
+        now = time.time() if now is None else float(now)
+        wanted = str(symbol or "").strip()
+        if not wanted:
+            return False
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT body FROM mt5_live_tickets WHERE created >= ? AND state != ?",
+                (now - window_seconds, LiveExecutionState.PREVIEW.value),
+            ).fetchall()
+        for row in rows:
+            try:
+                ordered_symbol = str(json.loads(row["body"]).get("intent", {}).get("symbol") or "").strip()
+            except (TypeError, ValueError):
+                continue
+            if ordered_symbol == wanted:
+                return True
+        return False
 
     def _check_gates(self, api: Any, account: Any, terminal: Any, body: dict[str, Any]) -> dict[str, Any]:
         if not self.live_enabled:
@@ -229,7 +316,14 @@ class LiveOrders:
         if getattr(terminal, "tradeapi_disabled", False):
             raise PermissionError("MT5 Python trade API is disabled")
 
+        require_known_mt5_account(account, api)
         binding = self.bridge.account_record(api, account, terminal)
+        terminal_path = (
+            binding.get("terminal_path")
+            or getattr(terminal, "path", "")
+            or (os.getenv("NIBLIT_MT5_TERMINAL") or PORTABLE_MT5_TERMINAL)
+        )
+        require_portable_terminal(terminal_path)
         for k, v in self.expected_live_binding.items():
             if binding.get(k) != v:
                 raise PermissionError(f"Live account binding mismatch on '{k}'")
@@ -245,9 +339,12 @@ class LiveOrders:
             type(volume) not in (int, float)
             or not math.isfinite(volume)
             or volume <= 0
+            or volume > LIVE_MAX_VOLUME
             or volume > self.policy.max_volume
         ):
-            raise ValueError(f"Volume {volume} violates live max_volume cap ({self.policy.max_volume})")
+            raise ValueError(
+                f"Refusing live volume {volume}: the hard cap is {LIVE_MAX_VOLUME} lots"
+            )
 
         action = body.get("action")
         side = body.get("side")
@@ -260,6 +357,21 @@ class LiveOrders:
         if st["circuit_breaker_open"]:
             self.kill_switch.trip("Consecutive live rejections/unknowns circuit breaker tripped")
             raise PermissionError("Live circuit breaker tripped consecutive failures")
+
+        positions = api.positions_get()
+        if positions is None:
+            raise MT5Unavailable("Cannot read live positions")
+        live_owned = [p for p in positions if getattr(p, "magic", None) == LIVE_MAGIC]
+        if action == "open" and len(live_owned) >= self.policy.max_open_live_positions:
+            raise ValueError("Max concurrent live positions reached (1 open live position)")
+
+        now = time.time()
+        if self._symbol_ordered_within(symbol, self.policy.same_symbol_cooldown_seconds, now):
+            raise ValueError(
+                f"A live order on {symbol} was placed within the last 15 minutes; refusing a repeat order"
+            )
+        if self._orders_today(now) >= self.policy.max_orders_per_day:
+            raise ValueError("Only one live order per day is allowed; refusing a second live order")
 
         # Floating + realized loss check against policy.max_daily_loss_cash
         equity = float(getattr(account, "equity", 0.0) or 0.0)
@@ -305,8 +417,12 @@ class LiveOrders:
             if body["action"] == "open":
                 if self.policy.require_stop_loss and (sl is None or not math.isfinite(float(sl))):
                     raise ValueError("Explicit stop_loss is required for live open orders")
+                if self.policy.require_take_profit and (tp is None or not math.isfinite(float(tp))):
+                    raise ValueError("Explicit take_profit is required for live open orders")
                 if sl is not None:
                     sl = round(float(sl), digits)
+                    if (side == "buy" and sl >= price) or (side == "sell" and sl <= price):
+                        raise ValueError("stop_loss is on the wrong side of entry")
                     est_loss = api.order_calc_profit(order_type, symbol, float(body["volume"]), float(price), float(sl))
                     if est_loss is None or not math.isfinite(float(est_loss)) or float(est_loss) >= 0:
                         raise ValueError("Invalid stop-loss risk calculation")
@@ -317,6 +433,8 @@ class LiveOrders:
                     risk_cash = None
                 if tp is not None:
                     tp = round(float(tp), digits)
+                    if (side == "buy" and tp <= price) or (side == "sell" and tp >= price):
+                        raise ValueError("take_profit is on the wrong side of entry")
             else:
                 pos_ticket = body.get("position_ticket")
                 target = next((p for p in live_owned if getattr(p, "ticket", None) == pos_ticket), None)
@@ -459,6 +577,20 @@ class LiveOrders:
                     )
             self._audit("delivery_completed", ticket_id, {"state": state, "result": res})
             return {"state": state, "result": res, "mode": "live"}
+
+    def ticket_review(self, ticket_id: str) -> dict[str, Any] | None:
+        """Read a stored live preview without changing state or sending anything."""
+        with self._db() as db:
+            row = db.execute("SELECT * FROM mt5_live_tickets WHERE id=?", (ticket_id,)).fetchone()
+        if row is None:
+            return None
+        try:
+            payload = json.loads(row["body"])
+        except (TypeError, ValueError):
+            return None
+        return {"ticket": row["id"], "created": row["created"], "state": row["state"],
+                "intent": payload.get("intent"), "request": payload.get("request"),
+                "review": payload.get("review")}
 
     def reconcile(self) -> dict[str, Any]:
         from datetime import datetime, timedelta, timezone

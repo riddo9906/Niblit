@@ -26,7 +26,7 @@ GGUF_DIR_ENV = "NIBLIT_GGUF_MODEL_DIR"
 
 def _gguf_dir() -> Path:
     raw = (os.getenv(GGUF_DIR_ENV) or "").strip()
-    return Path(raw) if raw else Path(r"D:\\models")
+    return Path(raw) if raw else Path(__file__).resolve().parents[1] / "models"
 
 
 def _local_gguf() -> dict[str, Any]:

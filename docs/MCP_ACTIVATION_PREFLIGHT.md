@@ -13,20 +13,27 @@ authorized operator action.
 | Surface | Tools | What it is |
 | --- | --- | --- |
 | Gemini profile (`gemini_edge_app`, `include_desktop_tools=False`) | **18** | 15 R27 live-captured + 3 R28 `niblit_security_audit_*` |
-| Default gateway (`build_server()`) | **22** | the 18 plus 4 approval-gated desktop tools |
-| `config/external_exposure.json` | **22** | exposure/authorization metadata for the same 22 names |
+| Default gateway (`build_server()`) | **55** | the existing surface plus 10 read-only Desktop Commander tools, 3 bounded live desktop view reads, 3 read-only jailed desktop helpers and 8 governed jailed desktop mutations |
+| `config/external_exposure.json` | **55** | exposure/authorization metadata for the same 55 names |
+| Buffy profile (`buffy.agent`, port 8806) | **41** | beta-testing surface: reads, jailed desktop helpers (search, multi-read, metadata), Desktop Commander reads, live desktop view and eight jailed desktop mutations gated by Core one-time operator approval with diff preview and backups under `runtime-state/buffy-backups`; no process execution or approval scope |
 
-Do not call the 22-tool aggregate "the 18-tool Gemini surface". Do not call the
-18-tool surface "the whole gateway".
+Do not call the 35-tool aggregate "the 18-tool Gemini surface". Do not call the
+18-tool surface "the whole gateway". The live view reads (`niblit_live_desktop_state`,
+`niblit_live_desktop_frame`, `niblit_live_desktop_overlay`) are gateway-local
+bounded reads of the existing `ndc_live_proxy` GET endpoints; they create no
+lease, call no `/control` endpoint, inject no input and terminate no session.
+Every call is audited. Buffy's token is in `D:/NiblitAIOS/secrets/buffy.token`
+(refresh with `python scripts/issue-buffy-token.py`); never print it.
 
 ## 2. Code-level pre-flight (no live process needed)
 
 Run from `repositories/Niblit`:
 
 ```bash
-python -m pytest tests/test_mcp_desktop_tools.py tests/test_mcp_gateway_hardening.py \
-  tests/test_external_tool_surface_r27.py tests/test_external_integration_r27.py \
-  tests/test_lean_analysis_capability.py -q --basetemp=runtime/<name>
+python -m pytest tests/test_buffy_mcp_access.py tests/test_mcp_desktop_tools.py \
+  tests/test_mcp_gateway_hardening.py tests/test_external_tool_surface_r27.py \
+  tests/test_external_integration_r27.py tests/test_lean_analysis_capability.py \
+  -q --basetemp=runtime/<name>
 python -m modules.mcp_desktop_tools status
 ```
 
@@ -36,9 +43,9 @@ python -m modules.mcp_desktop_tools status
 
 Assert in the output:
 
-1. `desktop_list_dir` and `desktop_read_file` are `NONE` + `approval_required: false`.
-2. `desktop_write_file` is `WORKSPACE_MUTATION`, `desktop_run_bounded_command` is
-   `PROCESS_EXEC`, both `approval_required: true`.
+1. `desktop_list_dir`, `desktop_read_file`, `desktop_search_content`, `desktop_read_multiple_files` and `desktop_file_metadata` are `NONE` + `approval_required: false`.
+2. `desktop_write_file` (and restore backup, multi-file apply, move, copy, edit, create directory, delete) is `WORKSPACE_MUTATION`; `desktop_run_bounded_command` is
+   `PROCESS_EXEC`; all are `approval_required: true`.
 3. `command_id` enum has exactly 11 entries; there is no `command`, `executable`
    or `shell` parameter.
 4. `python_script` refuses two arguments (`too_many_arguments`).

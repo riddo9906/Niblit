@@ -497,7 +497,6 @@ Generated from source without importing modules. Definitions and docstrings are 
 | [kernel/hal/base.py](../../../Niblit/kernel/hal/base.py) | 49 | 6 | 0 |
 | [kernel/hal/linux.py](../../../Niblit/kernel/hal/linux.py) | 45 | 5 | 0 |
 | [mcp/llm_client.py](../../../Niblit/mcp/llm_client.py) | 66 | 4 | 0 |
-| [mcp/server.py](../../../Niblit/mcp/server.py) | 279 | 12 | 0 |
 | [mcp/tools/codebase_tools.py](../../../Niblit/mcp/tools/codebase_tools.py) | 65 | 4 | 0 |
 | [modules/__init__.py](../../../Niblit/modules/__init__.py) | 3 | 0 | 0 |
 | [modules/academic_study_module.py](../../../Niblit/modules/academic_study_module.py) | 749 | 19 | 0 |
@@ -10154,23 +10153,6 @@ Module purpose needs a human explanation.
 - `ExternalLLMClient._headers` at line 15: Explanation needed.
 - `ExternalLLMClient.reason_about_repo` at line 25: Sends repo structure + question to external LLM for reasoning.
 
-### mcp/server.py
-
-Module purpose needs a human explanation.
-
-- `resolve_path` at line 43: Resolve relative paths into repo root context
-- `load_memory_store` at line 50: Explanation needed.
-- `save_memory_store` at line 60: Explanation needed.
-- `read_file` at line 70: Read file safely from repo
-- `scan_repo` at line 85: Lightweight repo scan (SAFE FOR LLM CONTEXT)
-- `analyze_file` at line 128: Extract structure from a Python file
-- `analyze_architecture` at line 176: Explanation needed.
-- `get_system_overview` at line 214: Explanation needed.
-- `save_memory` at line 235: Explanation needed.
-- `load_memory` at line 248: Explanation needed.
-- `list_memories` at line 254: Explanation needed.
-- `register_loop_state` at line 264: Explanation needed.
-
 ### mcp/tools/codebase_tools.py
 
 Module purpose needs a human explanation.
@@ -13776,8 +13758,8 @@ modules/mcp_server.py — Model Context Protocol (MCP) server for Niblit.
 - `attach_core` at line 751: Attach a NiblitCore instance to the global MCP handler.
 - `register_flask_routes` at line 760: Register ``/mcp`` (JSON-RPC POST) and ``/mcp/sse`` (SSE GET) routes on a
 - `register_fastapi_routes` at line 854: Register ``/mcp`` (JSON-RPC POST) and ``/mcp/sse`` (SSE GET) routes on a
-- `run_stdio` at line 947: Run Niblit as a stdio MCP server.
-- `run_http_server` at line 999: Run Niblit as a standalone HTTP MCP server using FastAPI + uvicorn.
+- `run_stdio`: removed; refuses legacy standalone stdio transport with `legacy_stdio_mcp_removed`.
+- `run_http_server`: removed; refuses standalone HTTP transport with `legacy_stdio_mcp_removed`.
 - `NiblitMCPHandler.__init__` at line 283: Explanation needed.
 - `NiblitMCPHandler.set_core` at line 289: Attach a live NiblitCore instance.
 - `NiblitMCPHandler._check_auth` at line 296: Return True if auth passes or no secret is configured.
@@ -21931,7 +21913,7 @@ Tests for modules/niblit_ui_launcher.py — the desktop UI launch contract.
 - `TestLaunchPrimaryUi.test_detached_launch_tracks_core_shutdown_event` at line 659: Explanation needed.
 - `TestLaunchPrimaryUi.test_wait_returns_zero_without_process` at line 671: Explanation needed.
 - `TestLaunchPrimaryUi.test_terminate_idempotent` at line 682: Explanation needed.
-- `TestLaunchPrimaryUi.test_cloud_url_uses_port_8000` at line 689: Cloud check must NOT use 5000 or 8080.
+- `TestLaunchPrimaryUi.test_cloud_url_uses_port_8791` at line 689: Cloud check must NOT use 5000 or 8080.
 - `TestUiLaunchResultLifecycle.test_detached_wait_uses_core_shutdown_event` at line 706: Explanation needed.
 - `TestUiLaunchResultLifecycle.test_detached_wait_can_be_terminated` at line 722: Explanation needed.
 - `TestUiLaunchResultLifecycle.test_wait_no_process` at line 733: Explanation needed.

@@ -90,6 +90,25 @@ def test_a_second_viewer_is_told_who_holds_the_view():
     assert slots.claim(proxy.PHONE_CLIENT_ID, "phone-a", "phone-label") is not None
 
 
+def test_same_viewer_reconnect_replaces_its_view_without_opening_a_second_slot():
+    slots = proxy.LiveViewSlots()
+    first = slots.claim(proxy.DESKTOP_CLIENT_ID, "ui-a", "label-a")
+    # Changing monitor or FPS reconnects as the same holder: it replaces its
+    # own view, and the old stream ending must not free the new view.
+    second = slots.claim(proxy.DESKTOP_CLIENT_ID, "ui-a", "label-a")
+    assert second is not None
+    assert second["view_id"] != first["view_id"]
+
+    slots.release(first["view_id"])
+    assert slots.snapshot()["view_id"] == second["view_id"]
+    # A different viewer is still refused while the replacement holds it.
+    assert slots.claim(proxy.PHONE_CLIENT_ID, "phone-a", "phone-label") is None
+
+    slots.release(second["view_id"])
+    assert slots.snapshot() is None
+    assert slots.claim(proxy.PHONE_CLIENT_ID, "phone-a", "phone-label") is not None
+
+
 def test_a_phone_session_row_names_the_phone_and_restores_the_level(monkeypatch, quiet_app):
     log = proxy.LiveSessionLog()
     monkeypatch.setattr(proxy, "LIVE_SESSIONS", log)

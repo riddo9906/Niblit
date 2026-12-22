@@ -129,7 +129,11 @@ def background_topic_refresh_loop(
 
     while not stop_event.is_set():
         try:
-            if not hasattr(dtm, "propose_new_topics"):
+            # Demand-driven: topic generation is only useful while ALE is
+            # explicitly running. An idle booted Core must not mine topics.
+            if ale is not None and not getattr(ale, "running", False):
+                log.debug("[BackgroundTopicRefresh] ALE is idle — skipping refresh")
+            elif not hasattr(dtm, "propose_new_topics"):
                 log.warning("[BackgroundTopicRefresh] dtm has no propose_new_topics() — sleeping")
             else:
                 new_topics = dtm.propose_new_topics(batch_size=batch_size)

@@ -13,7 +13,7 @@ The packaged R27 candidate uses an isolated runtime topology distinct from the d
 | Packaged Lean analysis API | 8796 | R27 test launcher |
 | Packaged MCP gateway | 8895 | R27 test launcher |
 
-The existing development services on Core 8801, Cloud 8791, Lean analysis 8792 and MCP 8794 remain separate and must not be stopped by candidate operations.
+The existing development services on Core 8801, Cloud 8791, Lean analysis 8792, MCP gateway 8794, Gemini MCP edge 8795 and Desktop Commander 8796 remain separate and must not be stopped by candidate operations. Candidate ports 8795/8796 are isolated test-profile values only; on the live dev descriptor 8795 and 8796 belong to Gemini MCP and Desktop Commander.
 
 ### Ownership and shutdown
 
@@ -167,9 +167,12 @@ A listening port is not proof of health, and a running process is not proof of a
 This section applies to the development Core (`server.py`, port 8801) and is
 additive; it does not describe the packaged candidate above.
 
-At import Core starts a daemon thread that builds `NiblitCore`, the process
-governed tool loop and the reconciled exposure view before any external request
-arrives, then writes one operator-visible line:
+Startup warm-up is **off by default** (changed 2026-12-21, piece 4). Core used
+to start a daemon thread at import that built `NiblitCore`, the process governed
+tool loop and the reconciled exposure view. Live supervised Core logs on
+2026-12-21 measured that work at 74,979.1 ms and 81,461.3 ms, so it now runs
+only on demand on the first external request, or when an operator explicitly
+opts in with `NIBLIT_EXTERNAL_WARMUP=1`. With opt-in, it prints one line:
 
 ```
 [warmup] external surface ready in 19338.2ms (core 2920.7ms, governed loop 11536.4ms, reconciled 4881.0ms, tools 15)
@@ -180,7 +183,7 @@ arrives, then writes one operator-visible line:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NIBLIT_EXTERNAL_WARMUP` | on | `0` disables startup warm-up (previous on-demand behaviour) |
+| `NIBLIT_EXTERNAL_WARMUP` | off | `1` opts into startup warm-up; unset/`0` leaves it on-demand on the first external request |
 | `NIBLIT_EXTERNAL_RECONCILE_TTL` | `10` | seconds the live governed view is reused; `0` always rebuilds |
 
 Past the TTL a read is answered from the cache immediately and the view is
@@ -202,8 +205,9 @@ subsystem (`system_status` 17.4 s, `list_repositories` 6.9 s on their first call
 in a process, ~200 ms and ~120 ms afterwards). That is the capability's own cold
 start; hiding it would require executing capabilities at startup.
 
-Rollback: set `NIBLIT_EXTERNAL_WARMUP=0` and `NIBLIT_EXTERNAL_RECONCILE_TTL=0`
-and restart Core.
+Rollback to the previous startup pre-warm: set `NIBLIT_EXTERNAL_WARMUP=1` and
+restart Core. To force no reconcile caching, also set
+`NIBLIT_EXTERNAL_RECONCILE_TTL=0`.
 
 ## Metrics (2026-11-29)
 

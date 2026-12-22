@@ -1,6 +1,6 @@
 # Memory ownership — one authority, many indexes
 
-Status: 2026-12-01. Applies to `niblit-core` (`repositories/Niblit`) and
+Status: 2026-12-17. Applies to `niblit-core` (`repositories/Niblit`) and
 `niblit-cloud` (`repositories/niblit-cloud-server`).
 
 Core owns memory. Everything on the Cloud side is a **derivative index**: it can
@@ -11,8 +11,11 @@ document is the reconciliation map for the stores that previously overlapped.
 
 | Store | Location | Written by | Read by | Authority | Rebuildable |
 | --- | --- | --- | --- | --- | --- |
-| `niblit_memory` package (`NiblitMemory` singleton) | `niblit_memory/__init__.py`; JSON state at `NIBLIT_MEMORY_PATH` (default: writable launch CWD → `niblit_memory.json`) | Core only (`NiblitCore`, `NiblitBrain`, ingestion, ALE) | Core memory API, retrieval, RAG | **canonical facts** (`knowledge://core/<key-digest>`) | no — source of truth |
-| `memory_intel` versioned records | `modules/memory_intel/store.py` (SQLite, append-only `(memory_id, version)`) | Core governance/ingestion | Core review, evidence queries | **canonical, versioned record store** | no — source of truth |
+| Memory desk ledger | `runtime/memory-framework/ledger.sqlite3` (memory desk on 8772) | Core only through `modules.memory_api.MemoryStoreAPI` | memory desk `/api/memory/*`, retrieval, Qdrant projection | **canonical memory store** | no — source of truth |
+| `MemoryStoreAPI` | `modules/memory_api.py` | Core callers and completed chat turns | memory desk routes, governance | **one memory API contract**: write, read, search, cascade delete with provenance | n/a |
+| Legacy compatibility stores | `niblit_memory.json`, `niblit_fused.sqlite`, `niblit_data.sqlite` | legacy compatibility writers only | migration/read compatibility | **compatibility snapshots / migration sources**, not canonical memory | yes — legacy input |
+| UI chat transcript | `modules/llm_chat_memory.py` (`llm_chat_history.sqlite`) | completed chat turns | context selection | **UI transcript only**, `store_meta.role = ui_transcript_only` | no — transcript record |
+| `memory_intel` versioned records | `modules/memory_intel/store.py` (SQLite, append-only `(memory_id, version)`) | Core governance/ingestion | Core review, evidence queries | **domain evidence record store**, not the canonical general memory store | no — evidence records |
 | `memory_weighting.MemoryStore` | `modules/memory_weighting.py` (process-local) | Core weighting/maintenance pass | Core re-ranking, `sync_eligible()` | **ranking cache, not authority** | yes — recomputed |
 | `RetrievalService` | `modules/retrieval_service.py` | — (read-only) | chat, RAG, MCP memory search | **read path**; facts are tier 1, passages tier 2 | n/a |
 | `RAGPipeline` | `modules/rag_pipeline.py` | — (read-only) | brain LLM context | **read path** over VectorStore + MemoryGraph + trainer pairs | n/a |
@@ -22,9 +25,10 @@ document is the reconciliation map for the stores that previously overlapped.
 
 ## 2. Invariants
 
-1. **Write direction is one-way.** Only `NiblitMemory` / `memory_intel` write
-   authoritative memory. Cloud writes vectors, never facts; nothing in Cloud or
-   the MCP surface writes `niblit_memory.json`.
+1. **Write direction is one-way.** Canonical memory is written only through
+   `modules.memory_api.MemoryStoreAPI` into the memory desk ledger. Cloud writes
+   vectors, never facts. Nothing writes `niblit_memory.json`, `niblit_fused.sqlite`
+   or `niblit_data.sqlite` as an authority; they are compatibility snapshots.
 2. **Derivative rows carry provenance.** Every Cloud record stores
    `authority: "niblit-core"`, `derived: true`, the source `doc_id`
    (`mem-<sha256[..24]>`), `text_sha256`, and the embedding identity. A hit
@@ -42,9 +46,14 @@ document is the reconciliation map for the stores that previously overlapped.
 
 ## 3. Known boundaries (not defects)
 
-* `niblit_memory.json` is a single large JSON snapshot written by Core's
-  KnowledgeDB. It is intentionally not mirrored byte-for-byte in Cloud; Cloud
-  indexes only what Core hands it.
+* `niblit_memory.json`, `niblit_fused.sqlite` and `niblit_data.sqlite` are
+  legacy compatibility migration snapshots written by Core's older writer paths.
+  They are not mirrored byte-for-byte in Cloud; Cloud indexes only what Core
+  hands it.
+* The 17 December 2026 migration backed up every store, left all legacy rows in
+  place and queued 6,774 missing rows into the canonical ledger outbox.
+  `llm_chat_history.sqlite` rows remain UI transcript only and are retained on
+  memory delete.
 * `memory_weighting.MemoryStore` holds working state in-process; it is
   reconstructed on restart and is not a persistence layer.
 * `pgvector_store.py` and `vector_store.py` share the same 384-d contract and

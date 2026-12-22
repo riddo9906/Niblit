@@ -41,7 +41,7 @@ class FakeTeacher:
         return f"taught {topic}"
 
 
-def test_curriculum_queues_topics_without_blocking_on_teacher(monkeypatch):
+def test_curriculum_default_boot_defers_teaching(monkeypatch):
     db, teacher, jobs = FakeDB(), FakeTeacher(), FakeJobs()
     monkeypatch.setattr(curriculum_module, "_instance", None)
     monkeypatch.setattr("modules.background_jobs.bg_jobs", jobs)
@@ -51,10 +51,22 @@ def test_curriculum_queues_topics_without_blocking_on_teacher(monkeypatch):
 
     assert db.queued == curriculum.current_grade.topics
     assert teacher.calls == []
+    assert jobs.jobs == []
+    assert curriculum.status()["teaching"][1]["state"] == "deferred"
+
+
+def test_curriculum_explicit_teaching_queues_without_blocking_on_teacher(monkeypatch):
+    db, teacher, jobs = FakeDB(), FakeTeacher(), FakeJobs()
+    monkeypatch.setattr(curriculum_module, "_instance", None)
+    monkeypatch.setattr("modules.background_jobs.bg_jobs", jobs)
+    curriculum = GradedCurriculum(db, teacher, defer_teaching=False)
+
+    curriculum.start()
+
+    assert db.queued == curriculum.current_grade.topics
+    assert teacher.calls == []
     assert len(jobs.jobs) == 1
     assert jobs.jobs[0][1]["name"] == "GradedCurriculum-Teach-Grade-1"
-    # Core schedules teaching after optional initialization completes, so no
-    # startup delay is needed here. The task itself remains background-owned.
     assert jobs.jobs[0][1]["initial_delay"] == 0.0
     assert curriculum.status()["teaching"][1]["state"] == "scheduled"
 
@@ -62,7 +74,7 @@ def test_curriculum_queues_topics_without_blocking_on_teacher(monkeypatch):
 def test_curriculum_teaching_is_once_per_grade_and_remains_functional(monkeypatch):
     db, teacher, jobs = FakeDB(), FakeTeacher(), FakeJobs()
     monkeypatch.setattr("modules.background_jobs.bg_jobs", jobs)
-    curriculum = GradedCurriculum(db, teacher)
+    curriculum = GradedCurriculum(db, teacher, defer_teaching=False)
 
     curriculum.start()
     curriculum.start()
@@ -99,7 +111,7 @@ def test_curriculum_reports_teacher_failures_and_continues(monkeypatch, caplog):
     teacher = FakeTeacher(fail_on=grade.topics[0])
     jobs = FakeJobs()
     monkeypatch.setattr("modules.background_jobs.bg_jobs", jobs)
-    curriculum = GradedCurriculum(db, teacher)
+    curriculum = GradedCurriculum(db, teacher, defer_teaching=False)
 
     curriculum.start()
     result = jobs.jobs[0][0]()
@@ -118,7 +130,7 @@ def test_curriculum_marks_empty_research_as_partial_health(monkeypatch, caplog):
 
     jobs = FakeJobs()
     monkeypatch.setattr("modules.background_jobs.bg_jobs", jobs)
-    curriculum = GradedCurriculum(FakeDB(), EmptyResearchTeacher())
+    curriculum = GradedCurriculum(FakeDB(), EmptyResearchTeacher(), defer_teaching=False)
     curriculum.start()
 
     result = jobs.jobs[0][0]()
@@ -132,7 +144,7 @@ def test_curriculum_marks_empty_research_as_partial_health(monkeypatch, caplog):
 def test_curriculum_shutdown_cancels_before_next_topic(monkeypatch):
     db, teacher, jobs = FakeDB(), FakeTeacher(), FakeJobs()
     monkeypatch.setattr("modules.background_jobs.bg_jobs", jobs)
-    curriculum = GradedCurriculum(db, teacher)
+    curriculum = GradedCurriculum(db, teacher, defer_teaching=False)
     curriculum.start()
     curriculum.shutdown()
 
@@ -149,7 +161,7 @@ def test_curriculum_schedule_failure_is_visible(monkeypatch):
             raise RuntimeError("scheduler unavailable")
 
     monkeypatch.setattr("modules.background_jobs.bg_jobs", BrokenJobs())
-    curriculum = GradedCurriculum(FakeDB(), FakeTeacher())
+    curriculum = GradedCurriculum(FakeDB(), FakeTeacher(), defer_teaching=False)
 
     curriculum.start()
 

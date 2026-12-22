@@ -122,188 +122,59 @@ class ResearcherEngine:
     def web_search(self, topic: str) -> str | None:
         """Search the web for *topic* and return the best text snippet found.
 
-        Search priority:
-        1. SerpEx (when ``SERPEX_API_KEY`` is set) — highest-quality structured results
-        2. DuckDuckGo instant-answer API — free, no key required
-        3. Wikipedia summary API — high-authority fallback for factual topics
-
-        Returns *None* when all sources fail or return nothing useful.
+        Uses the one internet manager authority (``search_via_manager``) -- the
+        same provider registry and quota ledger as ``/internet/search/discover``.
+        Returns *None* when nothing useful is found.
         """
-        # Try SerpEx first if API key is available
-        serpex_key = os.getenv("SERPEX_API_KEY", "")
-        if serpex_key:
-            result = self.serpex_search(topic, serpex_key)
-            if result and len(result.strip()) >= 10:
-                return result
-
-        # DuckDuckGo instant-answer API (free, no key)
         try:
-            url = f"https://api.duckduckgo.com/?q={topic.replace(' ', '%20')}&format=json&no_html=1"
-            r = requests.get(url, timeout=10)
-            js = r.json()
-            abstract = js.get("AbstractText", "")
-            if abstract and len(abstract) >= 30:
-                return abstract
-            # Collect related topic snippets as a fallback
-            related_texts = [
-                t["Text"]
-                for t in js.get("RelatedTopics", [])
-                if isinstance(t, dict) and len(t.get("Text", "")) >= 30
-            ]
-            if related_texts:
-                return " ".join(related_texts[:3])
-        except Exception:
-            pass
+            from modules.internet.providers import search_via_manager
 
-        # Wikipedia summary API (reliable free source for factual topics)
-        try:
-            wiki_search_url = "https://en.wikipedia.org/w/api.php"
-            r = requests.get(
-                wiki_search_url,
-                params={"action": "query", "list": "search", "srsearch": topic, "format": "json"},
-                timeout=10,
-            )
-            hits = r.json().get("query", {}).get("search", [])
-            if hits:
-                title = hits[0]["title"]
-                r2 = requests.get(
-                    "https://en.wikipedia.org/api/rest_v1/page/summary/{}".format(
-                        title.replace(" ", "_")
-                    ),
-                    timeout=10,
-                )
-                if r2.status_code == 200:
-                    extract = r2.json().get("extract", "")
-                    if extract and len(extract) >= 10:
-                        return extract
-        except Exception:
-            pass
-
-        return None
+            outcome = search_via_manager(topic, max_results=5)
+        except Exception as exc:
+            log.debug("ResearcherEngine: manager search failed: %s", exc)
+            return None
+        if outcome.get("error"):
+            log.warning("ResearcherEngine: web search: %s", outcome["error"])
+            return None
+        parts: list[str] = []
+        for hit in outcome.get("results") or []:
+            snippet = str(hit.get("snippet") or "").strip()
+            if snippet:
+                parts.append(snippet)
+            elif hit.get("title"):
+                parts.append(str(hit["title"]).strip())
+        text = " ".join(p for p in parts if p)
+        return text or None
 
     def web_search_hits(self, topic: str, max_results: int = 5, *, governed: bool = False) -> list[dict]:
-        """Structured variant of :meth:`web_search` (Phase 5B).
+        """Structured web search through the one internet manager authority.
 
-        Reuses the SAME key-free search chain (SerpEx -> DuckDuckGo
-        instant-answer -> Wikipedia summary) but RETAINS URLs so downstream
-        governed research can keep provenance.  Never raises; returns ``[]``
-        when nothing useful is found.  Each hit is
-        ``{"title": str, "url": str, "snippet": str, "source": str}``.
-
-        All calls send a descriptive User-Agent (Wikipedia rejects generic
-        client UAs; DDG instant-answer frequently 202s niche technical
-        queries, in which case the Wikipedia fallback carries the hit).
+        Calls ``search_via_manager`` (same registry/quota ledger as
+        ``/internet/search/discover``) and returns hits in the legacy shape
+        ``{"title": str, "url": str, "snippet": str, "source": str}`` where
+        ``source`` keeps the answering provider name. Never raises; returns
+        ``[]`` when nothing useful is found. ``governed`` is accepted for
+        backward compatibility; the manager path is always used.
         """
-        if governed:
-            # The instant-answer API below is not a general web search engine.
-            # Reuse the installed free metasearch client, no paid-key
-            # fallback or cache writes. Results remain candidates, not evidence.
-            from ddgs import DDGS
-            hits = DDGS(timeout=5,api_url=None,spawn_api=False).text(topic, max_results=min(max_results,8),backend='auto')
-            return [{'title':h.get('title',''),'url':h.get('href',''),
-                     'snippet':h.get('body',''),'source':'ddgs_auto'} for h in hits]
+        try:
+            from modules.internet.providers import search_via_manager
+
+            outcome = search_via_manager(topic, max_results=max_results)
+        except Exception as exc:
+            log.debug("ResearcherEngine: manager search failed: %s", exc)
+            return []
+        if outcome.get("error"):
+            log.warning("ResearcherEngine: web search: %s", outcome["error"])
         hits: list[dict] = []
-        ua = {"User-Agent": "NiblitResearch/1.0 (local governed research)"}
-
-        # 1. SerpEx (when API key is available) — structured organic results
-        serpex_key = os.getenv("SERPEX_API_KEY", "")
-        if serpex_key:
-            try:
-                r = requests.get(
-                    SERPEX_API_URL,
-                    headers={"Authorization": f"Bearer {serpex_key}", **ua},
-                    params={"q": topic, "engine": "auto", "category": "web",
-                            "time_range": "week"},
-                    timeout=300,
-                )
-                r.raise_for_status()
-                data = r.json()
-                items = (data.get("organic_results")
-                         or data.get("results") or [])
-                for item in items:
-                    if not isinstance(item, dict):
-                        continue
-                    link = item.get("url") or item.get("link") or ""
-                    text = (item.get("snippet") or item.get("description")
-                            or item.get("content") or "")
-                    if link:
-                        hits.append({
-                            "title": item.get("title", "") or str(link)[:120],
-                            "url": link, "snippet": str(text),
-                            "source": "serpex",
-                        })
-            except Exception:
-                pass
-
-        # 2. DuckDuckGo instant-answer API (free, no key) — same endpoint as
-        #    web_search(), but AbstractURL / FirstURL are retained here.
-        if not hits:
-            try:
-                url = (f"https://api.duckduckgo.com/?q="
-                       f"{topic.replace(' ', '%20')}&format=json&no_html=1")
-                r = requests.get(url, headers=ua, timeout=10)
-                js = r.json()
-                abstract = js.get("AbstractText", "")
-                if abstract and len(abstract) >= 30 and js.get("AbstractURL"):
-                    hits.append({
-                        "title": js.get("Heading") or topic[:120],
-                        "url": js["AbstractURL"],
-                        "snippet": abstract,
-                        "source": "duckduckgo",
-                    })
-                for t in js.get("RelatedTopics", []):
-                    if not isinstance(t, dict):
-                        continue
-                    text = t.get("Text", "")
-                    first_url = t.get("FirstURL", "")
-                    if len(text) >= 30 and first_url:
-                        hits.append({
-                            "title": text.split(" - ")[0][:120],
-                            "url": first_url,
-                            "snippet": text,
-                            "source": "duckduckgo",
-                        })
-            except Exception:
-                pass
-
-        # 3. Wikipedia search + summary API — reliable free fallback
-        if not hits:
-            try:
-                wiki_search_url = "https://en.wikipedia.org/w/api.php"
-                r = requests.get(
-                    wiki_search_url,
-                    params={"action": "query", "list": "search",
-                            "srsearch": topic, "format": "json"},
-                    headers=ua, timeout=10,
-                )
-                found = r.json().get("query", {}).get("search", [])
-                for found_hit in found[:2]:
-                    title = found_hit.get("title", "")
-                    if not title:
-                        continue
-                    page = ("https://en.wikipedia.org/wiki/"
-                            + title.replace(" ", "_"))
-                    try:
-                        r2 = requests.get(
-                            "https://en.wikipedia.org/api/rest_v1/page/"
-                            "summary/{}".format(title.replace(" ", "_")),
-                            headers=ua, timeout=10,
-                        )
-                        if r2.status_code != 200:
-                            continue
-                        extract = r2.json().get("extract", "")
-                    except Exception:
-                        continue
-                    if extract and len(extract) >= 10:
-                        hits.append({
-                            "title": title, "url": page,
-                            "snippet": extract, "source": "wikipedia",
-                        })
-                    if hits:
-                        break
-            except Exception:
-                pass
-
+        for hit in outcome.get("results") or []:
+            if not hit.get("url"):
+                continue
+            hits.append({
+                "title": hit.get("title", ""),
+                "url": hit["url"],
+                "snippet": hit.get("snippet", ""),
+                "source": hit.get("provider", "unknown"),
+            })
         return hits[:max(1, int(max_results))]
 
     def _check_cache(self, topic: str) -> str | None:

@@ -31,9 +31,11 @@ The rule that keeps the model coherent: **transport never becomes authority**.
 A caller reaching Core over MCP, HTTP, a tunnel or the desktop UI is
 authenticated and authorised the same way.
 
-Canonical memory is Core's. Cloud vectors carry Core provenance and are
-rebuildable derivatives (`docs/MEMORY_OWNERSHIP.md`). A pipeline must never write
-`niblit_memory.json` or `memory_intel`.
+Canonical memory is Core's memory desk ledger, exposed by one API
+(`modules.memory_api.MemoryStoreAPI`, port 8772). Cloud vectors carry Core
+provenance and are rebuildable derivatives (`docs/MEMORY_OWNERSHIP.md`).
+`niblit_memory.json`, `niblit_fused.sqlite` and `niblit_data.sqlite` are legacy
+compatibility snapshots. A pipeline writes memory only through the API.
 
 ## 2. Repository map
 
@@ -51,8 +53,9 @@ rebuildable derivatives (`docs/MEMORY_OWNERSHIP.md`). A pipeline must never writ
   single-use approvals with TTL; the queue exposes metadata but never bearer IDs.
 - `modules/agent_task_engine.py` — bounded task lifecycle, step approval, resume.
 - `modules/governance_core_integration.py` — governance hooks into Core.
-- `modules/mcp_server.py`, `modules/mcp_agent_bridge.py` — MCP tool definitions and
-  the bridge from external agents into Core's governed loop.
+- `modules/mcp_server.py`, `modules/mcp_agent_bridge.py` — legacy in-process MCP
+  handler routes (standalone stdio/HTTP entry points removed) and the bridge from
+  external agents into Core's governed loop; the external connector is the gateway on 8794.
 - `modules/capability_registry.py` — persistent SQLite registry of MCP servers,
   tools and skills; resolution is not permission, and skills supply instructions
   only.
@@ -62,6 +65,9 @@ rebuildable derivatives (`docs/MEMORY_OWNERSHIP.md`). A pipeline must never writ
 - `modules/llm_provider_manager.py` — provider availability for `hf`, `anthropic`,
   `qwen`, `llama3`, `ruflo`. Surfaced read-only at `/control/providers`.
 - `modules/runtime_doctor.py` — supervisor dependency and process-identity report.
+- `modules/quant_strategies_registry.py` — read-only, paper-only bridge to the
+external `D:\NiblitAIOS\quant-strategies` repository; declarative registry is
+`config/quant_strategies_registry.json` (`niblit.quant-strategies-registry/1`).
 - `modules/native_llm/` — the native parameter pipeline (partitions, adaptation).
   The training, quantization and local-serving standard is
   [`LLM_ENGINEERING_AND_TRAINING_STANDARD.md`](LLM_ENGINEERING_AND_TRAINING_STANDARD.md).

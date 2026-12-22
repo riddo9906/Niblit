@@ -49,7 +49,7 @@ from modules.research_contracts import (
     TopicAssessment,
     evaluate_promotion,
 )
-from modules.research_provider_adapter import DuckDuckGoSearchProvider
+from modules.research_provider_adapter import ManagerGovernedSearch
 
 log = logging.getLogger("Niblit.ResearchOrchestrator")
 
@@ -204,8 +204,7 @@ class ResearchOrchestrator:
         self.loop = loop
         self.knowledge_store = knowledge_store
         self.event_bus = event_bus
-        self.search = search if search is not None else GovernedSearch(
-            provider=DuckDuckGoSearchProvider().search)
+        self.search = search if search is not None else ManagerGovernedSearch()
         self.max_searches = max(1, int(max_searches))
         self.max_fetches = max(1, int(max_fetches))
         self.max_rounds = max(1, int(max_rounds))
@@ -619,17 +618,16 @@ class ResearchOrchestrator:
 
 
 def register_research_tools(loop: Any) -> GovernedSearch:
-    """Wire web_search (real DuckDuckGo adapter) + web_fetch into the loop.
+    """Wire web_search (internet manager authority) + web_fetch into the loop.
 
     Uses the Phase 5A governed schemas and the loop's actual
     register_capability(name, fn, schema) signature. No other capability is
     registered here; execution authority stays with NiblitToolExecutor.
     """
-    provider = DuckDuckGoSearchProvider()
-    search = GovernedSearch(provider=provider.search)
+    search = ManagerGovernedSearch()
 
-    def web_search(query: str, max_results: int = 5) -> Dict[str, Any]:
-        return search.search(query, max_results=max_results)
+    def web_search(query: str, objective: str, max_results: int = 5) -> Dict[str, Any]:
+        return search.search(query, max_results=max_results, objective=objective)
 
     def web_fetch(url: str, allowed_domains=None, timeout=20, max_bytes=400000) -> Dict[str, Any]:
         return governed_fetch(url, allowed_domains=allowed_domains, timeout=timeout, max_bytes=max_bytes)

@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="desk-token" content="TOKEN_PLACEHOLDER"><meta name="desk-base" content="BASE_PLACEHOLDER"><title>Niblit Market Desk</title><link rel="stylesheet" href="/desk.css"><script src="/chart.js" defer></script><script src="/desk.js" defer></script><script src="/remote-observation.js" defer></script><script src="/broker-view.js" defer></script><script src="/sessions.js" defer></script></head><body>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="desk-token" content="TOKEN_PLACEHOLDER"><meta name="desk-base" content="BASE_PLACEHOLDER"><title>Niblit Market Desk</title><link rel="stylesheet" href="/desk.css"><script src="/chart.js" defer></script><script src="/desk.js" defer></script><script src="/remote-observation.js" defer></script><script src="/broker-view.js" defer></script><script src="/sessions.js" defer></script><script src="/paper.js" defer></script></head><body>
 <div class="desk-shell"><aside class="desk-rail" aria-label="Market Desk sections"><div class="rail-brand">N<span>◈</span></div><a href="#desk-overview" title="Overview" aria-label="Overview">◫</a><a href="#cognition-proof" title="Cognition evidence" aria-label="Cognition evidence">◇</a><a href="#core-trading" title="Execution scope" aria-label="Execution scope">◎</a><a href="#mt5-workspace" title="Charts" aria-label="Charts">▥</a><a href="#mt5-positions" title="Positions" aria-label="Positions">≋</a><a href="#metrics" title="Account metrics" aria-label="Account metrics">▦</a></aside><div class="desk-content">
 <header><div><small>NIBLIT / MARKET WORKSPACE</small><h1>Market Desk</h1></div><div><span id="mode">Connecting</span><button id="refresh">Refresh</button><label><input id="poll" type="checkbox" checked> Update every 15 seconds</label></div></header>
 <section id="desk-overview" class="desk-overview" aria-label="Market Desk overview">
@@ -98,6 +98,39 @@
 <label>View account record <select id="core-mt5-record"></select></label>
 <small>Viewing a record does not change the MT5 login. Switch accounts manually in MT5.</small>
 <details class="desk-evidence"><summary>MT5 account order history</summary><pre id="core-mt5-history"></pre></details></section><details class="desk-evidence"><summary>Session history · detailed records</summary><pre id="core-session-list"></pre></details><details class="desk-evidence"><summary>Strategy observers · detailed evidence</summary><pre id="core-observer-list"></pre></details><button id="core-notifications">Enable desktop notifications</button><label>Quiet hours from <input id="core-quiet-from" type="time"></label><label>to <input id="core-quiet-to" type="time"></label><div id="core-alerts" aria-live="polite"></div><small>Alerts open this workspace; they never place orders. Undelivered alerts remain recorded when the desktop is closed.</small></section>
+<section class="panel" id="paper-loop" aria-label="Paper loop controls">
+ <h2>Paper loop · EURUSDm 5m</h2>
+ <p>Paper only. Core evaluates completed five-minute bars, checks risk in Cloud and simulates fills in a local ledger. No broker order is sent.</p>
+ <div id="paper-quote" role="status">Loading live quote…</div>
+ <label>Side <select id="paper-side"><option value="long">Long</option><option value="short">Short</option></select></label>
+ <label>Volume (lots) <input id="paper-volume" type="number" min="0.01" max="0.10" step="0.01" value="0.01"></label>
+ <label>Stop loss distance (points) <input id="paper-stop-points" type="number" min="10" max="5000" step="10" value="500"></label>
+ <label>Take profit distance (points) <input id="paper-tp-points" type="number" min="10" max="10000" step="10" value="1000"></label>
+ <p id="paper-levels">Stop loss and take profit appear here after a quote loads.</p>
+ <button id="paper-run" type="button">Run paper cycle</button>
+ <button id="paper-open" type="button">Open paper position</button>
+ <h3>Held position</h3>
+ <label>Position ID <input id="paper-position" autocomplete="off" placeholder="pos-…"></label>
+ <button id="paper-mark" type="button">Mark to live quote</button>
+ <button id="paper-close" type="button">Close paper position</button>
+ <pre id="paper-result" role="status">No paper action yet.</pre>
+ <h3>Demo execution · governed MT5 demo</h3>
+ <p>Executes one open paper position on the MT5 demo account through the governed trade path. Demo orders need no human approval; live caps are 0.01 lots, one open position and one order per day.</p>
+ <button id="paper-demo-execute" type="button">Execute paper position on MT5 demo</button>
+ <pre id="paper-demo-result" role="status">No demo execution yet.</pre>
+ <p id="paper-demo-ledger" role="status">Loading demo executions…</p>
+ <div id="paper-demo-executions"></div>
+ <h3>Governed demo close</h3>
+ <p>Close one open demo position through the same Core approval and lease path, under the opening trace.</p>
+ <pre id="paper-close-result" role="status">No demo close yet.</pre>
+ <p id="paper-close-ledger" role="status">Loading demo closes…</p>
+ <div id="paper-demo-closes"></div>
+ <h3>Recent paper runs</h3>
+ <p id="paper-ledger" role="status">Loading ledger state…</p>
+ <div id="paper-runs"></div>
+ <button id="paper-refresh" type="button">Refresh paper runs</button>
+ <small>Every request is idempotent and stored in the hash-chained paper ledger. Rejections are recorded and send no order.</small>
+</section>
 <label>Trading environment <select id="environment" aria-label="Trading environment"><option value="mt5">MT5 desktop · demo connection</option><option value="freqtrade">Freqtrade · exchange dry-run</option><option value="exness_demo">Remote Exness MT5 demo (verified VPS only)</option></select></label>
 <p id="health" role="status">Connecting to the selected trading environment…</p><p id="error" role="alert"></p>
 <section id="metrics" class="metrics"></section>

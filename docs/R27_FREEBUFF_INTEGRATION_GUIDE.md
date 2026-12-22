@@ -16,10 +16,10 @@ assert a Freebuff client configuration entry, because its location and schema co
 not be established from the installed application. Do not treat the snippet below
 as an applied configuration.
 
-The existing `.continue/mcpServers/niblit-mcp.yaml` belongs to Continue, not
-Freebuff, and points at an older checkout
-(`C:\Users\Riyaad\Documents\GitHub\Niblit\mcp\server.py`). It was left untouched;
-it is not this gateway.
+The legacy `mcp/server.py` helper and its stale repo `.continue` config were
+removed. The live Continue config at `C:\Users\Riyaad\.continue\mcpServers\niblit-mcp.yaml`
+still points at the old missing `C:\Users\Riyaad\Documents\GitHub\Niblit\mcp\server.py`;
+it was left untouched for Riyaad to update to this gateway on 8794.
 
 ## Option A — MCP over stdio (recommended for a local client)
 

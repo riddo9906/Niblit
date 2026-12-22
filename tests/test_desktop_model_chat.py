@@ -43,7 +43,8 @@ def test_greeting_uses_selected_model_but_core_commands_stay_local(monkeypatch):
     assert result.json()["source"] == "cloud"
     assert cloud._request_json.call_args.args[1]["model"] == "selected-local"
     runtime.dispatch_command.assert_not_called()
-    memory.add_exchange.assert_called_once_with("hi", "Hello, how can I help?")
+    memory.add_exchange.assert_called_once_with(
+        "hi", "Hello, how can I help?", model="selected-local", source="cloud")
     result = client.post('/chat', json={"text": "status", "model": "selected-local", "use_model": True})
     assert result.json()["reply"] == "actual Core status"
     runtime.dispatch_command.assert_called_once()

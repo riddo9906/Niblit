@@ -135,7 +135,20 @@ def _forward_token(principal, token: str) -> str:
     applies its own policy on top. A Niblit credential is forwarded unchanged.
     """
     if getattr(principal, "auth_method", "") != "oauth":
-        return token
+        # A local Niblit credential issued for this gateway carries this
+        # gateway's own issuer, while Core trusts the core issuer. When the
+        # gateway has a core issuer configured, exchange it for a short-lived
+        # Core-audience token so the call is accepted. Without one, forward
+        # unchanged as before.
+        core_issuer = (os.environ.get(CORE_ISSUER_ENV) or "").strip() or None
+        if not core_issuer:
+            return token
+        from modules import external_identity
+        return external_identity.issue_token(
+            principal.principal_id, scopes=sorted(principal.scopes), ttl_seconds=120,
+            extra_claims={"act": "local-access-token",
+                          "client_id": principal.client_id or ""},
+            issuer_override=core_issuer)
     from modules import external_identity
 
     core_issuer = (os.environ.get(CORE_ISSUER_ENV) or "").strip() or None
@@ -198,6 +211,9 @@ def _call(tool: str, arguments: dict[str, Any], *,
             "request_id": body.get("request_id"),
             "retry_after_seconds": body.get("retry_after_seconds"),
             "error": body.get("error") or body.get("detail"),
+            **{key: body[key] for key in (
+                "approval_id", "action_digest", "approval_expires_at", "target_path",
+            ) if body.get(key) is not None},
         }))
     return payload
 
@@ -247,6 +263,42 @@ def build_server(*, require_http_auth: bool = True,
         if root_id:
             values["root_id"] = root_id
         return values
+
+    def _live_call(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Run one gateway-local read-only live desktop view tool.
+
+        These three tools call Core's existing live proxy read endpoints with
+        the existing loopback + approved UI origin read path. They never create
+        a lease, never call /control, never send input and never terminate a
+        session. The principal, client profile, scope and workspace are checked
+        before the read, and every call is audited in Core's audit stores.
+        """
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        from modules import mcp_live_desktop_tools as mldt
+
+        try:
+            principal = _principal()
+        except Exception as exc:
+            code = getattr(exc, "code", None) or "authentication_required"
+            raise ToolError(json.dumps({
+                "ok": False, "status": "denied", "reason_code": code,
+                "error": getattr(exc, "detail", "") or str(exc),
+                "tool_name": tool_name,
+            }, default=str)) from exc
+        try:
+            payload = mldt.gateway_live_call(tool_name, arguments, principal,
+                                              selected_profile)
+        except Exception as exc:
+            raise ToolError(json.dumps({
+                "ok": False, "status": "error", "reason_code": "live_tool_error",
+                "error": type(exc).__name__, "tool_name": tool_name,
+            }, default=str)) from exc
+        if not payload.get("ok"):
+            raise ToolError(json.dumps({key: payload.get(key) for key in (
+                "ok", "status", "reason_code", "error", "tool_name",
+                "request_id", "audit_recorded")}, default=str))
+        return payload
 
     if require_http_auth and not external_identity.configured():
         # Fail closed: never start a remote-capable MCP listener that cannot
@@ -331,6 +383,60 @@ def build_server(*, require_http_auth: bool = True,
     @server.tool(description="Read recent governed interaction memory entries.", title="Search Niblit memory", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     def niblit_search_memory(limit: Annotated[int, Field(description="Maximum number of recent governed memory entries to return; range 1–100.")] = 20) -> dict:
         return _call("niblit_search_memory", {"limit": limit})
+
+    @server.tool(
+        description=(
+            "Read a file inside the one shared Niblit workspace (for example ROADMAP.md) "
+            "through Core's governed workspace read. Read-only and confined to the shared workspace root."
+        ),
+        title="Read shared workspace file",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_shared_read(
+        path: Annotated[str, Field(min_length=1, max_length=400, description="Path relative to the shared workspace root, for example ROADMAP.md.")],
+        max_chars: Annotated[int | None, Field(description="Maximum characters to return; Core bounds the value.")] = None,
+    ) -> dict:
+        arguments: dict[str, Any] = {"path": path}
+        if max_chars is not None:
+            arguments["max_chars"] = max_chars
+        return _call("niblit_shared_read", arguments)
+
+    @server.tool(
+        description=(
+            "Request or apply an approval-gated edit to ROADMAP.md or a "
+            "docs/**/*.md file in the one shared workspace. Omit approval_id "
+            "to request a one-time Core operator approval bound to the exact "
+            "path and old/new text; after approval retry the same call with "
+            "approval_id. Only ROADMAP.md and docs/**/*.md are allowed."
+        ),
+        title="Edit a shared workspace doc (approval required)",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                    idempotentHint=False, openWorldHint=False),
+    )
+    def niblit_shared_edit(
+        path: Annotated[str, Field(min_length=1, max_length=400, description="Relative path: ROADMAP.md or docs/**/*.md.")],
+        old_text: Annotated[str, Field(min_length=1, max_length=100000, description="Exact text to replace; must occur exactly once.")],
+        new_text: Annotated[str, Field(max_length=100000, description="Replacement text.")],
+        approval_id: Annotated[str, Field(max_length=256, description="One-time Core operator approval id; omit to request approval.")] = "",
+    ) -> dict:
+        return _call("niblit_shared_edit", {"path": path, "old_text": old_text,
+                                           "new_text": new_text,
+                                           "approval_id": approval_id,
+                                           "workspace_id": "chat"})
+
+    @server.tool(
+        description=(
+            "Search the canonical Niblit memory ledger in the shared memory scope, "
+            "with provenance citations and record ids. Read-only."
+        ),
+        title="Search shared memory ledger",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_memory_map(
+        query: Annotated[str, Field(min_length=1, max_length=1000, description="Topic, subject or note text to search in the shared memory ledger.")],
+        limit: Annotated[int, Field(ge=1, le=25, description="Maximum cited memory records to return.")] = 5,
+    ) -> dict:
+        return _call("niblit_memory_map", {"query": query, "limit": limit})
 
     @server.tool(description="Find Niblit SKILL.md instruction packs by task or topic.", title="Search Niblit skills", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     def niblit_search_skills(query: Annotated[str, Field(description="Natural-language topic or task to match against approved SKILL.md instruction packs.")]) -> dict:
@@ -472,6 +578,196 @@ def build_server(*, require_http_auth: bool = True,
     def niblit_get_task(task_id: Annotated[str, Field(description="Durable Niblit task identifier returned by a task proposal or task listing.")]) -> dict:
         return _call("niblit_get_task", {"task_id": task_id})
 
+    # ── read-only live desktop view (existing ndc_live_proxy) ────────────
+    @server.tool(
+        description=("Read-only bounded state from the existing Niblit live desktop proxy "
+                     "(/api/ndc/live/state). No lease is created, no control action is sent, "
+                     "no input is injected and no session is terminated. Every call is audited."),
+        title="Live desktop state (read-only)",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_live_desktop_state(
+        workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
+    ) -> dict:
+        return _live_call("niblit_live_desktop_state",
+                          {"workspace_id": workspace_id} if workspace_id else {})
+
+    @server.tool(
+        description=("Read-only bounded single JPEG frame from the existing Niblit live desktop "
+                     "proxy (/api/ndc/live/frame). max_width is clamped to 160-1280, quality to "
+                     "30-75 and the frame to a hard byte bound. No lease, no control action."),
+        title="Live desktop frame (read-only)",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=False, openWorldHint=False),
+    )
+    def niblit_live_desktop_frame(
+        monitor: Annotated[int, Field(ge=0, le=8, description="Monitor index; 0 is primary.")] = 0,
+        max_width: Annotated[int, Field(ge=160, le=1280, description="Frame width bound; 160-1280.")] = 960,
+        quality: Annotated[int, Field(ge=30, le=75, description="JPEG quality bound; 30-75.")] = 60,
+        workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
+    ) -> dict:
+        arguments: dict[str, Any] = {"monitor": monitor, "max_width": max_width,
+                                      "quality": quality}
+        if workspace_id:
+            arguments["workspace_id"] = workspace_id
+        return _live_call("niblit_live_desktop_frame", arguments)
+
+    @server.tool(
+        description=("Read-only bounded overlay state from the existing Niblit live desktop proxy "
+                     "(/api/ndc/live/overlay). No overlay write, lease or control action is made."),
+        title="Live desktop overlay (read-only)",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_live_desktop_overlay(
+        workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
+    ) -> dict:
+        return _live_call("niblit_live_desktop_overlay",
+                          {"workspace_id": workspace_id} if workspace_id else {})
+
+    # ── read-only Desktop Commander gateway tools (10 reads) ─────────────
+    @server.tool(
+        description="Read-only Desktop Commander overview: gateway policy, workspace root and host.",
+        title="Desktop Commander overview",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def desktop_commander_get_overview() -> dict:
+        return _call("desktop_commander_get_overview", {})
+
+    @server.tool(
+        description="Read-only Desktop Commander directory listing. Sensitive files are omitted.",
+        title="Desktop Commander list files",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def desktop_commander_list_files(
+        path: Annotated[str, Field(description="Absolute directory path.")],
+        limit: Annotated[int | None, Field(ge=1, le=500, description="Maximum entries; 1-500.")] = None,
+        include_hidden: Annotated[bool, Field(description="Include dot-prefixed entries.")] = False,
+    ) -> dict:
+        arguments: dict[str, Any] = {"path": path, "include_hidden": include_hidden}
+        if limit is not None:
+            arguments["limit"] = limit
+        return _call("desktop_commander_list_files", arguments)
+
+    @server.tool(
+        description="Read-only Desktop Commander bounded text file read with SHA-256. Secrets are refused.",
+        title="Desktop Commander read file",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def desktop_commander_read_file(
+        path: Annotated[str, Field(description="Absolute path of the text file.")],
+        max_chars: Annotated[int | None, Field(ge=1, description="Maximum characters to return.")] = None,
+    ) -> dict:
+        arguments: dict[str, Any] = {"path": path}
+        if max_chars is not None:
+            arguments["max_chars"] = max_chars
+        return _call("desktop_commander_read_file", arguments)
+
+    @server.tool(
+        description="Read-only Desktop Commander file or directory metadata, including SHA-256 for files.",
+        title="Desktop Commander file metadata",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def desktop_commander_file_metadata(
+        path: Annotated[str, Field(description="Absolute path to inspect.")],
+    ) -> dict:
+        return _call("desktop_commander_file_metadata", {"path": path})
+
+    @server.tool(
+        description="Read-only Desktop Commander filename and optional text content search under a directory.",
+        title="Desktop Commander search files",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def desktop_commander_search_files(
+        query: Annotated[str, Field(min_length=1, max_length=200, description="Search text.")],
+        path: Annotated[str | None, Field(description="Optional absolute directory root.")] = None,
+        content: Annotated[bool | None, Field(description="Also search text content.")] = None,
+        limit: Annotated[int | None, Field(ge=1, description="Maximum results.")] = None,
+    ) -> dict:
+        arguments: dict[str, Any] = {"query": query}
+        for key, value in (("path", path), ("content", content), ("limit", limit)):
+            if value is not None:
+                arguments[key] = value
+        return _call("desktop_commander_search_files", arguments)
+
+    @server.tool(
+        description="Read-only Desktop Commander git repository inspection: branch, HEAD, status and last commit.",
+        title="Desktop Commander inspect repository",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def desktop_commander_inspect_repository(
+        path: Annotated[str, Field(description="Absolute repository path.")],
+    ) -> dict:
+        return _call("desktop_commander_inspect_repository", {"path": path})
+
+    @server.tool(
+        description="Read-only Desktop Commander process listing. Never starts, stops or runs anything.",
+        title="Desktop Commander list processes",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def desktop_commander_list_processes(
+        limit: Annotated[int | None, Field(ge=1, le=400, description="Maximum processes; 1-400.")] = None,
+    ) -> dict:
+        return _call("desktop_commander_list_processes",
+                     {"limit": limit} if limit is not None else {})
+
+    @server.tool(
+        description="Read-only Desktop Commander output verification: existence, size and SHA-256.",
+        title="Desktop Commander verify output",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def desktop_commander_verify_output(
+        path: Annotated[str, Field(description="Absolute file path to verify.")],
+        sha256: Annotated[str | None, Field(description="Optional expected SHA-256 hex digest.")] = None,
+    ) -> dict:
+        arguments: dict[str, Any] = {"path": path}
+        if sha256:
+            arguments["sha256"] = sha256
+        return _call("desktop_commander_verify_output", arguments)
+
+    @server.tool(
+        description="Read-only Desktop Commander list of visible top-level windows. Nothing is focused or invoked.",
+        title="Desktop Commander list windows",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def desktop_commander_list_windows(
+        limit: Annotated[int | None, Field(ge=1, le=200, description="Maximum windows; 1-200.")] = None,
+    ) -> dict:
+        return _call("desktop_commander_list_windows",
+                     {"limit": limit} if limit is not None else {})
+
+    @server.tool(
+        description=("Read-only Desktop Commander UI Automation inspection of one window (names, "
+                     "control types, visible text). Password fields are never read; no UI action "
+                     "is performed."),
+        title="Desktop Commander inspect window",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def desktop_commander_inspect_window(
+        handle: Annotated[int | None, Field(description="Window handle from list_windows.")] = None,
+        title: Annotated[str | None, Field(max_length=200, description="Window title substring.")] = None,
+        max_depth: Annotated[int | None, Field(ge=1, description="Maximum UI tree depth.")] = None,
+        max_nodes: Annotated[int | None, Field(ge=1, description="Maximum UI nodes.")] = None,
+        include_text: Annotated[bool | None, Field(description="Include node visible text.")] = None,
+    ) -> dict:
+        arguments: dict[str, Any] = {}
+        for key, value in (("handle", handle), ("title", title), ("max_depth", max_depth),
+                           ("max_nodes", max_nodes), ("include_text", include_text)):
+            if value is not None:
+                arguments[key] = value
+        return _call("desktop_commander_inspect_window", arguments)
+
     # ── MCP desktop surface ──────────────────────────────────────────────
     # Read-only inspection is automatic; mutations need the operator's approval
     # authority plus a one-time approval_id minted in Core. Paths are confined
@@ -510,8 +806,9 @@ def build_server(*, require_http_auth: bool = True,
     @server.tool(
         description=(
             "Create, overwrite or append a text file inside the configured Niblit desktop "
-            "jail. Requires the operator's approval authority and a one-time approval_id "
-            "minted by the operator; no approval, no write."
+            "jail. Omit approval_id to request a Core one-time operator approval bound to "
+            "this exact path and content digest; no approval, no write. After the operator "
+            "approves, retry the same call with approval_id."
         ),
         title="Write a desktop file (approval required)",
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
@@ -520,7 +817,7 @@ def build_server(*, require_http_auth: bool = True,
     def desktop_write_file(
         path: Annotated[str, Field(description="Absolute path inside the configured MCP desktop jail.")],
         content: Annotated[str, Field(description="UTF-8 text to write.")],
-        approval_id: Annotated[str, Field(description="One-time operator approval id bound to this tool.")],
+        approval_id: Annotated[str, Field(description="One-time operator approval id bound to this tool; omit to request approval.")] = "",
         mode: Annotated[str, Field(description="create (refuse an existing file), overwrite or append.")] = "create",
         create_dirs: Annotated[bool, Field(description="Create missing parent directories inside the jail.")] = False,
         workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
@@ -530,6 +827,220 @@ def build_server(*, require_http_auth: bool = True,
                                             "mode": mode, "create_dirs": create_dirs,
                                             "approval_id": approval_id,
                                             **_desktop_workspace_arguments(workspace_id, root_id)})
+
+    @server.tool(
+        description=(
+            "Bounded find/replace edit of a UTF-8 text file inside the configured Niblit "
+            "desktop jail. Omit approval_id to request a Core one-time operator approval "
+            "bound to this exact path and edit strings; no approval, no write."
+        ),
+        title="Edit a desktop file (approval required)",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                    idempotentHint=False, openWorldHint=False),
+    )
+    def desktop_edit_file(
+        path: Annotated[str, Field(description="Absolute path inside the configured MCP desktop jail.")],
+        old_string: Annotated[str, Field(description="Exact text to replace; must occur in the file.")],
+        new_string: Annotated[str, Field(description="Replacement text.")],
+        approval_id: Annotated[str, Field(description="One-time operator approval id bound to this tool; omit to request approval.")] = "",
+        replace_all: Annotated[bool, Field(description="Replace every occurrence instead of exactly one.")] = False,
+        workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
+        root_id: Annotated[str, Field(description="Optional explicit allowlisted root id.")] = "",
+    ) -> dict:
+        return _call("desktop_edit_file", {"path": path, "old_string": old_string,
+                                           "new_string": new_string,
+                                           "replace_all": replace_all,
+                                           "approval_id": approval_id,
+                                           **_desktop_workspace_arguments(workspace_id, root_id)})
+
+    @server.tool(
+        description=(
+            "Create a directory (and missing parents) inside the configured Niblit "
+            "desktop jail. Omit approval_id to request a Core one-time operator approval "
+            "bound to this exact path; no approval, no directory."
+        ),
+        title="Create a desktop directory (approval required)",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                    idempotentHint=False, openWorldHint=False),
+    )
+    def desktop_create_directory(
+        path: Annotated[str, Field(description="Absolute path inside the configured MCP desktop jail.")],
+        approval_id: Annotated[str, Field(description="One-time operator approval id bound to this tool; omit to request approval.")] = "",
+        workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
+        root_id: Annotated[str, Field(description="Optional explicit allowlisted root id.")] = "",
+    ) -> dict:
+        return _call("desktop_create_directory", {"path": path,
+                                                  "approval_id": approval_id,
+                                                  **_desktop_workspace_arguments(workspace_id, root_id)})
+
+    @server.tool(
+        description=(
+            "Delete a file or empty directory inside the configured Niblit desktop jail. "
+            "Omit approval_id to request a Core one-time operator approval bound to this "
+            "exact path; no approval, no delete. Never deletes a non-empty directory."
+        ),
+        title="Delete a desktop file or empty directory (approval required)",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                    idempotentHint=False, openWorldHint=False),
+    )
+    def desktop_delete_file(
+        path: Annotated[str, Field(description="Absolute path inside the configured MCP desktop jail.")],
+        approval_id: Annotated[str, Field(description="One-time operator approval id bound to this tool; omit to request approval.")] = "",
+        workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
+        root_id: Annotated[str, Field(description="Optional explicit allowlisted root id.")] = "",
+    ) -> dict:
+        return _call("desktop_delete_file", {"path": path,
+                                             "approval_id": approval_id,
+                                             **_desktop_workspace_arguments(workspace_id, root_id)})
+
+    @server.tool(
+        description=(
+            "Read-only: bounded text search inside the configured Niblit desktop jail. "
+            "Limits files scanned, matches and result size; secrets and binary files are skipped."
+        ),
+        title="Search desktop file content (read-only)",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def desktop_search_content(
+        path: Annotated[str, Field(description="Absolute path inside the configured MCP desktop jail.")],
+        query: Annotated[str, Field(min_length=1, max_length=500, description="Text to search for.")],
+        max_files: Annotated[int, Field(ge=1, le=1000, description="Maximum files to scan; 1-1000.")] = 200,
+        max_matches: Annotated[int, Field(ge=1, le=500, description="Maximum matches to return; 1-500.")] = 100,
+        max_result_chars: Annotated[int, Field(ge=1, le=40000, description="Maximum result size in characters.")] = 20000,
+        case_sensitive: Annotated[bool, Field(description="Case-sensitive search when true.")] = False,
+        workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
+        root_id: Annotated[str, Field(description="Optional explicit allowlisted root id.")] = "",
+    ) -> dict:
+        return _call("desktop_search_content", {
+            "path": path, "query": query, "max_files": max_files,
+            "max_matches": max_matches, "max_result_chars": max_result_chars,
+            "case_sensitive": case_sensitive,
+            **_desktop_workspace_arguments(workspace_id, root_id)})
+
+    @server.tool(
+        description=(
+            "Read-only: bounded UTF-8 read of several files inside the configured Niblit "
+            "desktop jail. Secrets, binary files and out-of-jail paths are refused."
+        ),
+        title="Read several desktop files (read-only)",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def desktop_read_multiple_files(
+        paths: Annotated[list[str], Field(min_length=1, max_length=20, description="Paths inside the configured MCP desktop jail.")],
+        max_bytes_per_file: Annotated[int, Field(ge=1, le=1048576, description="Maximum bytes per file; 1-1048576.")] = 65536,
+        workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
+        root_id: Annotated[str, Field(description="Optional explicit allowlisted root id.")] = "",
+    ) -> dict:
+        return _call("desktop_read_multiple_files", {
+            "paths": paths, "max_bytes_per_file": max_bytes_per_file,
+            **_desktop_workspace_arguments(workspace_id, root_id)})
+
+    @server.tool(
+        description=(
+            "Read-only: size, timestamps, kind and bounded SHA-256 metadata for a file or "
+            "directory inside the configured Niblit desktop jail."
+        ),
+        title="Desktop file metadata (read-only)",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def desktop_file_metadata(
+        path: Annotated[str, Field(description="Absolute path inside the configured MCP desktop jail.")],
+        workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
+        root_id: Annotated[str, Field(description="Optional explicit allowlisted root id.")] = "",
+    ) -> dict:
+        return _call("desktop_file_metadata", {
+            "path": path, **_desktop_workspace_arguments(workspace_id, root_id)})
+
+    @server.tool(
+        description=(
+            "Restore a recorded Buffy backup to its original path inside the configured "
+            "Niblit desktop jail. Omit approval_id to request a Core one-time operator "
+            "approval; the current target is backed up before the restore."
+        ),
+        title="Restore a Buffy backup (approval required)",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                    idempotentHint=False, openWorldHint=False),
+    )
+    def desktop_restore_backup(
+        backup_id: Annotated[str, Field(min_length=4, max_length=80, description="Backup identifier returned by a previous mutation.")],
+        approval_id: Annotated[str, Field(description="One-time operator approval id bound to this tool; omit to request approval.")] = "",
+        workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
+        root_id: Annotated[str, Field(description="Optional explicit allowlisted root id.")] = "",
+    ) -> dict:
+        return _call("desktop_restore_backup", {
+            "backup_id": backup_id, "approval_id": approval_id,
+            **_desktop_workspace_arguments(workspace_id, root_id)})
+
+    @server.tool(
+        description=(
+            "Apply several write and edit items across files in one all-or-nothing, "
+            "approval-gated request inside the configured Niblit desktop jail. The approval "
+            "binds every target path and content or edit digest. If one item fails, no file changes."
+        ),
+        title="Apply multi-file changes (approval required)",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                    idempotentHint=False, openWorldHint=False),
+    )
+    def desktop_apply_changes(
+        changes: Annotated[list[dict[str, Any]], Field(description="Items with action write or edit, path, and content or old_string/new_string.")],
+        approval_id: Annotated[str, Field(description="One-time operator approval id bound to this tool; omit to request approval.")] = "",
+        workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
+        root_id: Annotated[str, Field(description="Optional explicit allowlisted root id.")] = "",
+    ) -> dict:
+        return _call("desktop_apply_changes", {
+            "changes": changes, "approval_id": approval_id,
+            **_desktop_workspace_arguments(workspace_id, root_id)})
+
+    @server.tool(
+        description=(
+            "Move a file to a new path inside the configured Niblit desktop jail. The "
+            "destination is refused when it exists unless overwrite=true; an existing target "
+            "is backed up first. Omit approval_id to request a Core one-time approval."
+        ),
+        title="Move a desktop file (approval required)",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                    idempotentHint=False, openWorldHint=False),
+    )
+    def desktop_move_file(
+        path: Annotated[str, Field(description="Absolute source path inside the configured MCP desktop jail.")],
+        destination: Annotated[str, Field(description="Absolute destination path inside the configured MCP desktop jail.")],
+        overwrite: Annotated[bool, Field(description="Replace an existing destination target when true.")] = False,
+        create_dirs: Annotated[bool, Field(description="Create missing destination parent directories inside the jail.")] = False,
+        approval_id: Annotated[str, Field(description="One-time operator approval id bound to this tool; omit to request approval.")] = "",
+        workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
+        root_id: Annotated[str, Field(description="Optional explicit allowlisted root id.")] = "",
+    ) -> dict:
+        return _call("desktop_move_file", {
+            "path": path, "destination": destination, "overwrite": overwrite,
+            "create_dirs": create_dirs, "approval_id": approval_id,
+            **_desktop_workspace_arguments(workspace_id, root_id)})
+
+    @server.tool(
+        description=(
+            "Copy a file to a new path inside the configured Niblit desktop jail. The "
+            "destination is refused when it exists unless overwrite=true; an existing target "
+            "is backed up first. Omit approval_id to request a Core one-time approval."
+        ),
+        title="Copy a desktop file (approval required)",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                    idempotentHint=False, openWorldHint=False),
+    )
+    def desktop_copy_file(
+        path: Annotated[str, Field(description="Absolute source path inside the configured MCP desktop jail.")],
+        destination: Annotated[str, Field(description="Absolute destination path inside the configured MCP desktop jail.")],
+        overwrite: Annotated[bool, Field(description="Replace an existing destination target when true.")] = False,
+        create_dirs: Annotated[bool, Field(description="Create missing destination parent directories inside the jail.")] = False,
+        approval_id: Annotated[str, Field(description="One-time operator approval id bound to this tool; omit to request approval.")] = "",
+        workspace_id: Annotated[str, Field(max_length=64, description="Optional explicit workspace id.")] = "",
+        root_id: Annotated[str, Field(description="Optional explicit allowlisted root id.")] = "",
+    ) -> dict:
+        return _call("desktop_copy_file", {
+            "path": path, "destination": destination, "overwrite": overwrite,
+            "create_dirs": create_dirs, "approval_id": approval_id,
+            **_desktop_workspace_arguments(workspace_id, root_id)})
 
     @server.tool(
         description=(
@@ -736,6 +1247,95 @@ def build_server(*, require_http_auth: bool = True,
         return _call("bountyforge_submit", {"bounty_id": bounty_id, "repo": repo,
                                              "approval_id": approval_id})
 
+    # ── agent collaboration room (Core-owned shared transcript) ─────────
+    # The gateway stores nothing here: every call forwards to Core's governed
+    # loop. Only profiles granted niblit.collab publish these tools, and Core
+    # derives sender identity from the verified credential, never arguments.
+    @server.tool(
+        description="List the Core-owned shared agent collaboration rooms, their members and message counts.",
+        title="List agent collaboration rooms",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_collab_list_rooms() -> dict:
+        return _call("niblit_collab_list_rooms", {})
+
+    @server.tool(
+        description=(
+            "Read messages in the shared agent room after a sequence cursor. "
+            "Returns bounded pages (1-50) with the next cursor."
+        ),
+        title="Read agent room messages",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_collab_read_messages(
+        room_id: Annotated[str, Field(min_length=2, max_length=40, description="Core-owned shared room id. Only agent-collab exists.")] = "agent-collab",
+        after: Annotated[int, Field(ge=0, description="Last sequence number already read; 0 starts at the oldest retained message.")] = 0,
+        limit: Annotated[int, Field(ge=1, le=50, description="Maximum messages to return (1-50).")] = 20,
+    ) -> dict:
+        return _call("niblit_collab_read_messages", {
+            "room_id": room_id, "after": after, "limit": limit})
+
+    @server.tool(
+        description=(
+            "Bounded long-poll (1-25 seconds) for new shared agent room messages "
+            "after the caller's cursor. Returns early when a message arrives."
+        ),
+        title="Wait for agent room messages",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_collab_wait_messages(
+        room_id: Annotated[str, Field(min_length=2, max_length=40, description="Core-owned shared room id. Only agent-collab exists.")] = "agent-collab",
+        after: Annotated[int, Field(ge=0, description="Last sequence number already read.")] = 0,
+        wait_seconds: Annotated[int, Field(ge=1, le=25, description="Maximum seconds to wait (1-25).")] = 15,
+        limit: Annotated[int, Field(ge=1, le=20, description="Maximum messages to return (1-20).")] = 20,
+    ) -> dict:
+        return _call("niblit_collab_wait_messages", {
+            "room_id": room_id, "after": after,
+            "wait_seconds": wait_seconds, "limit": limit})
+
+    @server.tool(
+        description=(
+            "Post one bounded message to the shared agent room. The sender is "
+            "your authenticated principal, never a client-supplied name. "
+            "Every post is audited in Core."
+        ),
+        title="Post agent room message",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                    idempotentHint=False, openWorldHint=False),
+    )
+    def niblit_collab_post_message(
+        message: Annotated[str, Field(min_length=1, max_length=2000, description="Message text (1-2000 characters).")],
+        room_id: Annotated[str, Field(min_length=2, max_length=40, description="Core-owned shared room id. Only agent-collab exists.")] = "agent-collab",
+        reply_to: Annotated[str, Field(max_length=64, description="Optional message_id this message replies to.")] = "",
+    ) -> dict:
+        return _call("niblit_collab_post_message", {
+            "room_id": room_id, "message": message, "reply_to": reply_to})
+
+    @server.tool(
+        description="Join the shared agent room as the authenticated principal and record membership.",
+        title="Join agent room",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_collab_join_room(
+        room_id: Annotated[str, Field(min_length=2, max_length=40, description="Core-owned shared room id. Only agent-collab exists.")] = "agent-collab",
+    ) -> dict:
+        return _call("niblit_collab_join_room", {"room_id": room_id})
+
+    @server.tool(
+        description="Leave the shared agent room as the authenticated principal.",
+        title="Leave agent room",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_collab_leave_room(
+        room_id: Annotated[str, Field(min_length=2, max_length=40, description="Core-owned shared room id. Only agent-collab exists.")] = "agent-collab",
+    ) -> dict:
+        return _call("niblit_collab_leave_room", {"room_id": room_id})
+
     # Read-only MCP resources and reusable prompts. These are protocol-level
     # discovery/context surfaces, never an alternate policy or execution path.
     @server.resource(
@@ -883,7 +1483,13 @@ def build_server(*, require_http_auth: bool = True,
 
 
 DESKTOP_TOOL_NAMES = ("desktop_list_dir", "desktop_read_file",
-                      "desktop_write_file", "desktop_run_bounded_command")
+                      "desktop_search_content", "desktop_read_multiple_files",
+                      "desktop_file_metadata",
+                      "desktop_write_file", "desktop_edit_file",
+                      "desktop_create_directory", "desktop_delete_file",
+                      "desktop_restore_backup", "desktop_apply_changes",
+                      "desktop_move_file", "desktop_copy_file",
+                      "desktop_run_bounded_command")
 BOUNTYFORGE_MUTATION_TOOL_NAMES = ("bountyforge_workspace_clean",
                                    "bountyforge_package",
                                    "bountyforge_submit")
@@ -923,6 +1529,7 @@ MAX_CONSENT_ATTEMPTS = 5
 CONSENT_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="30">
 <title>Niblit connector consent</title>
 <style>
  body{{font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1.25rem;color:#e8e8ea;background:#141416}}
@@ -1067,7 +1674,9 @@ def build_http_app(host: str = DEFAULT_HOST, path: str = "/mcp", *,
                        "http://[::1]:*"]
     if resource.scheme == "https" and resource.hostname:
         allowed_hosts.append(f"{resource.hostname}:*")
+        allowed_hosts.append(resource.hostname)
         allowed_origins.append(f"https://{resource.netloc}")
+        allowed_origins.append(f"https://{resource.hostname}")
 
     # Explicitly trust the private Tailscale reverse-proxy hostname as well as
     # the public resource hostname. The listener remains loopback-only.
@@ -1097,18 +1706,26 @@ def build_http_app(host: str = DEFAULT_HOST, path: str = "/mcp", *,
         request_id = str(request.query_params.get("request_id") or "").strip()
         if not request_id:
             return _page("Missing request", "This consent link is incomplete.", 400)
+        record = external_oauth.get_provider().pending(request_id)
+        if record is None:
+            return _page("Unknown request", "This authorization request does not exist.", 404)
+        if record["status"] == "approved":
+            redirect = external_oauth.get_provider().store.get_decision_redirect(request_id)
+            if redirect:
+                from starlette.responses import RedirectResponse
+                return RedirectResponse(redirect, status_code=302,
+                                        headers={"Cache-Control": "no-store"})
+        if record["status"] == "denied":
+            return _page("Access denied", "The operator denied this request. Return to the client.", 403)
+        if record["expired"] or record["status"] != "pending":
+            return _page("Request expired",
+                         "This authorization request is no longer pending. Start the "
+                         "connection again from the client.", 410)
         if not external_oauth.consent_configured():
             return _page("Consent is not configured",
                          "No operator consent code is configured, so no connector can be "
                          "authorised. Set NIBLIT_EXTERNAL_CONSENT_CODE_FILE (or the "
                          "NIBLIT_EXTERNAL_CONSENT_CODE environment variable) and retry.", 503)
-        record = external_oauth.get_provider().pending(request_id)
-        if record is None:
-            return _page("Unknown request", "This authorization request does not exist.", 404)
-        if record["expired"] or record["status"] != "pending":
-            return _page("Request expired",
-                         "This authorization request is no longer pending. Start the "
-                         "connection again from the client.", 410)
         from html import escape
         from starlette.responses import HTMLResponse
 

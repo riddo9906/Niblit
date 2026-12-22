@@ -378,7 +378,14 @@ class NativeParameterSet:
             + self._bias(f"{prefix}.mlp.down.bias", self.config.hidden_dim)
         )
 
-    def forward(self, token_ids: Sequence[int], *, domain: str = "general") -> ForwardOutput:
+    def _encode(
+        self, token_ids: Sequence[int], *, domain: str = "general"
+    ) -> Tuple[np.ndarray, float]:
+        """Run every layer and return the final normed hidden states.
+
+        Extracted from :meth:`forward` so a caller that needs the pre-head
+        hidden state reads it from the same code path, never from a copy.
+        """
         ids = np.asarray(list(token_ids), dtype=np.int64)
         if ids.ndim != 1 or ids.size == 0:
             raise ValueError("token_ids must be a non-empty 1-D sequence")
@@ -420,6 +427,19 @@ class NativeParameterSet:
             self._bias("final_norm.scale", hidden),
             self._bias("final_norm.bias", hidden),
         )
+        return np.asarray(values, dtype="float64"), float(entropy_total)
+
+    def hidden_state(
+        self, token_ids: Sequence[int], *, domain: str = "general"
+    ) -> np.ndarray:
+        """Final normed hidden states, one row per token, shape (seq, hidden_dim)."""
+        values, _ = self._encode(token_ids, domain=domain)
+        return values
+
+    def forward(self, token_ids: Sequence[int], *, domain: str = "general") -> ForwardOutput:
+        """One deterministic forward pass."""
+        ids = np.asarray(list(token_ids), dtype=np.int64)
+        values, entropy_total = self._encode(token_ids, domain=domain)
         hidden_rms = float(np.sqrt(np.mean(np.square(values))))
 
         logits = (

@@ -114,7 +114,6 @@ def test_operator_control_uses_operator_identity_not_niblit(tmp_path, monkeypatc
     monkeypatch.setattr(proxy, "OPERATOR_TOKEN_FILE", operator_file)
     lease_state = proxy.ControlLeaseState(silence_timeout_s=5.0)
     monkeypatch.setattr(proxy, "CONTROL_LEASE", lease_state)
-    lease = lease_state.acquire("operator-ui", "stage-session")
     observed = {}
 
     class Response:
@@ -122,6 +121,12 @@ def test_operator_control_uses_operator_identity_not_niblit(tmp_path, monkeypatc
 
         def json(self):
             return {"status": "ok"}
+
+    class _StateResponse:
+        status_code = 200
+
+        def json(self):
+            return {"status": {"permissions": {"level": 2}}}
 
     class Client:
         def __init__(self, **kwargs):
@@ -133,6 +138,9 @@ def test_operator_control_uses_operator_identity_not_niblit(tmp_path, monkeypatc
         def __exit__(self, *args):
             return False
 
+        def get(self, url, headers):
+            return _StateResponse()
+
         def post(self, url, json, headers):
             observed.update(url=url, body=json, headers=headers)
             return Response()
@@ -140,7 +148,7 @@ def test_operator_control_uses_operator_identity_not_niblit(tmp_path, monkeypatc
     monkeypatch.setattr(proxy.httpx, "Client", Client)
     lease_state = proxy.ControlLeaseState(silence_timeout_s=5.0)
     monkeypatch.setattr(proxy, "CONTROL_LEASE", lease_state)
-    lease = lease_state.acquire("operator-ui", "stage-session", now=100.0)
+    lease = lease_state.acquire("operator-ui", "stage-session")
     result = proxy.ndc_live_control(
         proxy.DesktopControlBody(
             action="input.click",

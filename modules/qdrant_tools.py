@@ -21,6 +21,8 @@ is created with the default environment settings.
 
 import hashlib
 import logging
+import os
+import time
 from typing import Any, Dict, List, Optional
 
 log = logging.getLogger("QdrantTools")
@@ -194,8 +196,9 @@ def _fact_to_id(fact: Dict[str, Any], index: int) -> str:
 def batch_populate_qdrant(
     db: Any,
     vector_store: Optional[Any] = None,
-    limit: int = 2000,
+    limit: Optional[int] = None,
     batch_size: int = 100,
+    pause: Optional[float] = None,
 ) -> int:
     """Populate a :class:`~modules.vector_store.VectorStore` from *db*.
 
@@ -220,6 +223,17 @@ def batch_populate_qdrant(
     int
         Number of facts successfully added to the vector store.
     """
+    if limit is None:
+        try:
+            limit = max(1, min(2000, int(os.getenv('NIBLIT_QDRANT_BATCH_LIMIT', '250'))))
+        except (TypeError, ValueError):
+            limit = 250
+    if pause is None:
+        try:
+            pause = max(0.0, min(2.0, float(os.getenv('NIBLIT_QDRANT_BATCH_PAUSE', '0.05'))))
+        except (TypeError, ValueError):
+            pause = 0.05
+
     if vector_store is None:
         if _VectorStore is None:
             log.error("VectorStore not available — cannot batch-populate Qdrant")
@@ -256,6 +270,8 @@ def batch_populate_qdrant(
             ok = vector_store.add(doc_id, text, topic=topic)
             if ok is not False:
                 added += 1
+            if pause:
+                time.sleep(pause)
             if added % batch_size == 0 and added > 0:
                 log.info("[QdrantTools] … %d / %d facts added", added, len(facts))
         except Exception as exc:

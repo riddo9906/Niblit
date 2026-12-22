@@ -613,8 +613,12 @@ def test_mt5_switch_preserves_original_position_ownership(f):
 
 
 def test_mt5_unknown_and_disconnected_are_distinct(f, monkeypatch):
+    assert f.service.status()['mt5_accounts']['active'] is not None
     f.api.account.trade_mode = 99
-    assert f.service.status()['mt5_accounts']['active']['environment'] == 'unknown'
+    registry = f.service.status()['mt5_accounts']
+    # The live guard rejects an unknown trade mode; it must not become an active account.
+    assert not registry['connected'] and registry['active'] is None
+    assert registry['known'][0]['last_verified'] is not None
     monkeypatch.setattr(f.api, 'terminal_info', lambda: None)
     registry = f.service.status()['mt5_accounts']
     assert not registry['connected'] and registry['active'] is None
@@ -806,3 +810,18 @@ def test_reviewed_demo_session_reports_actual_volume_ceiling(monkeypatch):
     monkeypatch.delenv('NIBLIT_AUTO_MAX_LOTS',raising=False)
     with pytest.raises(ValueError,match='max_volume requested 0.1 exceeds configured demo ceiling 0.01'):
         scoped_limits('mt5',{'demo_volume_ceiling':.01},{'max_volume':.10})
+
+
+def test_status_includes_real_mt5_account_observation(tmp_path, monkeypatch):
+    monkeypatch.setenv('NIBLIT_MT5_KNOWN_ACCOUNTS', json.dumps([{'login': '1', 'server': 'OFFLINE_FIXTURE', 'environment': 'demo'}]))
+    f=fixture(tmp_path)
+    status=f.service.status()
+    observation=status['mt5_accounts']['observation']
+    assert observation['available'] is True
+    assert observation['connected'] is True
+    assert observation['mode']=='demo'
+    assert observation['equity']==f.api.account.equity
+    assert observation['balance']==f.api.account.balance
+    assert observation['currency']=='USD'
+    assert observation['trade_allowed'] is True
+    f.service.shutdown()

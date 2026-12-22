@@ -24,6 +24,8 @@ from modules.mobile_portal_session import (
 
 app = FastAPI(title="Niblit private Android gateway", docs_url=None,
               redoc_url=None, openapi_url=None)
+from modules.loopback_guard import LoopbackOnlyMiddleware, is_loopback_host as _is_loopback_host
+app.add_middleware(LoopbackOnlyMiddleware)
 OWNER_ROLES = frozenset({"owner", "admin", "administrator", "superadmin"})
 CLOUD_SERVER_URL = os.getenv("NIBLIT_CLOUD_SERVER_URL", "http://127.0.0.1:8791").rstrip("/")
 MOBILE_MODEL_ALLOWLIST = frozenset({"qwen2.5-0.5b", "qwen2.5-coder-3b"})
@@ -31,8 +33,8 @@ ALLOWED_SYMBOLS = frozenset({"ETHUSDm", "BTCUSDm", "EURUSD", "EURUSDm"})
 
 
 def require_local(request: Request):
-    if request.client is None or request.client.host not in {"127.0.0.1", "::1", "testclient"}:
-        raise HTTPException(403, "Use the private TLS mobile proxy")
+    if request.client is None or not _is_loopback_host(request.client.host):
+        raise HTTPException(403, {"error": "loopback_required", "detail": "Use the private TLS mobile proxy"})
 
 
 def authorized(request: Request, authorization: str | None, *, control=False) -> dict:
@@ -53,7 +55,7 @@ def core_url() -> str:
 
 def cloud_json(path: str, *, body: dict | None = None) -> dict:
     """Call only the fixed loopback Cloud inference and catalog routes."""
-    if path not in {"/health", "/v1/models", "/v1/models/detail", "/v1/chat/completions"}:
+    if path not in {"/health", "/v1/models", "/v1/models/detail", "/v1/runtime/model/active", "/v1/chat/completions"}:
         raise HTTPException(500, "Cloud route is not permitted on the mobile surface")
     with httpx.Client(timeout=240 if path.endswith("chat/completions") else 8,
                       trust_env=False, follow_redirects=False) as client:
@@ -247,13 +249,14 @@ def mobile_doctor_repair(body:DoctorRepair,request:Request,
 def models(request:Request,authorization:str|None=Header(default=None)):
     authorized(request,authorization)
     detail=cloud_json("/v1/models/detail")
+    active=cloud_json("/v1/runtime/model/active").get("active_model")
     rows=[]
     for item in detail.get("models",[]):
         if not isinstance(item,dict):
             continue
         model_id=item.get("id")
         if isinstance(model_id,str) and model_id in MOBILE_MODEL_ALLOWLIST:
-            rows.append({"id":model_id,"object":"model","loaded":bool(item.get("loaded"))})
+            rows.append({"id":model_id,"object":"model","loaded":bool(item.get("loaded")) or model_id==active})
     return {"object":"list","data":rows,"providers":detail.get("providers",{}),
             "runtime_profile":"native-windows-vulkan"}
 
@@ -263,8 +266,11 @@ def chat(body:Chat,request:Request,authorization:str|None=Header(default=None)):
     if body.model not in MOBILE_MODEL_ALLOWLIST:
         raise HTTPException(400,"Model is not permitted on the native mobile inference surface")
     detail=cloud_json("/v1/models/detail")
+    active=cloud_json("/v1/runtime/model/active").get("active_model")
     loaded={item.get("id") for item in detail.get("models",[])
             if isinstance(item,dict) and item.get("loaded") is True}
+    if isinstance(active,str) and active:
+        loaded.add(active)
     if body.model not in loaded:
         raise HTTPException(409,"Selected native model is not currently loaded on desktop Cloud")
     result=cloud_json("/v1/chat/completions",body={
@@ -799,8 +805,8 @@ def mobile_desktop_overlay(request: Request, authorization: str | None = Header(
 def mobile_desktop_frame(
     request: Request,
     monitor: int = 0,
-    max_width: int = 1024,
-    quality: int = 60,
+    max_width: int = 960,
+    quality: int = 40,
     authorization: str | None = Header(default=None),
 ):
     authorized(request, authorization, control=True)
@@ -829,9 +835,9 @@ def mobile_desktop_frame(
 async def mobile_desktop_live_stream(
     request: Request,
     monitor: int = 0,
-    fps: int = 8,
-    max_width: int = 1024,
-    quality: int = 60,
+    fps: int = 60,
+    max_width: int = 960,
+    quality: int = 40,
     holder_id: str | None = None,
     session_label: str | None = None,
     authorization: str | None = Header(default=None),

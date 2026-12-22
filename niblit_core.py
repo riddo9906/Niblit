@@ -2903,7 +2903,7 @@ class NiblitCore:
         # Autonomous Learning Commands
         self.command_registry.register(
             "autonomous-learn start", self._cmd_autonomous_start,
-            "Start one local evidence-learning cycle: one model call, up to 256 tokens, 240 seconds; no paid calls or weight training", "autonomous", priority=98
+            "Run one learning cycle of the full step sequence on one topic, then stop; the cycle ends after step 1 when its information is too thin to learn from. No paid calls or weight training", "autonomous", priority=98
         )
         self.command_registry.register(
             "autonomous-learn stop", self._cmd_autonomous_stop,
@@ -4763,9 +4763,12 @@ SW Categories: {stats.get('software_study_categories', 0)}
 
     def _cmd_analyze_architecture(self, architecture: str) -> str:
         """Analyze a software architecture."""
+        name = str(architecture or "").strip()
+        if not name:
+            return "Usage: analyze architecture <name> (microservices, monolith, event_driven, serverless)"
         if not self.software_studier:
             return "[SoftwareStudier not available]"
-        return self.software_studier.analyze_architecture(architecture)
+        return self.software_studier.analyze_architecture(name)
 
     def _cmd_design_software(self, description: str) -> str:
         """Generate a software design outline."""
@@ -7298,7 +7301,11 @@ SW Categories: {stats.get('software_study_categories', 0)}
                 try:
                     self._init_optional_services()
                     curriculum = getattr(self, "graded_curriculum", None)
-                    if curriculum is not None and hasattr(curriculum, "start_teaching"):
+                    # Demand-driven: boot queues topics only. Research teaching
+                    # starts only with an explicit operator opt-in.
+                    if (curriculum is not None and hasattr(curriculum, "start_teaching")
+                            and os.getenv("NIBLIT_CURRICULUM_TEACH", "").strip().lower()
+                            in ("1", "true", "yes")):
                         curriculum.start_teaching()
                 except Exception:
                     self._optional_init_status = "failed"
@@ -7353,11 +7360,22 @@ SW Categories: {stats.get('software_study_categories', 0)}
         else:
             _warn("NiblitRouter", "not initialised — falling back to core.handle()")
 
-        # 3. Cognitive layer — NiblitBrain
-        if getattr(self, "brain", None):
-            _ok("NiblitBrain (cognitive layer)")
+        # 3. Cognitive layer — report the real wired path (router / brain / Cloud)
+        _brain = getattr(self, "brain", None)
+        _router = getattr(self, "router", None)
+        _cloud_brain = None
+        try:
+            from niblit_brain import NiblitCloudBrain as _CloudBrainClass  # noqa: PLC0415
+            _cloud_brain = _CloudBrainClass
+        except Exception:
+            _cloud_brain = None
+        if _brain or _router or _cloud_brain is not None:
+            if _brain:
+                _ok("Cognitive layer (NiblitBrain wired)")
+            else:
+                _ok("Cognitive layer (router + local/Cloud inference path wired)")
         else:
-            _warn("NiblitBrain", "not initialised — LLM responses unavailable")
+            _warn("Cognitive layer", "not initialised — LLM responses unavailable")
 
         # 4. Memory layer — KnowledgeDB
         if getattr(self, "db", None):
@@ -7837,6 +7855,8 @@ SW Categories: {stats.get('software_study_categories', 0)}
 
             try:
                 self.brain = NiblitBrain(self.db, llm_enabled=True, internet=self.internet) if NiblitBrain else None
+                if self.brain is None:
+                    log.debug("NiblitBrain legacy adapter is not defined; router and Cloud inference path stay active")
                 if self.brain:
                     if hasattr(self.brain, "self_teacher"):
                         self.self_teacher = self.brain.self_teacher
@@ -11227,6 +11247,7 @@ SW Categories: {stats.get('software_study_categories', 0)}
         11. Brain.think() (ONLY for general chat)
         """
         # pylint: disable=too-many-locals,too-many-branches,too-many-statements,too-many-nested-blocks
+        self._last_response_source = "handler"
         ltext = text.lower().strip()
 
         log.debug(f"[HANDLE] Input: '{text[:50]}...' | Normalized: '{ltext[:50]}...'")
@@ -11515,6 +11536,10 @@ SW Categories: {stats.get('software_study_categories', 0)}
             log.debug("[STUDY-CMD] list categories")
             return self._cmd_software_categories()
 
+        if ltext in ("analyze architecture", "study architecture"):
+            log.debug("[STUDY-CMD] analyze architecture: missing argument")
+            return self._cmd_analyze_architecture("")
+
         if ltext.startswith("analyze architecture ") or ltext.startswith("study architecture "):
             arch = text.split(None, 2)[-1].strip()
             log.debug("[STUDY-CMD] analyze architecture: %s", arch)
@@ -11724,6 +11749,9 @@ SW Categories: {stats.get('software_study_categories', 0)}
         # ============================
         # LAYER 11: ROUTER FALLBACK
         # ============================
+        # Anything that reaches here was not a handled command. Mark it so an
+        # operator command never reports a chat fallback answer as SUCCESS.
+        self._last_response_source = "fallback"
         log.debug("[ROUTER] Fallback routing (no direct match)")
         if self.router and not self._routing:
             try:

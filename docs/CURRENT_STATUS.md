@@ -1,6 +1,6 @@
 # Current status and documentation map
 
-Updated 29 October 2026. Niblit is an actively developed AI runtime and programmer
+Updated 17 December 2026. Niblit is an actively developed AI runtime and programmer
 workspace, maintained by Enginehead Software Development. The broader AIOS vision
 is a roadmap, not a claim that it replaces a desktop operating system today.
 
@@ -10,7 +10,7 @@ is a roadmap, not a claim that it replaces a desktop operating system today.
 |---|---|---|
 | Desktop runtime | Integrated Core, UI, Cloud and Lean in tested Windows builds | Reproducible fresh-machine installer and release provenance |
 | Local inference and tools | Earlier source-file question/follow-up through real Qwen and governed workspace reads | Repeat critical flows against the exact distributed build |
-| Memory | Persistent legacy knowledge, conversation history, governed evidence ledger and Qdrant projection | Complete adapter coverage, relevance/quality controls and lifecycle acceptance |
+| Memory | Canonical memory desk ledger on 8772 with one `MemoryStoreAPI` write/read/search/delete contract, provenance and Qdrant projection; UI transcript is separate | Full reader/writer cutover after restart, relevance/quality controls and lifecycle acceptance |
 | PDFs | Bounded workspace text extraction with page references | Full current attachment-to-model validation; scanned PDFs require OCR |
 | Trading | Observed MT5 demo fill; Freqtrade dry-run integration and manual review controls | End-to-end close acceptance, strategy evaluation and full outcome feedback |
 | Autonomy | Research/learning modules and managed jobs exist | Truthful unified status, bounded domain evaluations and sustained recovery tests |
@@ -23,6 +23,7 @@ responders are distinct from actual model inference. A working connection or dem
 order does not demonstrate financial performance or a funded trading service.
 
 ## Which document to read
+- `docs/tool-command-grammar.md`: one-line chat tool commands (`list`, `read`, `search`, `pdf`, `py`, `run`), the shared manual and the approval card.
 
 - Root README: current overview and source setup boundaries.
 - `docs/DESKTOP_RUNTIME_ARCHITECTURE.md`: desktop ownership and service connections.

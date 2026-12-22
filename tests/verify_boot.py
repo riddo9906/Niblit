@@ -50,7 +50,7 @@ ok = (
     isinstance(result, UiLaunchResult)
     and result.success
     and "5000" in result.api_url
-    and "8000" in result.cloud_url
+    and "8791" in result.cloud_url
     and callable(result.wait)
     and callable(result.terminate)
     and isinstance(legacy, dict)  # ensure we don't regress

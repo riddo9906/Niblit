@@ -52,6 +52,7 @@ from modules.research_orchestrator import (
 )
 from modules.tiered_knowledge_system import get_tiered_knowledge_system
 from modules.trading_read_tools import register as register_trading
+from modules.browser.tools import register_browser_tools
 
 log = logging.getLogger("Niblit.CoreToolRuntime")
 
@@ -609,6 +610,94 @@ WORKSPACE_FUNCTION_SCHEMAS: Dict[str, Dict[str, Any]] = {
             },
         },
     },
+    "workspace_read_json": {
+        "type": "function",
+        "function": {
+            "name": "workspace_read_json",
+            "description": "Read and parse a JSON file inside the authorized workspace. Read-only.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "max_chars": {"type": "integer"}},
+                "required": ["path"], "additionalProperties": False,
+            },
+        },
+    },
+    "workspace_read_html": {
+        "type": "function",
+        "function": {
+            "name": "workspace_read_html",
+            "description": "Extract bounded text, title and links from an HTML file inside the workspace. Read-only.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "max_chars": {"type": "integer"}},
+                "required": ["path"], "additionalProperties": False,
+            },
+        },
+    },
+    "workspace_read_table": {
+        "type": "function",
+        "function": {
+            "name": "workspace_read_table",
+            "description": "Read bounded rows from a CSV or XLSX table inside the workspace. Read-only.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "max_rows": {"type": "integer"},
+                               "max_chars": {"type": "integer"}},
+                "required": ["path"], "additionalProperties": False,
+            },
+        },
+    },
+    "workspace_map": {
+        "type": "function",
+        "function": {
+            "name": "workspace_map",
+            "description": (
+                "On-demand bounded map of the configured workspace folders: "
+                "paths, titles, headings and links. No writes and no stored index. Read-only."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}, "max_files": {"type": "integer"}},
+                "required": [], "additionalProperties": False,
+            },
+        },
+    },
+    "memory_map": {
+        "type": "function",
+        "function": {
+            "name": "memory_map",
+            "description": (
+                "Search saved task summaries and workspace notes in the canonical "
+                "memory ledger. Read-only; returns citations and record ids."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"},
+                               "limit": {"type": "integer"}},
+                "required": ["query"], "additionalProperties": False,
+            },
+        },
+    },
+    "memory_remember": {
+        "type": "function",
+        "function": {
+            "name": "memory_remember",
+            "description": (
+                "Save a model-written task summary or workspace note to the canonical "
+                "memory ledger with provenance. Deletable through the same memory API."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "subject": {"type": "string"},
+                    "content": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["task_summary", "workspace_note"]},
+                    "sources": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["subject", "content"], "additionalProperties": False,
+            },
+        },
+    },
 }
 
 
@@ -719,6 +808,75 @@ def register_workspace_tools(loop: LlmToolLoop) -> None:
             event_bus=get_event_bus(),
         ),
         WORKSPACE_FUNCTION_SCHEMAS["run_tests"],
+    )
+    loop.register_capability(
+        "workspace_read_json",
+        lambda **arguments: wt.read_workspace_json(
+            rel_path=str(arguments.get("path", "")),
+            max_chars=arguments.get("max_chars"),
+            event_bus=get_event_bus(),
+        ),
+        WORKSPACE_FUNCTION_SCHEMAS["workspace_read_json"],
+    )
+    loop.register_capability(
+        "workspace_read_html",
+        lambda **arguments: wt.read_workspace_html(
+            rel_path=str(arguments.get("path", "")),
+            max_chars=arguments.get("max_chars"),
+            event_bus=get_event_bus(),
+        ),
+        WORKSPACE_FUNCTION_SCHEMAS["workspace_read_html"],
+    )
+    loop.register_capability(
+        "workspace_read_table",
+        lambda **arguments: wt.read_workspace_table(
+            rel_path=str(arguments.get("path", "")),
+            max_rows=arguments.get("max_rows"),
+            max_chars=arguments.get("max_chars"),
+            event_bus=get_event_bus(),
+        ),
+        WORKSPACE_FUNCTION_SCHEMAS["workspace_read_table"],
+    )
+    from modules.workspace_map import build_workspace_map
+    loop.register_capability(
+        "workspace_map",
+        lambda **arguments: build_workspace_map(
+            query=str(arguments.get("query", "") or ""),
+            max_files=arguments.get("max_files") or 600,
+        ),
+        WORKSPACE_FUNCTION_SCHEMAS["workspace_map"],
+    )
+
+    def _remember(**arguments):
+        import uuid
+        from modules.core_tool_runtime import current_command_scope
+        from modules.native_evidence_learning import NativeMemoryBridge
+        scope = current_command_scope()
+        request_id = str(scope.get("request_id") or uuid.uuid4().hex)[:100]
+        kind = str(arguments.get("kind") or "task_summary")
+        return NativeMemoryBridge().write_note(
+            request_id=request_id + "-summary",
+            source="memory_remember",
+            model="local",
+            kind=kind,
+            subject=str(arguments.get("subject", ""))[:200],
+            content=str(arguments.get("content", "")),
+            sources=list(arguments.get("sources") or []),
+        )
+
+    loop.register_capability(
+        "memory_remember", _remember,
+        WORKSPACE_FUNCTION_SCHEMAS["memory_remember"],
+    )
+    loop.register_capability(
+        "memory_map",
+        lambda **arguments: __import__(
+            "modules.native_evidence_learning", fromlist=["NativeMemoryBridge"]
+        ).NativeMemoryBridge().memory_map(
+            query=str(arguments.get("query", "")),
+            limit=arguments.get("limit") or 5,
+        ),
+        WORKSPACE_FUNCTION_SCHEMAS["memory_map"],
     )
 
 # ---------------------------------------------------------------------------
@@ -1323,8 +1481,15 @@ def register_desktop_commander(loop: LlmToolLoop) -> list[str]:
                     _operation: str = specification["operation"],
                     **arguments: Any) -> Dict[str, Any]:
             approved = _operation in ("write", "process")
+            # Record the authenticated command-scope principal, never a
+            # generic "agent" label.
+            scope = current_command_scope()
+            actor = str((scope or {}).get("actor_id") or "").strip()
+            if not actor:
+                principal = (scope or {}).get("principal_context") or {}
+                actor = str(principal.get("principal_id") or "operator").strip()
             outcome = dc.execute(_canonical, arguments, approved=approved,
-                                 actor="agent")
+                                 actor=actor)
             if outcome.get("status") == "ok":
                 return {"status": "ok", "tool": _canonical, **outcome["result"]}
             return {key: value for key, value in outcome.items() if key != "result"}
@@ -1354,7 +1519,18 @@ def register_mcp_desktop_tools(loop: LlmToolLoop) -> list[str]:
     handlers = {
         "mcp_desktop_list_dir": (mdt.desktop_list_dir, "desktop_list_dir"),
         "mcp_desktop_read_file": (mdt.desktop_read_file, "desktop_read_file"),
+        "mcp_desktop_search_content": (mdt.desktop_search_content, "desktop_search_content"),
+        "mcp_desktop_read_multiple_files": (mdt.desktop_read_multiple_files,
+                                            "desktop_read_multiple_files"),
+        "mcp_desktop_file_metadata": (mdt.desktop_file_metadata, "desktop_file_metadata"),
         "mcp_desktop_write_file": (mdt.desktop_write_file, "desktop_write_file"),
+        "mcp_desktop_edit_file": (mdt.desktop_edit_file, "desktop_edit_file"),
+        "mcp_desktop_create_directory": (mdt.desktop_create_directory, "desktop_create_directory"),
+        "mcp_desktop_delete_file": (mdt.desktop_delete_file, "desktop_delete_file"),
+        "mcp_desktop_restore_backup": (mdt.desktop_restore_backup, "desktop_restore_backup"),
+        "mcp_desktop_apply_changes": (mdt.desktop_apply_changes, "desktop_apply_changes"),
+        "mcp_desktop_move_file": (mdt.desktop_move_file, "desktop_move_file"),
+        "mcp_desktop_copy_file": (mdt.desktop_copy_file, "desktop_copy_file"),
         "mcp_desktop_run_bounded_command": (mdt.desktop_run_bounded_command,
                                             "desktop_run_bounded_command"),
     }
@@ -1363,6 +1539,41 @@ def register_mcp_desktop_tools(loop: LlmToolLoop) -> list[str]:
         spec = mdt.TOOL_SCHEMAS[tool_name]
         loop.register_capability(
             name, handler,
+            {"type": "function", "function": {
+                "name": name, "description": spec["description"],
+                "parameters": spec["parameters"]}},
+        )
+        registered.append(name)
+    return registered
+
+
+def register_mcp_live_desktop_tools(loop: LlmToolLoop) -> list[str]:
+    """Register the read-only live desktop view tools on the governed loop.
+
+    These capabilities are bounded reads through the existing ndc_live_proxy
+    endpoints. They never create a lease, call /control, inject input or
+    terminate a session. The MCP gateway serves them at the edge as well; this
+    registration keeps Core's one governed loop complete after a restart.
+    """
+    from modules import mcp_live_desktop_tools as mldt
+
+    handlers = {
+        "mcp_live_desktop_state": (mldt.live_desktop_state_from_arguments,
+                                   "niblit_live_desktop_state"),
+        "mcp_live_desktop_frame": (mldt.live_desktop_frame_from_arguments,
+                                   "niblit_live_desktop_frame"),
+        "mcp_live_desktop_overlay": (mldt.live_desktop_overlay_from_arguments,
+                                     "niblit_live_desktop_overlay"),
+    }
+    registered: list[str] = []
+    for name, (handler, tool_name) in handlers.items():
+        spec = mldt.TOOL_SCHEMAS[tool_name]
+
+        def _invoke(_handler=handler, **arguments: Any) -> Dict[str, Any]:
+            return _handler(arguments)
+
+        loop.register_capability(
+            name, _invoke,
             {"type": "function", "function": {
                 "name": name, "description": spec["description"],
                 "parameters": spec["parameters"]}},
@@ -1427,6 +1638,21 @@ def build_governed_tool_loop(core_getter: Callable) -> LlmToolLoop:
     # Phase 5D: governed workspace surface (list/search/read/write/edit)
     # and the bounded test runner — same file authority as the UI.
     register_workspace_tools(loop)
+    from modules import shared_workspace_edit as _shared_edit_module
+    loop.register_capability(
+        "shared_edit",
+        lambda **arguments: _shared_edit_module.shared_edit(
+            path=str(arguments.get("path", "")),
+            old_text=str(arguments.get("old_text", "")),
+            new_text=str(arguments.get("new_text", "")),
+            approval_id=str(arguments.get("approval_id", "") or ""),
+            workspace_id=str(arguments.get("workspace_id", "") or ""),
+        ),
+        _shared_edit_module.SHARED_EDIT_SCHEMA,
+    )
+    # Browser workspace: read the active tab and request approved page actions
+    # on the SAME loop (one executor, one policy, one audit trail).
+    register_browser_tools(loop)
     # R22: Desktop Commander. Read broadly, write only inside the verified
     # workspace root. Registered on the SAME loop: one registry, one policy,
     # one audit trail for Chat, Command and the domain workspaces.
@@ -1438,6 +1664,13 @@ def build_governed_tool_loop(core_getter: Callable) -> LlmToolLoop:
             log.info("Registered %d MCP desktop capabilities", len(registered_mcp_desktop))
     except Exception as exc:
         log.warning("MCP desktop capability registration failed: %s", type(exc).__name__)
+    try:
+        registered_live_desktop = register_mcp_live_desktop_tools(loop)
+        if registered_live_desktop:
+            log.info("Registered %d live desktop read capabilities",
+                     len(registered_live_desktop))
+    except Exception as exc:
+        log.warning("Live desktop capability registration failed: %s", type(exc).__name__)
     # BountyForge: the real `bfg` CLI as governed capabilities (doctor first).
     try:
         registered_bountyforge = register_bountyforge_tools(loop)
@@ -1560,6 +1793,17 @@ def build_governed_tool_loop(core_getter: Callable) -> LlmToolLoop:
             log.info("Registered %d on-demand skill tools", len(registered_skills))
     except Exception as exc:
         log.warning("Optional skill registry registration failed: %s", type(exc).__name__)
+    # Agent collaboration room: one Core-owned shared transcript on this SAME
+    # loop (scope, Layer 8 policy, schema and audit shared with every tool).
+    try:
+        from modules.agent_collab_room import register_collab_tools
+        registered_collab = register_collab_tools(loop)
+        if registered_collab:
+            log.info("Registered %d agent collaboration capabilities",
+                     len(registered_collab))
+    except Exception as exc:
+        log.warning("Agent collaboration capability registration failed: %s",
+                    type(exc).__name__)
     # R23: unified capability registry. MCP servers declared in
     # config/mcp_servers/ publish their approved tools onto this SAME loop, so
     # Chat, Command and every workspace share one registry and one execution
@@ -1624,9 +1868,12 @@ COMMAND_PERMISSION_ACTIONS: Dict[str, str] = {
     'run_paper_replay':'command.run_paper_replay',
     'cancel_paper_replay':'command.run_paper_replay',
     'run_learning': 'command.run_learning',
+    "memory_remember": "command.memory_remember",
     "workspace_write": "command.workspace_write",
     "workspace_write_spreadsheet": "command.workspace_write",
+    "workspace_write_pdf": "command.workspace_write",
     "workspace_edit": "command.workspace_edit",
+    "shared_edit": "command.shared_edit",
     "run_tests": "command.run_tests",
     "desktop_write_file": "command.desktop_write",
     "desktop_edit_file": "command.desktop_write",
@@ -1634,6 +1881,13 @@ COMMAND_PERMISSION_ACTIONS: Dict[str, str] = {
     "desktop_run_command": "command.desktop_execute",
     # MCP-confined desktop surface (namespaced; the R22 names above are unchanged).
     "mcp_desktop_write_file": "command.desktop_write",
+    "mcp_desktop_edit_file": "command.desktop_write",
+    "mcp_desktop_create_directory": "command.desktop_write",
+    "mcp_desktop_delete_file": "command.desktop_write",
+    "mcp_desktop_restore_backup": "command.desktop_write",
+    "mcp_desktop_apply_changes": "command.desktop_write",
+    "mcp_desktop_move_file": "command.desktop_write",
+    "mcp_desktop_copy_file": "command.desktop_write",
     "mcp_desktop_run_bounded_command": "command.desktop_execute",
     # BountyForge workflow mutations: separate grants per operation, never a
     # single blanket "bountyforge" authority.
@@ -1645,6 +1899,13 @@ COMMAND_PERMISSION_ACTIONS: Dict[str, str] = {
     "mt5_propose_trade_intent": "command.venue_propose_intent",
     "run_execution_rehearsal": "command.run_execution_rehearsal",
     "observe_trading": "command.observe_trading",
+    # Agent collaboration room: governed commands share the one loop.
+    "collab_list_rooms": "command.collab_list_rooms",
+    "collab_read_messages": "command.collab_read_messages",
+    "collab_wait_messages": "command.collab_wait_messages",
+    "collab_post_message": "command.collab_post_message",
+    "collab_join_room": "command.collab_join_room",
+    "collab_leave_room": "command.collab_leave_room",
 }
 
 # Availability: callable(core) -> bool. A False result means a required
@@ -1718,6 +1979,10 @@ GOVERNED_COMMAND_METADATA: Dict[str, Dict[str, Any]] = {
         'requires_authorization':False,'availability':lambda core: bool(getattr(core,'db',None))},
     'run_learning': {'category':'Research','risk_class':'medium','side_effect_level':'mutation',
         'requires_authorization':True,'availability':lambda core: bool(getattr(core,'db',None))},
+    'memory_map': {'category':'Memory','risk_class':'none','side_effect_level':'read_only',
+        'requires_authorization':False,'availability':lambda core: True},
+    'memory_remember': {'category':'Memory','risk_class':'low','side_effect_level':'low',
+        'requires_authorization':False,'availability':lambda core: True},
     "desktop_get_overview": {
         "category": "Desktop Commander", "risk_class": "none",
         "side_effect_level": "read_only", "requires_authorization": False,
@@ -1753,6 +2018,17 @@ GOVERNED_COMMAND_METADATA: Dict[str, Dict[str, Any]] = {
         "side_effect_level": "read_only", "requires_authorization": False,
         "availability": lambda core: True,
     },
+    "desktop_list_windows": {
+        "category": "Desktop Commander", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "desktop_inspect_window": {
+        "category": "Desktop Commander", "risk_class": "low",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+
     "desktop_verify_output": {
         "category": "Desktop Commander", "risk_class": "none",
         "side_effect_level": "read_only", "requires_authorization": False,
@@ -1796,9 +2072,74 @@ GOVERNED_COMMAND_METADATA: Dict[str, Dict[str, Any]] = {
         "side_effect_level": "mutation", "requires_authorization": True,
         "availability": lambda core: True,
     },
+    "mcp_desktop_edit_file": {
+        "category": "MCP Desktop", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "mcp_desktop_create_directory": {
+        "category": "MCP Desktop", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "mcp_desktop_delete_file": {
+        "category": "MCP Desktop", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "mcp_desktop_search_content": {
+        "category": "MCP Desktop", "risk_class": "low",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "mcp_desktop_read_multiple_files": {
+        "category": "MCP Desktop", "risk_class": "low",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "mcp_desktop_file_metadata": {
+        "category": "MCP Desktop", "risk_class": "low",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "mcp_desktop_restore_backup": {
+        "category": "MCP Desktop", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "mcp_desktop_apply_changes": {
+        "category": "MCP Desktop", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "mcp_desktop_move_file": {
+        "category": "MCP Desktop", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "mcp_desktop_copy_file": {
+        "category": "MCP Desktop", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
     "mcp_desktop_run_bounded_command": {
         "category": "MCP Desktop", "risk_class": "high",
         "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "mcp_live_desktop_state": {
+        "category": "Desktop Commander Live View", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "mcp_live_desktop_overlay": {
+        "category": "Desktop Commander Live View", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "mcp_live_desktop_frame": {
+        "category": "Desktop Commander Live View", "risk_class": "low",
+        "side_effect_level": "read_only", "requires_authorization": False,
         "availability": lambda core: True,
     },
     # BountyForge. `doctor` and the ledger summary are diagnostics only. The
@@ -1898,8 +2239,18 @@ GOVERNED_COMMAND_METADATA: Dict[str, Dict[str, Any]] = {
         "side_effect_level": "mutation", "requires_authorization": True,
         "availability": lambda core: True,
     },
+    "workspace_write_pdf": {
+        "category": "Workspace", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
     "workspace_edit": {
         "category": "Workspace", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "shared_edit": {
+        "category": "Shared Workspace", "risk_class": "medium",
         "side_effect_level": "mutation", "requires_authorization": True,
         "availability": lambda core: True,
     },
@@ -1933,6 +2284,39 @@ GOVERNED_COMMAND_METADATA: Dict[str, Dict[str, Any]] = {
         "category": "Knowledge", "risk_class": "none",
         "side_effect_level": "read_only", "requires_authorization": False,
         "availability": lambda core: bool(getattr(core, "db", None)),
+    },
+    # Agent collaboration room. One Core-owned shared room on the same loop.
+    # Scope (niblit.collab) and Layer 8 policy gate posting; no operator
+    # approval is required for a room message, and every post is audited.
+    "collab_list_rooms": {
+        "category": "Agent Collaboration", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "collab_read_messages": {
+        "category": "Agent Collaboration", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "collab_wait_messages": {
+        "category": "Agent Collaboration", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "collab_post_message": {
+        "category": "Agent Collaboration", "risk_class": "low",
+        "side_effect_level": "mutation", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "collab_join_room": {
+        "category": "Agent Collaboration", "risk_class": "low",
+        "side_effect_level": "mutation", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "collab_leave_room": {
+        "category": "Agent Collaboration", "risk_class": "low",
+        "side_effect_level": "mutation", "requires_authorization": False,
+        "availability": lambda core: True,
     },
 }
 
@@ -2226,6 +2610,29 @@ def layer8_workspace_for_tool(tool_name: str, requested_workspace: str = "") -> 
     return str(requested_workspace or "command").strip()
 
 
+#: Desktop mutation capabilities whose handler itself enforces the exact
+#: jail, secret refusal, Core digest-bound approval and admission audit.
+# Browser mutation tools enforce the Core one-time approval in their handler,
+# exactly like the MCP desktop tools below.
+BROWSER_HANDLER_APPROVAL_TOOLS = frozenset({
+    "browser_navigate", "browser_click", "browser_type", "browser_scroll",
+    "browser_open_tab", "browser_switch_tab", "browser_key", "browser_click_at",
+})
+
+HANDLER_APPROVAL_DESKTOP_TOOLS = frozenset({
+    "mcp_desktop_write_file", "mcp_desktop_edit_file",
+    "mcp_desktop_create_directory", "mcp_desktop_delete_file",
+    "mcp_desktop_restore_backup", "mcp_desktop_apply_changes",
+    "mcp_desktop_move_file", "mcp_desktop_copy_file",
+})
+
+#: Shared-workspace edit tool whose handler mints and consumes a one-time Core
+#: operator approval bound to the exact path and old/new text. The handler owns
+#: the allowlist, exact-match guard, approval and admission audit, so the
+#: governed loop reaches it to surface approval_required.
+HANDLER_APPROVAL_SHARED_TOOLS = frozenset({"shared_edit"})
+
+
 def evaluate_layer8_tool(
     tool_name: str, arguments: Mapping[str, Any], *,
     audit_sink: Callable | None = None,
@@ -2240,6 +2647,18 @@ def evaluate_layer8_tool(
     from modules.policy_decision_point import PolicyDecisionPoint
 
     name = str(tool_name or "").strip()
+    if name in HANDLER_APPROVAL_DESKTOP_TOOLS:
+        # The handler in modules.mcp_desktop_tools owns the jail check, secret
+        # refusal, one-time Core approval consumption and admission audit.
+        return None
+    if name in HANDLER_APPROVAL_SHARED_TOOLS:
+        # The shared-workspace edit handler owns the path allowlist, exact-match
+        # guard, one-time Core approval consumption and admission audit.
+        return None
+    if name in BROWSER_HANDLER_APPROVAL_TOOLS:
+        # Browser mutation tools consume the existing Core one-time approval
+        # inside the handler before Core records a pending renderer action.
+        return None
     args = dict(arguments or {})
     meta = GOVERNED_COMMAND_METADATA.get(name, {})
     side_effect = str(
@@ -2449,7 +2868,14 @@ def execute_governed_command(core_getter: Optional[Callable] = None,
 
     # 4) permission / authorization?
     action = COMMAND_PERMISSION_ACTIONS.get(command_name)
-    if meta.get("requires_authorization"):
+    scope_principal = (principal_context if isinstance(principal_context, Mapping)
+                       else current_command_scope().get("principal_context"))
+    scope_principal_id = str((scope_principal or {}).get("principal_id") or actor_id or "").strip()
+    handler_approved_buffy = (command_name in HANDLER_APPROVAL_DESKTOP_TOOLS
+                              and scope_principal_id == "buffy.agent")
+    handler_approved = (handler_approved_buffy
+                        or command_name in HANDLER_APPROVAL_SHARED_TOOLS)
+    if meta.get("requires_authorization") and not handler_approved:
         try:
             granted = bool(_permission_manager().check(action))
         except Exception:

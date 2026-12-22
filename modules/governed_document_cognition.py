@@ -391,41 +391,7 @@ class GovernedDocumentCognition:
         return hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:20]
 
     def _extract_pdf(self, path: Path) -> ExtractedDocument:
-        text = ""
-        pages = 0
-        if not path.exists():
-            return ExtractedDocument(text="", pages=0, backend="none", needs_ocr=True, error="file_missing")
-        try:
-            import pdfplumber
-
-            with pdfplumber.open(str(path)) as pdf:
-                pages = len(pdf.pages)
-                text = "\n".join((page.extract_text() or "") for page in pdf.pages)
-            needs_ocr = (len(text.strip()) < _OCR_MIN_TOTAL_CHARS) or (
-                pages > 0 and (len(text.strip()) / max(1, pages)) < _OCR_MIN_CHARS_PER_PAGE
-            )
-            return ExtractedDocument(text=text, pages=pages, backend="pdfplumber", needs_ocr=needs_ocr)
-        except Exception:
-            pass
-        try:
-            import PyPDF2
-
-            with open(path, "rb") as fh:
-                reader = PyPDF2.PdfReader(fh)
-                pages = len(reader.pages)
-                text = "\n".join((page.extract_text() or "") for page in reader.pages)
-            needs_ocr = (len(text.strip()) < _OCR_MIN_TOTAL_CHARS) or (
-                pages > 0 and (len(text.strip()) / max(1, pages)) < _OCR_MIN_CHARS_PER_PAGE
-            )
-            return ExtractedDocument(text=text, pages=pages, backend="pypdf2", needs_ocr=needs_ocr)
-        except Exception as exc:
-            return ExtractedDocument(
-                text="",
-                pages=0,
-                backend="none",
-                needs_ocr=True,
-                error=f"extraction_failed:{exc}",
-            )
+        return extract_pdf_text(path)
 
     @staticmethod
     def _normalize_text(text: str) -> str:
@@ -674,3 +640,60 @@ def get_governed_document_cognition() -> GovernedDocumentCognition:
         if _COLLECTOR is None:
             _COLLECTOR = GovernedDocumentCognition()
     return _COLLECTOR
+
+
+def extract_pdf_text(path: Path) -> ExtractedDocument:
+    """Read a PDF. Shared with the corpus builder so a PDF reads the same way
+    everywhere in Niblit."""
+    text = ""
+    pages = 0
+    if not path.exists():
+        return ExtractedDocument(text="", pages=0, backend="none", needs_ocr=True, error="file_missing")
+    try:
+        import pdfplumber
+
+        with pdfplumber.open(str(path)) as pdf:
+            pages = len(pdf.pages)
+            text = "\n".join((page.extract_text() or "") for page in pdf.pages)
+        needs_ocr = (len(text.strip()) < _OCR_MIN_TOTAL_CHARS) or (
+            pages > 0 and (len(text.strip()) / max(1, pages)) < _OCR_MIN_CHARS_PER_PAGE
+        )
+        return ExtractedDocument(text=text, pages=pages, backend="pdfplumber", needs_ocr=needs_ocr)
+    except Exception:
+        pass
+    try:
+        # pypdf is the current package name; PyPDF2 is the retired one and is
+        # not installed. Without this attempt every PDF fell through to the
+        # PyPDF2 import and returned extraction_failed, so Niblit could not
+        # read a single PDF through this path.
+        from pypdf import PdfReader
+
+        with open(path, "rb") as fh:
+            reader = PdfReader(fh)
+            pages = len(reader.pages)
+            text = "\n".join((page.extract_text() or "") for page in reader.pages)
+        needs_ocr = (len(text.strip()) < _OCR_MIN_TOTAL_CHARS) or (
+            pages > 0 and (len(text.strip()) / max(1, pages)) < _OCR_MIN_CHARS_PER_PAGE
+        )
+        return ExtractedDocument(text=text, pages=pages, backend="pypdf", needs_ocr=needs_ocr)
+    except Exception:
+        pass
+    try:
+        import PyPDF2
+
+        with open(path, "rb") as fh:
+            reader = PyPDF2.PdfReader(fh)
+            pages = len(reader.pages)
+            text = "\n".join((page.extract_text() or "") for page in reader.pages)
+        needs_ocr = (len(text.strip()) < _OCR_MIN_TOTAL_CHARS) or (
+            pages > 0 and (len(text.strip()) / max(1, pages)) < _OCR_MIN_CHARS_PER_PAGE
+        )
+        return ExtractedDocument(text=text, pages=pages, backend="pypdf2", needs_ocr=needs_ocr)
+    except Exception as exc:
+        return ExtractedDocument(
+            text="",
+            pages=0,
+            backend="none",
+            needs_ocr=True,
+            error=f"extraction_failed:{exc}",
+        )

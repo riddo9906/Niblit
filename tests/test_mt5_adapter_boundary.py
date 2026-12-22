@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 import types
 from types import SimpleNamespace
@@ -138,4 +139,62 @@ def test_missing_core_identity_configuration_fails_closed(adapter, monkeypatch):
     handler = FakeHandler()
     assert module.Handler._guard(handler) is False
     assert handler.sent[0] == 403
+    assert handler.sent[1]["error"] == "core_process_identity_required"
+
+
+def test_adapter_relearns_core_pid_after_core_restart(adapter, monkeypatch):
+    module, _ = adapter
+    monkeypatch.setenv("NIBLIT_MT5_CORE_PID", "732")
+    monkeypatch.setenv("NIBLIT_MT5_CORE_EXECUTABLE", r"C:\Python314\python.exe")
+    monkeypatch.setenv("NIBLIT_CORE_URL", "http://127.0.0.1:8801")
+    seen = []
+
+    def fetch(url):
+        seen.append(url)
+        return 911
+
+    monkeypatch.setattr(module, "_fetch_core_process_id", fetch)
+    monkeypatch.setattr(module, "_tcp_peer_pid", lambda *_: 911)
+    monkeypatch.setattr(module, "_process_image", lambda _pid: r"C:\Python314\python.exe")
+
+    class FakeHandler:
+        headers = {"Host": "127.0.0.1:8793"}
+        client_address = ("127.0.0.1", 51000)
+        server = types.SimpleNamespace(server_port=8793)
+
+        def _send(self, status, body):
+            self.sent = (status, body)
+
+    handler = FakeHandler()
+    assert module.Handler._guard(handler) is True
+    assert os.environ["NIBLIT_MT5_CORE_PID"] == "911"
+    assert seen == ["http://127.0.0.1:8801/health"]
+
+    # The next request uses the learned pid directly with no extra health probe.
+    assert module.Handler._is_core_peer(handler) is True
+    assert seen == ["http://127.0.0.1:8801/health"]
+
+
+def test_adapter_rejects_pid_not_confirmed_by_core_health(adapter, monkeypatch):
+    module, _ = adapter
+    monkeypatch.setenv("NIBLIT_MT5_CORE_PID", "732")
+    monkeypatch.setenv("NIBLIT_MT5_CORE_EXECUTABLE", r"C:\Python314\python.exe")
+    monkeypatch.setenv("NIBLIT_CORE_URL", "http://127.0.0.1:8801")
+    monkeypatch.setattr(module, "_fetch_core_process_id", lambda _url: 123)
+    monkeypatch.setattr(module, "_tcp_peer_pid", lambda *_: 911)
+    monkeypatch.setattr(module, "_process_image", lambda _pid: r"C:\Python314\python.exe")
+
+    class FakeHandler:
+        headers = {"Host": "127.0.0.1:8793"}
+        client_address = ("127.0.0.1", 51000)
+        server = types.SimpleNamespace(server_port=8793)
+
+        def _send(self, status, body):
+            self.sent = (status, body)
+
+    handler = FakeHandler()
+    assert module.Handler._guard(handler) is False
+    assert handler.sent[0] == 403
+    assert handler.sent[1]["error"] == "core_process_identity_required"
+    assert os.environ["NIBLIT_MT5_CORE_PID"] == "732"
 

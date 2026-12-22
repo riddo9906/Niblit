@@ -1,7 +1,7 @@
 # MT5 desktop connection
 
 Open the existing Market Desk at `http://127.0.0.1:8767/` (also embedded in
-Niblit's Trading tab) and choose **MT5 desktop · demo connection**.
+Niblit's Market desk tab) and choose **MT5 desktop · demo connection**.
 
 The host process attaches to the currently logged-in Windows MT5 terminal through
 MetaQuotes' official Python package. It never calls login, switches account,
@@ -54,6 +54,10 @@ On the connected MetaQuotes-Demo feed, raw tick/bar timestamps were approximatel
 7200 seconds ahead of the host UTC clock. The PC's local display timezone is UTC+2.
 The adapter preserves raw broker timestamps and labels their timezone unverified;
 it does not silently subtract two hours or present a guessed conversion as UTC.
+Charts carry a `time_mapping` record with an explicit `trust_source` and reason.
+The mapping is `verified: true` only after two fresh native clock receipts agree.
+Without that proof it stays `verified: false` with trust source
+`broker_clock_unverified`; MCS passes that value through and never upgrades it.
 Charts use the terminal's completed-bar index, not an assumed timezone filter.
 
 Freshness here means **observed tick advancement within the last 60 seconds**, using

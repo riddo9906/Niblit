@@ -492,7 +492,22 @@ def build_registry(*, seed_urls: Iterable[str] = (), allow_wikipedia: bool = Tru
         from modules.internet.webz import WebzSearchProvider
 
         providers.append(WebzSearchProvider(max_credits=webz_max_credits))
-    providers.append(InternetManagerProvider())
+    web_added = False
+    if os.environ.get("NIBLIT_SEARCH_CATEGORIES", "1") != "0":
+        # Category-routed providers (web, news, papers, code). Append every
+        # category that has at least one usable provider, so keyless free
+        # providers (grep.app, OpenAlex, arXiv) are reachable without a key.
+        from modules.internet.providers import CategorySearchProvider, build_chains
+
+        for chain in build_chains().values():
+            if any(row.get("available") for row in chain.status()):
+                providers.append(CategorySearchProvider(chain))
+                if chain.category == "web":
+                    web_added = True
+    # Legacy SerpEx/SerpApi bridge: only listed when no category web provider is
+    # usable, so capabilities reports the real working search (for example Tavily).
+    if not web_added:
+        providers.append(InternetManagerProvider())
     return providers
 
 

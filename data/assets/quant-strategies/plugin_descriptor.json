@@ -1,0 +1,47 @@
+{
+  "contract": "niblit.quant-plugin-descriptor/1",
+  "source_repo": "https://github.com/Carm1ne6/quant-strategies",
+  "source_commit": "0338f66b88e6244a773ae98d2e17332cb0e8c92e",
+  "plugin_name": "quant-strategies",
+  "version": "2.1.0",
+  "mode": "paper",
+  "niblit_trading_backend": "paper",
+  "niblit_default_scopes": "niblit.read",
+  "hooks": [],
+  "slash_commands": [],
+  "auto_execution": {
+    "enabled": false,
+    "codex_scripts_disabled": [
+      "astra/desk.sh",
+      "astra/desk.ps1",
+      "astra/night.sh",
+      "astra/night.ps1"
+    ],
+    "openai_api_mode_disabled": true
+  },
+  "live_trade_hooks": [],
+  "read_only_research_backtest_hooks": [
+    {
+      "hook_id": "quant.research.read_skill",
+      "kind": "read_only",
+      "entrypoint": "niblit_adapter/astra_worker.py",
+      "action": "read_skill",
+      "capability_id": "quant.hook.read_skill"
+    },
+    {
+      "hook_id": "quant.research.market_data",
+      "kind": "read_only_market_data",
+      "entrypoint": "niblit_adapter/registry.py",
+      "action": "run_component",
+      "capability_id": "quant.hook.market_data_read"
+    },
+    {
+      "hook_id": "quant.research.backtest",
+      "kind": "paper_backtest",
+      "entrypoint": "niblit_adapter/registry.py",
+      "action": "run_component",
+      "capability_id": "quant.hook.backtest"
+    }
+  ],
+  "registration_note": "Niblit lacks a wired Claude-plugin registry. modules/plugin_architecture.py exists but is a generic async Python PluginManager not attached to Core. This descriptor is the declarative record for the smallest safe addition; it is not loaded into a running Core."
+}

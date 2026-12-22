@@ -247,3 +247,48 @@ def test_governance_policy_lifecycle_is_enforced_over_http(client):
     assert validated.status_code == 200
     history = client.get("/market/policies/risk-policy/history").json()
     assert [row["to_state"] for row in history["transitions"]] == ["draft", "validated"]
+
+
+def test_account_uses_active_demo_and_real_adapter_observation():
+    status = {"mt5_accounts": {
+        "connected": True,
+        "active": {"identity": "demo-1", "environment": "demo", "login": "2"},
+        "known": [{"identity": "stale", "environment": "contest",
+                    "equity": None, "trade_allowed": False}],
+        "observation": {"available": True, "connected": True, "mode": "demo",
+                        "equity": 9993.07, "balance": 10000.0, "currency": "USD",
+                        "trade_allowed": True},
+    }}
+    account = market_api._account(status)
+    assert account["connected"] is True
+    assert account["mode"] == "demo"
+    assert account["equity"] == 9993.07
+    assert account["balance"] == 10000.0
+    assert account["currency"] == "USD"
+    assert account["trade_allowed"] is True
+    assert account["source"] == "mt5 adapter account projection"
+
+
+def test_account_does_not_invent_metrics_without_observation():
+    status = {"mt5_accounts": {
+        "connected": True,
+        "active": {"identity": "demo-1", "environment": "demo"},
+        "known": [{"identity": "stale", "environment": "contest"}],
+    }}
+    account = market_api._account(status)
+    assert account["connected"] is True
+    assert account["mode"] == "demo"
+    assert account["equity"] is None
+    assert account["balance"] is None
+    assert account["currency"] is None
+    assert account["trade_allowed"] is False
+    assert "unavailable" in account["source"]
+
+
+def test_account_is_honest_when_connected_has_no_active_profile():
+    status = {"mt5_accounts": {"connected": True, "active": None,
+                               "known": [{"environment": "contest"}]}}
+    account = market_api._account(status)
+    assert account["connected"] is False
+    assert account["mode"] is None
+    assert "active verified account profile" in account["error"]

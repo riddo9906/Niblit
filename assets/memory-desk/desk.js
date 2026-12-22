@@ -40,7 +40,7 @@ function renderStatus(s){
 }
 async function refresh(){try{renderStatus(await api('/api/status'));}catch(error){notice(`Status unavailable: ${error.message}`,true);}}
 function renderHit(record,reviewable=false){
-  const item=node('article');const state=record.verification||'unverified';const badges=node('div');badges.append(node('span',state,'badge '+state),node('span',`Source confidence ${Math.round((record.confidence??.5)*100)}%`,'badge'));if(record.category)badges.append(node('span',record.category,'badge'));
+  const item=node('article');const state=record.verification||'unverified';const badges=node('div');badges.append(node('span',state,'badge '+state),node('span',`Source confidence ${Math.round((record.confidence??.5)*100)}%`,'badge'));if(record.category)badges.append(node('span',record.category,'badge'));if(record.structured?.kind)badges.append(node('span',record.structured.kind,'badge'));
   item.append(badges,node('p',record.content),node('small',record.citation||record.source_location||'Source not reported','citation'));
   if(record.provenance?.topic)item.append(node('small',`Topic: ${record.provenance.topic}`));
   if(record.provenance){const details=node('details');details.append(node('summary','Inspect source details'),node('pre',JSON.stringify({source_location:record.source_location||record.citation,provenance:record.provenance,observed_at:record.observed_at,embedding_model:record.embedding_model},null,2)));item.append(details);}
@@ -48,7 +48,7 @@ function renderHit(record,reviewable=false){
     currentReview=record.memory_id||record.id;$('review-content').textContent=record.content;$('review-confidence').value=record.confidence??.5;$('review-evidence').value='';$('source-checked').checked=false;$('review-dialog').showModal();});item.append(button);}
   return item;
 }
-async function browse(){const query=new URLSearchParams({query:$('browse-query').value,verification:$('verification').value,offset:String(offset),limit:'20'});const data=await api('/api/records?'+query);$('record-list').replaceChildren(...data.records.map(r=>renderHit(r,true)));$('record-count').textContent=`${data.total.toLocaleString()} matching passages · showing ${data.total?offset+1:0}–${Math.min(offset+20,data.total)}`;$('previous').disabled=offset===0;$('next').disabled=offset+20>=data.total;}
+async function browse(){const query=new URLSearchParams({query:$('browse-query').value,verification:$('verification').value,kind:$('kind').value,offset:String(offset),limit:'20'});const data=await api('/api/records?'+query);$('record-list').replaceChildren(...data.records.map(r=>renderHit(r,true)));$('record-count').textContent=`${data.total.toLocaleString()} matching passages · showing ${data.total?offset+1:0}–${Math.min(offset+20,data.total)}`;$('previous').disabled=offset===0;$('next').disabled=offset+20>=data.total;}
 document.querySelectorAll('[data-tab]').forEach(button=>button.addEventListener('click',()=>{
   document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('selected',b===button));document.querySelectorAll('.tab').forEach(s=>s.classList.toggle('active',s.id===button.dataset.tab));$('page-title').textContent=titles[button.dataset.tab];notice('');
   if(button.dataset.tab==='evidence')browse().catch(error=>notice(error.message,true));if(button.dataset.tab==='niblit'&&!$('niblit-frame').src)$('niblit-frame').src=$('niblit-frame').dataset.src;

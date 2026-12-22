@@ -1,9 +1,9 @@
 {
-  "decision_style": "language-centric",
+  "decision_style": "analytical",
   "risk_tolerance": 0.48,
   "response_bias": {
-    "memory": 0.89,
-    "reasoning": 1.0,
+    "memory": 0.94,
+    "reasoning": 1.05,
     "goal": 0.6,
     "llm": 1.5,
     "quality": 0.6
@@ -13,20 +13,15 @@
     "risk_preference": "balanced",
     "priority_mode": "balanced"
   },
-  "total_decisions": 90,
+  "total_decisions": 95,
   "advisor_win_counts": {
     "memory": 24,
     "llm": 32,
-    "reasoning": 31,
+    "reasoning": 36,
     "unknown": 1,
     "quality": 2
   },
   "quality_history": [
-    0.335,
-    0.319,
-    0.213,
-    0.58,
-    0.213,
     0.236,
     0.357,
     0.318,
@@ -41,7 +36,12 @@
     0.768,
     0.319,
     0.277,
-    0.21
+    0.21,
+    0.875,
+    0.93,
+    0.929,
+    0.674,
+    0.271
   ],
-  "last_updated": 1796303469.6690469
+  "last_updated": 1797786238.485302
 }

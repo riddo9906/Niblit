@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import urllib.request
 
-from modules.unified_runtime import probe_cloud_runtime_identity
+from modules.unified_runtime import probe_cloud_runtime_identity, resolve_cloud_backend_url
 
 
 class _Response:
@@ -29,6 +29,16 @@ class _Opener:
     def open(self, request, timeout):
         self.urls.append((request.full_url, timeout))
         return _Response(self.payload)
+
+
+def test_cloud_backend_url_resolves_the_effective_configured_route():
+    assert resolve_cloud_backend_url({
+        "NIBLIT_CLOUD_SERVER_URL": "http://127.0.0.1:8791/",
+        "NIBLIT_CLOUD_URL": "http://127.0.0.1:9999",
+    }) == "http://127.0.0.1:8791"
+    assert resolve_cloud_backend_url({"NIBLIT_CLOUD_URL": "http://127.0.0.1:9001"}) == "http://127.0.0.1:9001"
+    assert resolve_cloud_backend_url({"NIBLIT_CLOUD_SERVER_PRIMARY_PORT": "8899"}) == "http://127.0.0.1:8899"
+    assert resolve_cloud_backend_url({}) == "http://127.0.0.1:8791"
 
 
 def test_cloud_identity_reports_configured_default_model_without_model_path(monkeypatch):

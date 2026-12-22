@@ -5,10 +5,33 @@ The integrated folder contains four repository products. Launch Core with
 
 | Product | Role | Desktop boundary |
 | --- | --- | --- |
-| Niblit Core | Governs commands, memory, cognitive processing and service ownership | Core API on loopback port 5000 and runtime WebSocket |
+| Niblit Core | Governs commands, memory, cognitive processing, service ownership and execution | Core API on loopback port 8801 and runtime WebSocket |
 | niblit-ui | Presents conversations, files, commands, configuration and subsystem state | Calls Core; it does not manufacture subsystem health |
-| niblit-cloud-server | Owns model discovery and inference execution | Core-owned inference proxy to loopback port 8000 |
-| niblit-lean-algos | Owns trading runtime state and validation | Packaged Core HTTP client to loopback port 8100 |
+| niblit-cloud-server | Owns model discovery and inference execution | Core-owned inference proxy to loopback port 8791 |
+| niblit-lean-algos | Provides deterministic analysis; Core owns trading runtime state and validation | Packaged Core HTTP client to loopback port 8100 |
+
+### Model list routes (one shared schema)
+
+The executable model list has one contract, `niblit.model-list/1`
+(`contracts/niblit.model-list-1.schema.json`), and one builder in `server.py`.
+
+| Route | Role |
+| --- | --- |
+| `GET /v1/inference/models` | Canonical model list. |
+| `GET /api/models` | Thin alias to the same handler, builder and schema. |
+
+Other model routes report different facts and keep their own schemas:
+`GET /api/models/providers` (`niblit.model-providers/1`),
+`GET /api/v1/models` (native registry), `GET /control/models` (local GGUF file
+inventory) and `GET /api/models/native` (composite Niblit profile). Cloud's
+upstream list is `GET /v1/models` on port 8791.
+
+The UI Models page (`niblit-ui`, route `/models`) reads its model list from
+Core's canonical `GET /v1/inference/models` contract and validates
+`niblit.model-list/1` in the UI. It does not call Cloud's `/v1/models` for the
+list. The page still calls Core `/control/models` for local GGUF file actions
+and role assignment, and Core `/api/v1/models` through the native LLM panel;
+those routes keep their own contracts.
 
 Core starts the packaged runtime dependencies early, waits for deferred Core
 initialization, verifies readiness, starts its API, waits for Cloud and the
@@ -22,11 +45,12 @@ are not evidence that a bridge is active. The Architecture view reports actual
 bus identities, bridge flags, persistent memory, repository discovery, process
 supervision, Cloud reachability and Lean readiness. Failed checks stay visible.
 
-KnowledgeDB owns canonical knowledge. Its compatibility facade shares the same
-writer when configured for the same file. SQLite stores paired conversation
-exchanges. The default Runtime chat follows Core's processing and memory policy;
-direct Model chat is a separate inference view and is not evidence that a fact
-was promoted to canonical knowledge. See `MEMORY_STRUCTURE.md` for ownership.
+The memory desk ledger on 8772 owns canonical memory, exposed by one API
+(`modules.memory_api.MemoryStoreAPI`). Legacy KnowledgeDB JSON/SQLite files are
+compatibility snapshots; `llm_chat_history.sqlite` stores paired UI conversation
+transcript only. The default Runtime chat follows Core's processing and memory
+policy; direct Model chat is a separate inference view and is not evidence that a
+fact was promoted to canonical memory. See `MEMORY_STRUCTURE.md` for ownership.
 
 Original commands are discovered from the live registry and packaged CLI source.
 Only commands bound into the governed execution registry can be prepared in the

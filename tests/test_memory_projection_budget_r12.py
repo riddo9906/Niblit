@@ -37,10 +37,10 @@ def test_memory_projection_cycle_respects_budgets(monkeypatch):
     monkeypatch.delenv("NIBLIT_MEMORY_GENERAL_JOBS_PER_CYCLE", raising=False)
     monkeypatch.delenv("NIBLIT_MEMORY_MARKET_JOBS_PER_CYCLE", raising=False)
     runtime.run_once()
-    assert calls == [("general", 4), ("market", 8), ("general", 28), ("remote", 2)]
+    assert calls == [("general", 4), ("market", 1), ("remote", 2)]
 
 
-@pytest.mark.parametrize("value, expected", [("0", 1), ("-4", 1), ("9000", 32), ("invalid", 32)])
+@pytest.mark.parametrize("value, expected", [("0", 1), ("-4", 1), ("9000", 32), ("invalid", 4)])
 def test_general_budget_invalid_or_unbounded(monkeypatch, value, expected):
     from modules.memory_laboratory import market
     monkeypatch.setattr(market, "MarketJournal", lambda gateway: SimpleNamespace(repair_pending=lambda: None))

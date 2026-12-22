@@ -21,6 +21,9 @@ _PATH = (os.environ.get("NIBLIT_MCP_PATH") or "/mcp").strip() or "/mcp"
 _CLIENT_PROFILE = (os.environ.get("NIBLIT_MCP_CLIENT_PROFILE") or "").strip() or None
 app = build_http_app(host=_HOST, path=_PATH, client_profile_id=_CLIENT_PROFILE)
 
+from modules.port_security_gate import PortSecurityGateMiddleware
+app.add_middleware(PortSecurityGateMiddleware)
+
 
 async def _request_graceful_shutdown(request: Request) -> JSONResponse:
     client_host = request.client.host if request.client else ""

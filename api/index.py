@@ -164,7 +164,7 @@ COMMAND_GROUPS = [
         "group": "Autonomous Learning Engine",
         "icon": "🤖",
         "commands": [
-            {"label": "autonomous-learn start",           "cmd": "autonomous-learn start",            "desc": "Resume the full ALE background loop (all 29 steps)"},
+            {"label": "autonomous-learn start",           "cmd": "autonomous-learn start",            "desc": "Run one learning cycle of the full step sequence on one topic, then stop"},
             {"label": "autonomous-learn stop",            "cmd": "autonomous-learn stop",             "desc": "Pause the ALE loop (knowledge retained)"},
             {"label": "autonomous-learn status",          "cmd": "autonomous-learn status",           "desc": "View ALE cycle count, topic, step timings, and KB facts"},
             {"label": "add-topic <topic>",                "cmd": "autonomous-learn add-topic ",       "desc": "Inject a topic into the ALE rotation queue",           "has_input": True},

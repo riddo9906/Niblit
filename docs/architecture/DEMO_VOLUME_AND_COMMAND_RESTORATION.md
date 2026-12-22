@@ -1,5 +1,7 @@
 # Demo volume editor and command restoration — 2026-11-07
 
+> Historical report (7 November 2026). Current live Core is on 8801 and UI dev on 5180; ports 5000/5173 below describe that release.
+
 ## Delivered behavior
 
 The remote demo panel and local MT5 autonomous session panel now provide **Maximum volume per entry (lots)**. Default is 0.01; reviewed hard maximum is 0.10. This is an upper bound, not forced sizing: broker minimum/step, cash risk, margin, exposure, daily/session loss and drawdown checks can reduce or reject an entry. One position at a time and maximum three reviewed sequential entries remain the UI scope. All entries retain SL/TP. Crypto retains crypto-atr-structure/1; other explicitly configured MT5 symbols use the existing MT5 protective-stop policy.

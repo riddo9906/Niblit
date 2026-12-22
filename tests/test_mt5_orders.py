@@ -48,14 +48,14 @@ def test_automatic_budget_rechecked_at_delivery(orders):
 def test_funded_or_contest_never_sends(orders,mode):
     key=orders.preview(intent(orders))['ticket']
     orders.bridge._api.account_info.return_value.trade_mode=mode
-    with pytest.raises(ValueError,match='demo'): orders.confirm(key)
+    with pytest.raises((ValueError,PermissionError),match='demo|trade mode'): orders.confirm(key)
     orders.bridge._api.order_send.assert_not_called()
 
 
 def test_account_switch_rejects(orders):
     key=orders.preview(intent(orders))['ticket']
     orders.bridge._api.account_info.return_value.login=999
-    with pytest.raises(ValueError,match='changed'): orders.confirm(key)
+    with pytest.raises((ValueError,PermissionError),match='changed|unexpected MT5 account'): orders.confirm(key)
     orders.bridge._api.order_send.assert_not_called()
 
 

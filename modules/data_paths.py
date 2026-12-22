@@ -28,4 +28,4 @@ def native_directory() -> Path:
     configured = (os.environ.get("NIBLIT_NATIVE_DIR") or "").strip()
     if configured:
         return Path(configured).expanduser()
-    return Path(r"D:\NiblitAIOS\native-model")
+    return Path(__file__).resolve().parents[1] / "native-model"

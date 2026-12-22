@@ -156,7 +156,10 @@ def test_ollama_kind_uses_its_health_route_and_reports_its_provider(tmp_path):
         payloads.append(json.loads(request.content))
         return httpx.Response(200, json={"choices": [{"message": {"content": "ollama ok"}}]})
 
-    gateway = _gateway(_record(str(tmp_path / "m.gguf"), kind="ollama"), handler, [])
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"ollama-model-bytes")
+    sha = hashlib.sha256(b"ollama-model-bytes").hexdigest()
+    gateway = _gateway(_record(str(model), sha, kind="ollama"), handler, [])
     result = gateway.chat([{"role": "user", "content": "hi"}])
 
     assert paths[0] == "/api/tags"
@@ -176,7 +179,10 @@ def test_response_format_and_tools_reach_the_runtime_payload(tmp_path):
         payloads.append(json.loads(request.content))
         return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
 
-    gateway = _gateway(_record(str(tmp_path / "m.gguf")), handler, [])
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"payload-model-bytes")
+    sha = hashlib.sha256(b"payload-model-bytes").hexdigest()
+    gateway = _gateway(_record(str(model), sha), handler, [])
     schema = {"type": "json_schema", "json_schema": {"name": "route", "schema": {}}}
     tool = {"type": "function", "function": {"name": "consult_expert"}}
     result = gateway.chat([{"role": "user", "content": "hi"}],

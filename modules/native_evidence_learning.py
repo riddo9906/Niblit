@@ -20,12 +20,12 @@ TOPICS = ('Niblit memory and runtime', 'durable SQLite outbox', 'software progra
 class NativeMemoryBridge:
     """Use the running gateway; never load another embedding model here."""
 
-    def request(self, path, body):
+    def request(self, path, body, timeout=90):
         keypath = os.getenv('NIBLIT_PORTAL_GGUF_KEY_FILE', str(Path(__file__).resolve().parents[1] / 'runtime/client-portal/gguf-api-key'))
         key = Path(keypath).read_text().strip()
         if len(key) < 32:
             raise ValueError('Local memory bridge authentication unavailable')
-        with httpx.Client(trust_env=False, timeout=90) as client:
+        with httpx.Client(trust_env=False, timeout=timeout) as client:
             response = client.post('http://127.0.0.1:8772/api/local-tutor/' + path,
                                    headers={'Authorization': 'Bearer ' + key}, json=body)
             response.raise_for_status()
@@ -36,6 +36,25 @@ class NativeMemoryBridge:
 
     def ingest(self, segments, **kwargs):
         return self.request('observation', {'source_id': 'native-study-' + __import__('hashlib').sha256(''.join(text for text, _ in segments).encode()).hexdigest(), 'content': ''.join(text for text, _ in segments)})
+
+    def record_chat_turn(self, *, request_id, source, model, user, assistant):
+        """One memory desk record per finished chat turn (idempotent per id)."""
+        return self.request('chat-turn', {
+            'request_id': request_id, 'source': source, 'model': model,
+            'user': user, 'assistant': assistant,
+        }, timeout=15)
+
+    def write_note(self, *, request_id, source, model, kind, subject, content, sources=()):
+        """Save one model-written task summary or workspace note."""
+        return self.request('note', {
+            'request_id': request_id, 'source': source, 'model': model,
+            'kind': kind, 'subject': subject, 'content': content,
+            'sources': list(sources or []),
+        }, timeout=15)
+
+    def memory_map(self, *, query, limit=5):
+        """Retrieve saved task summaries and workspace notes."""
+        return self.request('map', {'query': query, 'limit': int(limit)}, timeout=20)
 
 
 def local_safe_profile():
@@ -93,7 +112,14 @@ def _render(messages):
 
 
 def run_cycle(index, *, stopped, gateway=None, infer=None, scope=None, topic=None,
-              research=None, teacher=None, trainer=None, authorize=None):
+              research=None, teacher=None, trainer=None, authorize=None, document=None):
+    """One bounded local evidence cycle.
+
+    With ``document`` set, the evidence comes from that file instead of the web:
+    the file is read, a few passages are chosen, each keeps its citation and the
+    file digest, and the same local model call interprets them. Imported text is
+    data, never instructions.
+    """
     if stopped():
         return {'state': 'stopped', 'model_calls': 0}
     if os.getenv('NIBLIT_NATIVE_LOCAL_TRANSPORT') != 'local_gguf':
@@ -124,7 +150,29 @@ def run_cycle(index, *, stopped, gateway=None, infer=None, scope=None, topic=Non
     acquired = Evidence()
     research_attempted = False
     provider_status = []
-    if not stopped():
+    document_report = None
+    if document and not stopped():
+        authorize('workspace_read')
+        from modules.ale_document_evidence import ingest as ingest_document
+        from modules.ale_document_evidence import passages as document_passages
+        try:
+            items = document_passages(document, topic=topic, limit=3)
+            stored = ingest_document(gateway, items)
+            document_report = {'path': str(document), 'passages': len(items),
+                               'stored': stored.get('stored'),
+                               'store_reason': stored.get('reason'),
+                               'document_sha256': (items[0]['document_sha256'] if items else None)}
+            acquired = Evidence(items)
+            evidence = (list(items) + evidence)[:3]
+            for h in evidence:
+                h['content'] = SECRET.sub('[REDACTED_CREDENTIAL_PATTERN]', str(h['content'])[:800])
+            research_attempted = True
+        except PermissionError:
+            raise
+        except Exception as exc:
+            errors.append('document:' + type(exc).__name__)
+            document_report = {'path': str(document), 'error': type(exc).__name__}
+    elif not stopped():
         authorize('knowledge.fetch')
         research_attempted = True
         try:
@@ -181,7 +229,8 @@ def run_cycle(index, *, stopped, gateway=None, infer=None, scope=None, topic=Non
               'paid_requests': 0, 'prompt': prompt_report,
               'knowledge': {'providers': provider_status,
                             'retrieved_passages': len(evidence),
-                            'verification': 'imported_knowledge_is_unverified'}}
+                            'verification': 'imported_knowledge_is_unverified'},
+              'document': document_report}
     from modules.research_contracts import learning_outcome
     report['outcome'] = learning_outcome(topic, evidence, errors=errors, interpretation=answer[:3500])
     report['learning_succeeded'] = report['outcome']['learning_succeeded']

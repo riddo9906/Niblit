@@ -39,6 +39,13 @@ def _memory_items(items: Iterable[Mapping[str, Any]] | None) -> list[dict[str, s
         text = str(item.get("text") or "").strip()
         if not text:
             continue
+        # Memory records are untrusted data: scan and delimit them before the
+        # prompt assembler inserts them into a system memory block.
+        try:
+            from modules.chat_tools import sanitize_untrusted_tool_text
+            text = sanitize_untrusted_tool_text(text)
+        except Exception:
+            text = "<<UNTRUSTED_TOOL_DATA>>[memory record withheld: security guard unavailable]<<END_UNTRUSTED_TOOL_DATA>>"
         mapped.append({
             "kind": str(item.get("verification") or "unverified"),
             "provenance": str(item.get("source_location") or ""),
@@ -108,6 +115,11 @@ def build_chat_prompt(
         items, notices, report = memory
     items = list(items or [])
     notices = [str(notice) for notice in (notices or []) if str(notice or "").strip()]
+    if tools:
+        # The same command manual the chat tool stage and the fine-tune data
+        # use (modules/llm_tool_contract.py). One source of truth.
+        from modules.llm_tool_contract import TOOL_COMMAND_MANUAL
+        guidance = ((guidance + "\n\n") if guidance else "") + TOOL_COMMAND_MANUAL
 
     assembled = assemble(
         user_text,

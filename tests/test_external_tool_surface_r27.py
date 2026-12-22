@@ -34,7 +34,12 @@ FIXTURE = Path(__file__).parent / "fixtures" / "r27_core_governed_surface.json"
 TOOL_COUNT = 18
 DESKTOP_CONTROL_TOOLS = {
     "desktop_list_dir", "desktop_read_file",
-    "desktop_write_file", "desktop_run_bounded_command",
+    "desktop_search_content", "desktop_read_multiple_files", "desktop_file_metadata",
+    "desktop_write_file", "desktop_edit_file",
+    "desktop_create_directory", "desktop_delete_file",
+    "desktop_restore_backup", "desktop_apply_changes",
+    "desktop_move_file", "desktop_copy_file",
+    "desktop_run_bounded_command",
 }
 # BountyForge is a separate control surface over the real `bfg` CLI: two
 # read-only diagnostics and three approval-gated workflow tools.
@@ -194,7 +199,9 @@ def test_gateway_publishes_exactly_the_exposed_tools(gateway, core_surface, expo
     assert set(gateway) == declared
     assert len(captured) == TOOL_COUNT
     assert captured <= set(gateway)
-    assert len([name for name in gateway if name.startswith("desktop_")]) == 4
+    # 14 MCP desktop tools (5 reads, 8 approval-gated mutations, 1 bounded command)
+    # + 10 read-only Desktop Commander gateway tools.
+    assert len([name for name in gateway if name.startswith("desktop_")]) == 24
     assert len([name for name in gateway if name.startswith("bountyforge_")]) == 5
     assert "niblit_runtime_doctor" in gateway
     assert gateway["niblit_runtime_doctor"].annotations.model_dump(by_alias=True)["readOnlyHint"] is True

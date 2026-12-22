@@ -38,7 +38,8 @@ two real processes over a real socket.
 | 17 | Quantitative contract | JSON Schema 2020-12, SemVer | `const` version, per-algorithm version map, `if/then` (no features when not `ok`) | Result is evidence only; every signal names its algorithm and version; digests of input and output | `contracts/lean_analysis.schema.json` (Lean + Core copies) | Byte-identical copies test; `Draft202012Validator` on real output in both trees | tested |
 | 18 | Property-based testing | Hypothesis documentation (`@given`, `@settings`, strategies) | Strategies for price series, bounded integers; deadline disabled for numerical work | Properties assert invariants an implementation cannot fake (bounds, ordering, range), not restatements of the code | `niblit-lean-algos/tests/test_analysis_service.py` | 36 cases green, including 5 property tests at 40–60 examples | tested |
 | 19 | Service access control | OWASP ASVS 4.0.3 V2/V4 | Authentication, constant-time compare, explicit refusal | Lean: token when configured, otherwise loopback-only with remote refused (403). Cloud: router-level read dependency (loopback or token) plus control-plane dependency (token always) | `niblit_lean_algos/analysis/api.py`, `app/security.py`, `app/trading/router.py` | HTTP-level tier tests + unit tests with a non-loopback caller | tested + runtime-verified |
-| 20 | Network posture | OWASP ASVS V14 / CWE-1188 | Secure default, environment-specific opt-out | Cloud bind default is `127.0.0.1`; container/Fly manifests set `NIBLIT_CLOUD_BIND_HOST=0.0.0.0` explicitly | `app/config.py`, `fly.toml`, `Dockerfile` | Config default test + manifest inspection | implemented |
+| 20 | Browser workspace extension (R21 follow-up) | JSON Schema 2020-12, Tauri v2 multi-webview + WebView2 `WebResourceRequested` docs, EasyList filter syntax, Ruffle 0.8.0 docs, Windows DPAPI docs | Additive contract defs, network-layer request filtering, one-time Core approval binding, OS-store encryption, untrusted page labeling | Core owns settings, history, vault metadata, action audit and the governed browser tools on the existing `LlmToolLoop`; Rust owns rendering and executes only approved actions in the active child view; ad/tracker requests are blocked at the WebView2 network layer; Flash runs only through locally bundled Ruffle with limits stated | `modules/browser/settings.py`, `history.py`, `vault.py`, `action.py`, `tools.py`, `modules/browser_api.py`, `contracts/niblit.browser-workspace-1.schema.json`, `niblit-ui/src-tauri/src/browser.rs`, `niblit-ui/src/pages/BrowserPage.tsx`, `docs/architecture/BROWSER_WORKSPACE_R21_EXTENSIONS.md` | `tests/test_browser_extensions.py` (10 passed), `cargo test --lib browser` (7 passed), `npx vitest run browser-extensions workspace-browser`, `npm run build`; live Tauri UI run pending | tested |
+| 20 | Network posture | OWASP ASVS V14 / CWE-1188 | Secure default, environment-specific opt-out | Code default in `app/config.py` is `0.0.0.0`; the local runtime descriptor sets `NIBLIT_CLOUD_BIND_HOST=127.0.0.1` and `NIBLIT_PORT=8791`; container/Fly manifests set `0.0.0.0` explicitly | `app/config.py`, `config/runtime.r23.json`, `fly.toml`, `Dockerfile` | Config default test + manifest inspection | implemented |
 | 21 | Telemetry export | OpenTelemetry SDK 1.45.2 + OTLP/HTTP exporter 1.45.2; `OTEL_EXPORTER_OTLP_ENDPOINT` convention | `TracerProvider`, `Resource` (service.name/version), `BatchSpanProcessor`, `force_flush` | Exporter configured from the standard env convention at app start; absence is reported in `/trading/contract/status`, never implied | `app/trading/telemetry.py`, `app/main.py` | Local OTLP collector test (`/v1/traces`, `application/x-protobuf`) + live run where the collector received 2 exports (1859 and 3166 bytes) | runtime-verified |
 | 22 | Dependency pinning | pip requirements pinning | Exact versions for new dependencies | `jsonschema==4.26.0`, `opentelemetry-sdk==1.45.2`, `opentelemetry-exporter-otlp-proto-http==1.45.2`, `httpx==0.28.1`, `hypothesis` (dev) | `*/requirements.txt`, `pyproject.toml` | Version check against the interpreter | partial (no hashes/SBOM) |
 
@@ -307,3 +308,70 @@ executor and one desktop gateway; no parallel services were added.
 | Model-initiated governed tool calls | **Not implemented** | Requires tool-loop verification against the running model |
 | Packaged-UI model selector verification | **Not verified** | API proven; packaged UI not exercised |
 | Embeddings, market cognition, demo execution, Market View | **Not implemented / blocked** | No broker binding, no MT5 module; polling UI unchanged |
+
+## R23 architecture-hardening record (2026-12-18)
+
+Scope: pre-fine-tune security, audit, status, loopback and live-proof hardening.
+No port was changed; the new Gordon gateway is loopback port 8807. No commit
+or push was made, and fine-tune datasets, adapters and training files were not
+touched.
+
+| # | Discipline | Implementation decision | Files | Verification | State |
+|---|---|---|---|---|---|
+| 1 | Fail-closed security boundary | Missing or raising chat membrane/InputGuard/OutputGuard returns 503/400; `NIBLIT_PORT_GATE=off` is the only rollback switch | `modules/chat_security_membrane.py`, `modules/port_security_gate.py`, `server.py` | Focused membrane/port-gate pytest cases | implemented, unit-tested |
+| 2 | Local-client containment safety | Loopback/trusted clients are never added to sandbox/adaptive-firewall holds; sandbox TTL 120 s; loopback-only authenticated release endpoint; exempt paths stay reachable while held | `modules/chat_security_membrane.py`, `modules/port_security_gate.py`, `modules/attack_sandbox.py`, `server.py` | Loopback containment, release auth and TTL tests | implemented, unit-tested |
+| 3 | Untrusted data handling | Tool observations and memory records are delimited, scanned by InputGuard and cleaned; absolute paths/`..` and unbound workspace args refused; paraphrase patterns and lower prompt_injection/ssti thresholds | `modules/chat_tools.py`, `modules/chat_prompt.py`, `modules/niblit_cyber_membrane.py`, `tests/test_chat_tools.py` | Memory and file-content injection regression tests | implemented, unit-tested |
+| 4 | Single-principal MCP profiles | Separate `buffy.agent` (8806), `gemini.collaborator` (8795) and new `gordon.collaborator` (8807) gateways; each refuses other principals' tokens | `config/runtime.r23.json`, `config/external_principals.json`, `config/mcp_client_profiles.v1.json`, `tests/test_hardening_r23.py` | Profile isolation tests | implemented, tested; live listener verified by checklist |
+| 5 | Native model integrity | `NIBLIT_NATIVE_VERIFY_CHECKSUM=0` bypass removed for non-mock; missing/short/invalid hash returns 409; cache key includes inode; mock path unchanged | `modules/native_inference_gateway.py`, `tests/test_native_inference_gateway.py` | Bypass, missing/short/mismatch/valid hash tests | implemented, unit-tested |
+| 6 | Stdlib profiler noise control | TrackerSensor ignores stdlib `profile`, `cProfile`, `trace`, `coverage` unless tracing is active or path is outside stdlib; operator-only `cyber rebaseline` | `modules/niblit_cyber_membrane.py`, `niblit_router.py`, `tests/test_hardening_r23.py` | TrackerSensor and rebaseline tests | implemented, unit-tested |
+| 7 | Audit actor integrity | Desktop Commander, capability registry and chat tool audits record the authenticated principal; historical rows were not rewritten | `modules/core_tool_runtime.py`, `modules/desktop_commander_api.py`, `modules/chat_tools.py`, `server.py` | Actor tests; live checklist audit-row check | implemented, tested; live proof via checklist |
+| 8 | Honest status and boot | Real wired brain/router/Cloud status; quiet optional HF without token; `local_files_only=True` embeddings; 6 s Cloud probe; UI Cloud card accepts Core/degraded state; boot timeout is a warning | `niblit_brain.py`, `niblit_core.py`, `modules/hf_brain.py`, `niblit_hf.py`, `modules/vector_store.py`, `modules/control_api.py`, `niblit-ui/src/pages/DeskPage.tsx`, `src/components/BootScreen.tsx` | Status/probe/boot tests; UI `tsc --noEmit` and `npm run build` | implemented, unit-tested; UI build passed |
+| 9 | Network posture | Shared client-IP loopback guard on Core 8801, DC 8796, MCS 8798, mobile 8214 and memory desk 8772, returning 403 `loopback_required`; firewall script prepared at `D:/NiblitAIOS/tmp/apply-niblit-loopback-firewall.ps1` | `modules/loopback_guard.py`, `server.py`, `niblit-desktop-commander/niblit_desktop_commander/api/app.py`, `worktrees/mcs-20261209/app/main.py`, `modules/mobile_runtime_service.py`, `modules/memory_laboratory/web.py` | Per-service non-loopback client tests; firewall log proof required before claiming applied | implemented, unit-tested; firewall not applied (UAC prompt timed out) |
+| 10 | Repeatable live evidence | Script prints PASS/FAIL per check, exits non-zero on failure, keeps Buffy token in memory and cleans disposable file/approvals in `finally` | `scripts/live-hardening-checklist.py`, `docs/runtime/LIVE_HARDENING_CHECKLIST.md` | Live run against restarted stack: 7/7 PASS (output below and `D:/NiblitAIOS/logs/live-hardening-checklist-20261218.log`) | implemented, runtime-verified |
+
+### R23 verification evidence (2026-12-18)
+
+Focused Core command:
+
+```text
+/c/Python314/python -m pytest tests/test_chat_security_membrane.py tests/test_port_security_gate.py tests/test_chat_tools.py tests/test_chat_prompt.py tests/test_native_inference_gateway.py tests/test_hardening_r23.py tests/test_defense_evolution_workflow.py tests/test_desktop_binding_contract.py tests/test_niblit_conversation.py -q -k 'not local_onnx_embedding_provider_real_model'
+exit 0; 1 skipped (test_hardening_r23 desktop commander loopback covered by its own suite)
+```
+
+Service loopback tests:
+
+```text
+Core: tests/test_hardening_r23.py -k 'memory_desk or core_and_mobile' -> 2 passed, exit 0
+Desktop Commander (.venv): pytest tests/test_loopback_guard.py -> 1 passed, exit 0
+MCS: pytest tests/test_loopback_guard.py -> 1 passed, exit 0
+```
+
+UI checks (from earlier in this change): `npx tsc --noEmit` exit 0 and `npm run build` exit 0.
+
+Full Core `tests/` run: completed, exit 1. Many unrelated environment/legacy failures exist (missing `NIBLIT_MT5_KNOWN_ACCOUNTS`, stale test doubles, existing `Memory.add_exchange(model=...)` errors). The failures tied to the hardening were fixed in this change; this is not claimed as a green full suite.
+
+Live stack: `scripts/niblit-runtime.ps1 restart` exit 0; all 13 managed services healthy, including `gordon_mcp` on 8807. Latest Core boot log had no `NO LLM TOKEN`, `not initialised` or `LLM responses unavailable` messages.
+
+Live checklist output:
+
+```text
+PASS 1. declared managed ports up and healthy: checked 13 managed services
+PASS 2. Core /chat real reply: HTTP 200, reply_chars=309
+PASS 3. approvals overview responds: HTTP 200, agent_tools=True
+PASS 4. governed Buffy gateway write: request=approval_required, approval_id=issued, approve_http=200, write_ok=True, file_ok=True, readback_ok=True, tools=41
+PASS 5. outside-jail attempt refused: ok=False, reason=execution_failed
+PASS 6. pending approval queue empty: overview=0 agent-tools=0, ours=0
+PASS 7. buffy.agent audit rows in desktop and Core stores: desktop_rows=1, core_execution_rows=16
+SUMMARY passed=7 failed=0 total=7
+```
+
+Firewall script: `D:/NiblitAIOS/tmp/apply-niblit-loopback-firewall.ps1` was created, but the single UAC elevation request timed out and was not approved. No firewall rule was applied and `D:/NiblitAIOS/logs/niblit-loopback-firewall.log` does not exist. Riyaad must run the script as administrator to apply the rules.
+
+### Piece 3/4 record (2026-12-21)
+
+- **Mandatory chat and approval audit:** `/chat` writes `core.chat.turn` synchronously and returns 503 `chat_audit_unavailable` on failure; approval lifecycle audit is inside the SQLite transaction before commit. Files: `modules/capability_registry.py`, `server.py`, `modules/approval_authority.py`, `tests/test_chat_audit_row.py`, `tests/test_approval_authority.py`. Tests pass. Stream route remains a harness-owned gap.
+- **Guarded task-admission recovery:** helper, CLI, refusal checks and audited rollback tested in `modules/task_admission.py`, `scripts/runtime-task-status.py`, `tests/test_task_admission_recovery.py`. Exact steps and command are in `docs/SHARED_TASK_ADMISSION.md`. Live ledger remains `quarantined`; recovery was not run.
+- **Workspace list and MT5:** reply reconciliation in `server.py` and regression in `tests/test_file_understanding_flow.py`; MT5 test-double accounts in `conftest.py`; unknown trade mode expectation updated in `tests/test_core_trading_sessions.py` to match the unchanged live guard. `tests/test_trading_desk_live_routes.py` now supplies required take-profit values.
+- **Boot optimisation (measured):** external-surface warm-up is opt-in (`NIBLIT_EXTERNAL_WARMUP=1`), default on demand. Live supervised Core logs measured 74,979.1 ms and 81,461.3 ms of warm-up work at boot. After both changes, a fresh `import server` measured 7,083.9–9,352.7 ms (previously 18,999–24,683.8 ms wall with warm-up disabled) and loaded none of `modules.vector_store`, `modules.trading_brain` or `sentence_transformers`. Files: `server.py`, `tests/test_external_integration_r27.py`; docs synced in `docs/R27_RUNTIME_OPERATIONS.md`, `docs/R27_FINAL_REPORT.md` and `CHANGELOG.md`.
+- **Chat/tool-loop baseline (isolated, fake model):** direct in-process warm turns measured 0.3–0.6 ms plain and 13–16 ms for a workspace-list tool turn (cold first calls 57.6 ms and 137.1 ms); no chat code change was made because the measurement showed no real hot spot. Live `/chat` timing remains blocked by the quarantined admission row.
+- **Portability note (not changed):** fixed `D:/NiblitAIOS` paths remain across runtime config and scripts; duplicate interpreter/venv starts and mixed Python environments remain for the later portability piece.

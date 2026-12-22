@@ -29,6 +29,42 @@ def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+_COVERAGE_STOPWORDS = frozenset(
+    "a an the is are was were be been being of to in on at for and or but with from by as "
+    "it this that these those what which who whom whose how why when where do does did "
+    "can could should would will shall may might my your our their its his her i you we "
+    "they he she me us them about into over under than then so if not no yes have has had "
+    "all any some more most very just please".split()
+)
+
+
+def _relevance_tokens(query):
+    raw = [str(token).casefold() for token in re.findall(r"\w+", query)[:40]]
+    significant = [token for token in raw if token not in _COVERAGE_STOPWORDS]
+    return list(dict.fromkeys(significant or raw))
+
+
+def _content_words(text):
+    return set(re.findall(r"[a-z0-9_]+", str(text).casefold()))
+
+
+def _token_present(token, words):
+    if token in words:
+        return True
+    if len(token) > 3 and token.endswith("s") and token[:-1] in words:
+        return True
+    return (token + "s") in words
+
+
+def _required_token_matches(tokens):
+    total = len(tokens)
+    if total <= 1:
+        return total
+    if total <= 3:
+        return total
+    return max(3, (total * 3 + 4) // 5)
+
+
 def permission(action, namespace, principal):
     # Use the existing file-backed operator permissions. No model can grant one.
     from modules.core_tool_runtime import _permission_manager
@@ -706,6 +742,8 @@ class MemoryGateway:
             "candidate_rows_fetched": 0,
         }
         tokens = re.findall(r"\w+", query)[:40]
+        relevance_tokens = _relevance_tokens(query)
+        token_document_counts = {}
         lexical_limit = min(200, max(limit * 16, 64))
         identifiers = re.findall(
             r"\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b",
@@ -785,6 +823,14 @@ class MemoryGateway:
                 stats["lexical_candidate_count"] = len(lexical_ids)
                 for rank, key in enumerate(lexical_ids):
                     ranks[key] = 1 / (60 + rank + 1)
+            for token in relevance_tokens[:12]:
+                row = db.execute(
+                    """SELECT count(*) FROM lexical JOIN records ON lexical.id=records.id
+                    WHERE lexical MATCH ? AND records.namespace=? AND records.principal=?
+                    AND records.active=1 AND records.projection='verified'""",
+                    ('"' + token + '"', namespace, principal),
+                ).fetchone()
+                token_document_counts[token] = int(row[0] if row else 0)
             for key in exact:
                 ranks[key] = 100.0
             timings_ms["lexical_and_exact_match_ms"] = (
@@ -874,9 +920,34 @@ class MemoryGateway:
         ) * 1000
 
         ranking_started = time.perf_counter()
+        required_matches = _required_token_matches(relevance_tokens)
+        # A token is discriminative when it occurs in a small share of the
+        # scoped ledger. A rare exact match is relevant even if the query has
+        # extra words the record does not contain.
+        rare_limit = 1
+        if token_document_counts:
+            with self.db() as db:
+                total_rows = int(db.execute(
+                    "SELECT count(*) FROM records WHERE namespace=? AND principal=? "
+                    "AND active=1 AND projection='verified'",
+                    (namespace, principal),
+                ).fetchone()[0] or 0)
+            rare_limit = max(1, min(200, total_rows // 100))
+        relevance_filtered = 0
         results, seen = [], set()
         for key, score in ranks.items():
             payload = eligible[key]
+            if key not in exact and relevance_tokens:
+                words = _content_words(payload["content"])
+                matched_tokens = [token for token in relevance_tokens
+                                  if _token_present(token, words)]
+                rare_match = any(
+                    token_document_counts.get(token, rare_limit + 1) <= rare_limit
+                    for token in matched_tokens
+                )
+                if len(matched_tokens) < required_matches and not rare_match:
+                    relevance_filtered += 1
+                    continue
             age = max(
                 0,
                 (datetime.now(timezone.utc) -
@@ -885,6 +956,17 @@ class MemoryGateway:
             weight = 1 + .1 * payload["importance"] + .05 / (1 + age / 86400)
             if payload["verification"] == "verified":
                 weight += .1
+            structured = payload.get("structured")
+            if isinstance(structured, str):
+                try:
+                    structured = json.loads(structured)
+                except ValueError:
+                    structured = None
+            kind = str((structured or {}).get("kind") or "") if isinstance(structured, dict) else ""
+            if kind in {"task_summary", "workspace_note"}:
+                # Saved summaries and notes are durable memory; a small boost
+                # keeps them visible above unrelated verified chatter.
+                weight += .08
             results.append({
                 "id": key,
                 "content": payload["content"],
@@ -892,6 +974,8 @@ class MemoryGateway:
                 "score": score * weight,
                 "confidence": payload["confidence"],
                 "verification": payload["verification"],
+                "kind": kind,
+                "structured": structured if isinstance(structured, dict) else None,
                 "content_hash": payload["content_hash"],
                 "provenance": payload["provenance"],
             })
@@ -911,6 +995,11 @@ class MemoryGateway:
         if identifiers:
             stats["unique_candidate_count"] = len(ranks)
             stats["candidate_rows_fetched"] = len(eligible)
+        stats["relevance_filtered_count"] = relevance_filtered
+        stats["discriminative_tokens"] = sorted(
+            token for token, count in token_document_counts.items()
+            if count <= rare_limit
+        )
         return {
             "results": selected,
             "issues": issues,
@@ -966,6 +1055,16 @@ class MemoryGateway:
                            (json.dumps(payload), row["id"]))
                 self._delete_lexical(db, row["id"])
                 self.audit(db, "source.deleted", row["id"])
+            for table, statement, args in (
+                ("ingestion_outbox",
+                 "DELETE FROM ingestion_outbox WHERE source=? AND json_extract(body,'$.namespace')=? AND json_extract(body,'$.principal')=?",
+                 (source, namespace, principal)),
+                ("source_heads",
+                 "DELETE FROM source_heads WHERE namespace=? AND principal=? AND source=?",
+                 (namespace, principal, source)),
+            ):
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                    db.execute(statement, args)
         for row in rows:
             self.backend.request("POST", f"/collections/{row['collection']}/points/delete?wait=true",
                                  json={"points": [row["id"]]})

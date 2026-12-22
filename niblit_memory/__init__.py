@@ -112,6 +112,25 @@ def _writable_path(filename: str, env_var: Optional[str] = None) -> str:
         return os.path.join(cwd, filename)
     return os.path.join(tempfile.gettempdir(), filename)
 
+
+def _event_cap() -> int:
+    try:
+        return max(10, int(os.environ.get("NIBLIT_MEMORY_MAX_EVENTS", "2000")))
+    except (TypeError, ValueError):
+        return 2000
+
+
+def _trim_events(data: Dict[str, Any]) -> int:
+    """Keep only the newest N events so the memory snapshot stays bounded."""
+    events = data.get("events")
+    if not isinstance(events, list):
+        return 0
+    excess = len(events) - _event_cap()
+    if excess > 0:
+        del events[:excess]
+        return excess
+    return 0
+
 # ───────── Improvement Imports ─────────
 try:
     from modules.circuit_breaker import CircuitBreaker
@@ -1048,12 +1067,20 @@ class ReplaySafePersistenceHooks:
         return updated
 
 
+def _memory_commit_interval() -> float:
+    try:
+        return max(0.05, min(60.0, float(os.environ.get('NIBLIT_MEMORY_COMMIT_INTERVAL', '5.0'))))
+    except (TypeError, ValueError):
+        return 5.0
+
+
 class AtomicCommitManager:
     """Crash-safe atomic JSON commit manager with WAL-style rotations."""
 
     def __init__(self, *, encoding: str = "utf-8") -> None:
         self.encoding = encoding
         self._write_lock = threading.RLock()
+        self._last_backup_ts = 0.0
 
     def _path_lock(self, path: str) -> threading.RLock:
         return _get_path_write_lock(path)
@@ -1136,14 +1163,18 @@ class AtomicCommitManager:
     ) -> Dict[str, Any]:
         lock = self._path_lock(path)
         with lock:
-            serialized = json.dumps(payload, indent=4, ensure_ascii=False)
-            # Validate serialised output before touching disk.
-            json.loads(serialized)
+            serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
             if backup_path and os.path.exists(path):
                 try:
-                    self._copy_atomic(path, backup_path)
-                except Exception as exc:
-                    _kdb_log.debug("KnowledgeDB backup snapshot copy failed: %s", exc)
+                    backup_every = max(0.0, float(os.environ.get('NIBLIT_MEMORY_BACKUP_SECONDS', '300')))
+                except (TypeError, ValueError):
+                    backup_every = 300.0
+                if backup_every <= 0.0 or time.time() - self._last_backup_ts >= backup_every:
+                    try:
+                        self._copy_atomic(path, backup_path)
+                        self._last_backup_ts = time.time()
+                    except Exception as exc:
+                        _kdb_log.debug("KnowledgeDB backup snapshot copy failed: %s", exc)
             self._atomic_write_text(path, serialized)
             if snapshot_path and snapshot_write_enabled:
                 try:
@@ -1468,12 +1499,23 @@ class SaveDebounceController:
         self._last_commit = 0.0
         self._lock = threading.Lock()
 
-    def wait_turn(self, stop_event: threading.Event) -> None:
+    def wait_turn(self, stop_event: threading.Event, wake_event: Optional[threading.Event] = None) -> None:
         with self._lock:
             elapsed = time.time() - self._last_commit
             wait_for = max(0.0, self.debounce_seconds - elapsed)
-        if wait_for > 0:
-            stop_event.wait(wait_for)
+        if wait_for <= 0:
+            return
+        deadline = time.monotonic() + wait_for
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or stop_event.is_set():
+                return
+            step = min(remaining, 0.25)
+            if wake_event is not None:
+                if wake_event.wait(step):
+                    return
+            elif stop_event.wait(step):
+                return
 
     def mark_commit(self) -> None:
         with self._lock:
@@ -1641,6 +1683,7 @@ class RuntimePersistenceCoordinator:
         self._condition = threading.Condition()
         self._commit_lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._flush_now = threading.Event()
         self._persistence_manager = persistence_manager
         self._last_save_duration_ms = 0.0
         self._worker = threading.Thread(
@@ -1694,7 +1737,8 @@ class RuntimePersistenceCoordinator:
             if self._stop_event.is_set():
                 break
             try:
-                self.debounce.wait_turn(self._stop_event)
+                self.debounce.wait_turn(self._stop_event, self._flush_now)
+                self._flush_now.clear()
                 with self._commit_lock:
                     self._commit_snapshot()
                 self._notify_committed()
@@ -1703,6 +1747,7 @@ class RuntimePersistenceCoordinator:
 
     def flush(self, timeout: float = 10.0) -> None:
         target = self.request_save()
+        self._flush_now.set()
         deadline = time.time() + max(0.1, timeout)
         while time.time() < deadline:
             if self.mutation_queue.committed_version() >= target:
@@ -1834,7 +1879,7 @@ class KnowledgeDB:
                 backup_path=self.backup_path,
                 snapshot_path=self.snapshot_path,
                 payload_supplier=self._snapshot_for_persistence,
-                debounce_seconds=max(0.05, min(float(self.autosave_interval) / 20.0, 2.0)),
+                debounce_seconds=_memory_commit_interval(),
                 qdrant_sync_enabled=False,
                 snapshot_write_enabled=False,
             )
@@ -1844,7 +1889,7 @@ class KnowledgeDB:
                 backup_path=self.backup_path,
                 snapshot_path=self.snapshot_path,
                 payload_supplier=self._snapshot_for_persistence,
-                debounce_seconds=max(0.05, min(float(self.autosave_interval) / 20.0, 2.0)),
+                debounce_seconds=_memory_commit_interval(),
                 qdrant_sync_enabled=False,
                 snapshot_write_enabled=False,
             )
@@ -1990,6 +2035,7 @@ class KnowledgeDB:
                             }
                         )
                 self.data[key] = clean_items
+            _trim_events(self.data)
         _kdb_log.info("KnowledgeDB loaded from %s", source)
 
     def _load(self) -> None:
@@ -2086,22 +2132,23 @@ class KnowledgeDB:
         # Route lifecycle/internal runtime events to the runtime JSONL log
         # instead of storing them in KnowledgeDB. This preserves the data
         # but keeps KnowledgeDB focused on structured knowledge.
-        try:
-            if isinstance(text, str) and "[Lifecycle]" in text and getattr(self, "persistence_manager", None) is not None:
-                try:
-                    runtime_path = os.path.join(self.persistence_manager.logs_dir, "runtime.jsonl")
-                    self.persistence_manager.append_jsonl_record(runtime_path, entry)
-                    _kdb_log.info("[Lifecycle Routed] %s", text)
-                    return
-                except Exception:
-                    # Fall back to storing in-memory if runtime log write fails
-                    pass
-        except Exception:
-            pass
+        # Lifecycle heartbeat lines are runtime log lines, not knowledge.
+        # They always go to runtime.jsonl beside the memory file, never into
+        # the knowledge store, so they cannot trigger a full snapshot commit.
+        if isinstance(text, str) and "[Lifecycle]" in text:
+            try:
+                runtime_path = os.path.join(os.path.dirname(os.path.abspath(self.path)), "runtime.jsonl")
+                with open(runtime_path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                _kdb_log.debug("[Lifecycle Routed] %s", text)
+                return
+            except Exception:
+                pass
 
         with self.lock:
             self.data.setdefault("events", [])
             self.data["events"].append(entry)
+            _trim_events(self.data)
         _kdb_log.info("[Event] %s", text)
         self._save(blocking=False)
 
@@ -2641,6 +2688,10 @@ class KnowledgeDB:
             if idx is None:
                 return False
             self.data["facts"].pop(idx)
+            try:
+                self._remove_relationships_for_fact(key)
+            except Exception:
+                pass
         self._save(blocking=False)
         _kdb_log.info("KnowledgeDB: deleted fact key=%r", key)
         return True
@@ -3618,12 +3669,25 @@ class NiblitMemory:
     def log_event(self, text):
         """Log an event with timestamp."""
         try:
+            entry = {
+                "time": datetime.now(timezone.utc).isoformat(),
+                "event": text,
+            }
+            # Lifecycle heartbeat lines are runtime log lines, not knowledge.
+            # They go to runtime.jsonl beside the memory file and never touch
+            # the knowledge store, so they cannot trigger a full snapshot.
+            if isinstance(text, str) and "[Lifecycle]" in text:
+                try:
+                    runtime_path = os.path.join(os.path.dirname(os.path.abspath(self.filename)), "runtime.jsonl")
+                    with open(runtime_path, "a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                    return
+                except Exception:
+                    pass
             with self.lock:
                 self.state.setdefault("events", [])
-                self.state["events"].append({
-                    "time": datetime.now(timezone.utc).isoformat(),
-                    "event": text,
-                })
+                self.state["events"].append(entry)
+                _trim_events(self.state)
             log.info(f"[Event] {text}")
             self.save()
 

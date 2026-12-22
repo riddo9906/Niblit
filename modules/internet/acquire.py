@@ -301,7 +301,10 @@ def _extract_html(resource: FetchedResource, *, max_passages: int) -> ExtractedD
         if parent is not None:
             parent.remove(bad)
     for comment in document.xpath("//comment()"):
-        comment.getparent().remove(comment)
+        # A comment can sit at the document root, where getparent() is None.
+        parent = comment.getparent()
+        if parent is not None:
+            parent.remove(comment)
 
     root = document.xpath("//main") or document.xpath("//article") or document.xpath("//body")
     passages: list[dict[str, Any]] = []

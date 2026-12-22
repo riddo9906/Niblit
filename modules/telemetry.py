@@ -73,19 +73,81 @@ def capture_path() -> str:
     return (os.getenv("NIBLIT_TRACE_JSONL") or "").strip()
 
 
-class JsonlSpanExporter:
-    """Append-only newline-delimited JSON span exporter."""
+DEFAULT_JSONL_MAX_BYTES = 64 * 1024 * 1024
+DEFAULT_JSONL_BACKUPS = 2
 
-    def __init__(self, path: str) -> None:
+
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value >= minimum else default
+
+
+def jsonl_max_bytes() -> int:
+    """Size at which the active span capture file rotates (default 64 MB)."""
+    return _env_int("NIBLIT_TRACE_JSONL_MAX_BYTES", DEFAULT_JSONL_MAX_BYTES)
+
+
+def jsonl_backups() -> int:
+    """Number of rotated span capture files to keep (default 2)."""
+    return _env_int("NIBLIT_TRACE_JSONL_BACKUPS", DEFAULT_JSONL_BACKUPS)
+
+
+class JsonlSpanExporter:
+    """Append-only newline-delimited JSON span exporter with size rotation.
+
+    When the active file reaches ``max_bytes``, it is renamed to ``.1`` and a
+    fresh active file is started. Older backups shift upward; the oldest backup
+    is removed only when a new rotation needs the slot, and that removal is
+    logged so it is not silent. No spans are truncated in place.
+    """
+
+    def __init__(self, path: str, *, max_bytes: int | None = None,
+                 backups: int | None = None) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.max_bytes = max(1, int(max_bytes)) if max_bytes is not None else jsonl_max_bytes()
+        self.backups = max(1, int(backups)) if backups is not None else jsonl_backups()
         self._lock = threading.Lock()
+
+    def _backup_path(self, index: int) -> Path:
+        return self.path.with_name(f"{self.path.name}.{index}")
+
+    def _rotate(self) -> None:
+        oldest = self._backup_path(self.backups)
+        if oldest.exists():
+            try:
+                oldest.unlink()
+                logger.info("Span capture backup rotated out: %s", oldest)
+            except OSError as exc:
+                logger.warning("Could not remove old span backup %s: %s", oldest, exc)
+                return
+        for index in range(self.backups - 1, 0, -1):
+            source = self._backup_path(index)
+            if source.exists():
+                os.replace(source, self._backup_path(index + 1))
+        if self.path.exists():
+            os.replace(self.path, self._backup_path(1))
+        logger.info("Rotated span capture %s at %d bytes", self.path, self.max_bytes)
+
+    def _maybe_rotate(self) -> None:
+        try:
+            if self.path.exists() and self.path.stat().st_size >= self.max_bytes:
+                self._rotate()
+        except OSError as exc:
+            logger.warning("Span capture rotation check failed: %s", exc)
 
     def export(self, spans: Any) -> Any:
         from opentelemetry.sdk.trace.export import SpanExportResult
 
         try:
             with self._lock:
+                self._maybe_rotate()
                 with open(self.path, "a", encoding="utf-8") as handle:
                     for span in spans:
                         handle.write(json.dumps(json.loads(span.to_json()),

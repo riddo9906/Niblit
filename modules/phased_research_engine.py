@@ -830,10 +830,10 @@ class PhasedResearchEngine:
             'gap':'Acquire source-backed observations' if not prior['facts'] else 'Revalidate prior source observations'}
         if discover and not receipt['unresolved'] and calls and not stopped():
             query=objective+' site:'+sorted(approved)[0]
-            result=self._learning_tool(loop,'web_search',{'query':query,'max_results':8},control)
+            result=self._learning_tool(loop,'web_search',{'query':query,'objective':objective,'max_results':8},control)
             receipt['research_calls']+=1
             if result.get('status')=='cancelled':receipt['research_calls']-=1
-            receipt['tool_calls'].append({'tool':'web_search','arguments':{'query':query,'max_results':8},
+            receipt['tool_calls'].append({'tool':'web_search','arguments':{'query':query,'objective':objective,'max_results':8},
                 'status':result.get('status'),'duration_ms':result.get('duration_ms'),
                 'permission_decision':'passed_or_not_required' if result.get('status')=='success' else 'denied_or_unavailable'})
             receipt['discovery'] = result.get('result') or {'error':'search_unavailable'}

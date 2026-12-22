@@ -2724,10 +2724,6 @@
             "line": 1460
           },
           {
-            "file": "mcp/server.py",
-            "line": 100
-          },
-          {
             "file": "modules/autonomous_learning_engine.py",
             "line": 4236
           },

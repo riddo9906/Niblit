@@ -1,5 +1,7 @@
 # Phase 6 architecture and migration inventory
 
+> Historical discovery record (25 October 2026). Canonical memory is now the memory desk ledger on 8772 through `modules.memory_api.MemoryStoreAPI`; `niblit_memory`/KnowledgeDB, fused SQLite and data SQLite are compatibility snapshots. See `MEMORY_STRUCTURE.md`.
+
 Discovery recorded before implementation, 25 October 2026.
 
 ## Preserved baseline

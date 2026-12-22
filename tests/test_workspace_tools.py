@@ -593,3 +593,13 @@ def test_spreadsheet_capability_is_retrieved_for_schedule_intents(query):
         dict(loop._schemas),
     )
     assert "workspace_write_spreadsheet" in selected
+
+
+def test_workspace_write_pdf_has_mutation_metadata_and_permission_action():
+    from modules.core_tool_runtime import (
+        COMMAND_PERMISSION_ACTIONS, GOVERNED_COMMAND_METADATA,
+    )
+    meta = GOVERNED_COMMAND_METADATA["workspace_write_pdf"]
+    assert meta["side_effect_level"] == "mutation"
+    assert meta["requires_authorization"] is True
+    assert COMMAND_PERMISSION_ACTIONS["workspace_write_pdf"] == "command.workspace_write"

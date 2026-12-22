@@ -1,0 +1,223 @@
+{
+  "contract": "niblit.agent-harness/1",
+  "version": 1,
+  "description": "One registry of selectable agent harnesses. Every harness (local GGUF, Freebuff, Antigravity, Codex/OpenAI, Claude Code) shares the same Niblit architecture: one governed executor, one approval store, one memory API with provenance, one prompt assembler, one shared workspace, one roadmap doc and the Core-owned agent collaboration room. This file holds connection facts only. Credentials are referenced by file path and never stored inline.",
+  "shared": {
+    "workspace_id": "chat",
+    "root_id": "niblit-workspace",
+    "roadmap_filename": "ROADMAP.md",
+    "roadmap_source": "docs/SHARED_AGENT_ROADMAP.md",
+    "collab_room": "agent-collab",
+    "collab_scope": "niblit.collab",
+    "memory_namespace_env": "NIBLIT_MEMORY_LAB_NAMESPACE",
+    "memory_namespace_default": "desktop",
+    "memory_principal_env": "NIBLIT_MEMORY_LAB_PRINCIPAL",
+    "memory_principal_default": "desktop_operator",
+    "executor": "modules.core_tool_runtime.LlmToolLoop",
+    "approval_store": "modules.approval_authority",
+    "policy": "contracts/governance/layer8-policy.v1.json",
+    "prompt_assembler": "modules.chat_prompt.build_chat_prompt"
+  },
+  "tool_surfaces": {
+    "shared_agent_v1": {
+      "description": "The shared governed tool surface every agent-capable harness and local GGUF model receives through Core's one tool loop. Reads run directly; CLI commands pass Layer 8 policy and need a one-time operator approval from the single Core approval store.",
+      "tools": [
+        "workspace_list",
+        "workspace_search",
+        "workspace_read",
+        "workspace_inspect_python",
+        "workspace_write",
+        "workspace_edit",
+        "run_tests",
+        "memory_map",
+        "memory_remember",
+        "mcp_desktop_run_bounded_command"
+      ]
+    }
+  },
+  "harnesses": {
+    "local": {
+      "display_name": "Local GGUF (llama.cpp / Ollama)",
+      "kind": "local_model",
+      "enabled": true,
+      "execution": "core_governed_loop",
+      "description": "Local GGUF models served on this PC by the managed llama.cpp Vulkan runtime and by the local inference layer (llama.cpp / Ollama). Models run inside Core's one governed tool loop with the shared agent tool surface, prompt assembler, memory API and shared workspace.",
+      "account": "local-only; no external account",
+      "credentials_file": null,
+      "launch": {
+        "mode": "core_governed_loop",
+        "note": "No separate CLI launch: Core starts the model call through the selected local backend."
+      },
+      "models": {
+        "mode": "discovered",
+        "sources": [
+          {
+            "id": "managed_llamacpp",
+            "kind": "cloud_health",
+            "endpoint_env": "NIBLIT_CLOUD_SERVER_URL",
+            "endpoint_default": "http://127.0.0.1:8791",
+            "health_path": "/health",
+            "transport": "core_loop_default"
+          },
+          {
+            "id": "local_inference",
+            "kind": "local_inference_layer",
+            "backends": [
+              "llamacpp",
+              "ollama"
+            ],
+            "transport": "local_inference_layer",
+            "api_key_file_env": "NIBLIT_PORTAL_GGUF_KEY_FILE",
+            "api_key_file_default": "runtime/client-portal/gguf-api-key"
+          }
+        ],
+        "default_model": "qwen2.5-coder-3b",
+        "limits": {
+          "chat_max_params_b": 4,
+          "hard_max_params_b": 8
+        }
+      },
+      "tool_surface": "shared_agent_v1",
+      "shared": {
+        "workspace": true,
+        "roadmap": "ROADMAP.md",
+        "memory_api": true,
+        "collab_room": "agent-collab"
+      },
+      "notes": "Model tier is derived from the parameter count in the model id. chat <= 4B, hard <= 8B, larger is refused as above the local ceiling. The local inference layer's own contract is niblit.inference-harness/1."
+    },
+    "freebuff": {
+      "display_name": "Freebuff Desktop",
+      "kind": "external_agent",
+      "enabled": true,
+      "execution": "desktop_client_via_niblit_mcp",
+      "description": "Freebuff Desktop runs on this PC and reaches Niblit through the Niblit MCP gateway profiles. Its model, tools and approval behaviour stay in Freebuff; every Niblit capability it calls is authenticated and governed by Core.",
+      "account": "Freebuff Desktop account on this PC",
+      "credentials_file": null,
+      "config_file": "~/.freebuff/mcp.json",
+      "detect": "freebuff_mcp_json",
+      "recommended_profile": "freebuff.engineering_operator",
+      "readonly_profile": "freebuff.agent",
+      "launch": {
+        "mode": "desktop_app",
+        "command": null,
+        "note": "The desktop app is launched by Riyaad, not by Core. Core does not spawn or drive it."
+      },
+      "models": {
+        "mode": "provider_managed",
+        "available_models": [
+          "efficient",
+          "balanced",
+          "powerful",
+          "DeepSeek V4.1 Flash",
+          "DeepSeek V4.1 Flash Slow"
+        ],
+        "default_model": "efficient",
+        "note": "Models and presets offered by Freebuff Desktop. Niblit records the choice and hands the work to Freebuff; Freebuff runs it. Ask has its usual Freebuff hours limits."
+      },
+      "tool_surface": "niblit_mcp_profile",
+      "shared": {
+        "workspace": true,
+        "roadmap": "ROADMAP.md",
+        "memory_api": true,
+        "collab_room": "agent-collab"
+      },
+      "notes": "The local MCP config already contains an enabled server whose configKey is 'niblit mcp'. The engineering_operator profile exposes jailed desktop tools and the shared guff tools; every mutation needs a Core one-time operator approval. The readonly freebuff.agent profile exposes niblit.read tools only."
+    },
+    "antigravity": {
+      "display_name": "Antigravity (Google)",
+      "kind": "external_agent",
+      "enabled": true,
+      "execution": "desktop_client_via_niblit_mcp",
+      "description": "Antigravity runs on this PC. To share Niblit's architecture it connects to the Niblit MCP gateway with an approved client profile, and reads the shared workspace roadmap.",
+      "account": "Google account on this PC",
+      "credentials_file": "~/.gemini/google_accounts.json",
+      "config_file": "~/.gemini/antigravity-cli",
+      "detect": "antigravity_mcp_dir",
+      "recommended_profile": "gemini.collaborator",
+      "launch": {
+        "mode": "desktop_app",
+        "command": null,
+        "note": "The Antigravity app is launched by Riyaad, not by Core. Core does not spawn or drive it."
+      },
+      "models": {
+        "mode": "provider_managed",
+        "note": "Antigravity chooses its own models; Niblit does not route them."
+      },
+      "tool_surface": "niblit_mcp_profile",
+      "shared": {
+        "workspace": true,
+        "roadmap": "ROADMAP.md",
+        "memory_api": true,
+        "collab_room": "agent-collab"
+      },
+      "notes": "The Antigravity CLI directory exists on this PC, but no Niblit MCP server entry was found in its config, so the registry reports mcp_not_configured until Riyaad adds the Niblit MCP entry."
+    },
+    "codex": {
+      "display_name": "Codex / OpenAI",
+      "kind": "external_agent",
+      "enabled": true,
+      "execution": "desktop_client_via_niblit_mcp",
+      "description": "Codex Desktop/CLI runs on this PC. It already has a Niblit MCP server entry in its own config, so its model can use Niblit's governed tools, memory and collab room during a task.",
+      "account": "OpenAI/Codex account on this PC",
+      "credentials_file": "~/.codex/auth.json",
+      "config_file": "~/.codex/config.toml",
+      "detect": "codex_toml",
+      "recommended_profile": "chatgpt.user",
+      "launch": {
+        "mode": "desktop_app",
+        "command": null,
+        "note": "The Codex app is launched by Riyaad, not by Core. Core does not spawn or drive it."
+      },
+      "models": {
+        "mode": "provider_managed",
+        "note": "Codex chooses its own model (currently configured to a local Ollama model via its own openai_base_url); Niblit does not route it."
+      },
+      "tool_surface": "niblit_mcp_profile",
+      "shared": {
+        "workspace": true,
+        "roadmap": "ROADMAP.md",
+        "memory_api": true,
+        "collab_room": "agent-collab"
+      },
+      "notes": "Detected [mcp_servers.niblit_mcp] in ~/.codex/config.toml. Its OAuth token must include the needed scopes (including niblit.collab for the collab room)."
+    },
+    "claude-code": {
+      "display_name": "Claude Code",
+      "kind": "external_agent",
+      "enabled": true,
+      "execution": "desktop_client_via_niblit_mcp",
+      "description": "Claude Code runs on this PC. It joins Niblit's shared architecture through the Niblit MCP gateway (profile claude-svc-01) and the shared workspace roadmap.",
+      "account": "Claude account on this PC",
+      "credentials_file": "~/.claude/.credentials.json",
+      "config_file": "~/.claude.json",
+      "detect": "claude_mcp_json",
+      "recommended_profile": "claude-svc-01",
+      "launch": {
+        "mode": "desktop_app",
+        "command": null,
+        "note": "Claude Code is launched by Riyaad, not by Core. Core does not spawn or drive it."
+      },
+      "models": {
+        "mode": "provider_managed",
+        "note": "Claude Code chooses its own models; Niblit does not route them."
+      },
+      "tool_surface": "niblit_mcp_profile",
+      "shared": {
+        "workspace": true,
+        "roadmap": "ROADMAP.md",
+        "memory_api": true,
+        "collab_room": "agent-collab"
+      },
+      "notes": "Detected mcpServers in ~/.claude.json: desktop-commander and niblit (http://127.0.0.1:8811/mcp). Profile claude-svc-01 has the collab and shared tools. The public connector route is https://niblit.tail9bfde8.ts.net/mcp.",
+      "local_mcp_url": "http://127.0.0.1:8811/mcp",
+      "public_connector_url": "https://niblit.tail9bfde8.ts.net/mcp",
+      "connector": {
+        "local_url": "http://127.0.0.1:8811/mcp",
+        "public_url": "https://niblit.tail9bfde8.ts.net/mcp",
+        "profile": "claude-svc-01",
+        "note": "Claude Code uses the local gateway 8811. claude.ai custom connector uses the public 443 route; the gateway accepts the portless Host header."
+      }
+    }
+  }
+}
