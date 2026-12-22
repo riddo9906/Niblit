@@ -1,39 +1,48 @@
 # Niblit memory structure
 
-Updated 25 October 2026.
+Updated 17 December 2026.
 
 ## Storage responsibilities
 
 | Layer | Implementation | Responsibility |
 | --- | --- | --- |
-| Canonical knowledge | `niblit_memory.KnowledgeDB` | Facts, preferences, events, learning records, relationships; JSON persistence through its coordinator |
-| Compatibility facade | `niblit_memory.NiblitMemory` | Legacy memory API; shares canonical state, lock, and writer when configured for the same file |
-| Chat history | `modules.llm_chat_memory.LLMChatMemory` | Durable user/assistant exchanges in SQLite across application restarts |
+| Canonical memory store | Memory desk ledger on 8772 (`runtime/memory-framework/ledger.sqlite3`) | The one memory store: records, provenance, lexical index, durable outbox, Qdrant projections and audit |
+| One memory API | `modules.memory_api.MemoryStoreAPI` and memory desk routes `/api/memory/*` | Write, read, search and cascade delete with provenance (`source`, `request_id`, `model`, timestamps) |
+| Chat transcript | `modules.llm_chat_memory.LLMChatMemory` (`llm_chat_history.sqlite`) | UI transcript only; `store_meta.role = ui_transcript_only`, never treated as memory by the API |
+| Legacy compatibility stores | `niblit_memory.json`, `niblit_fused.sqlite`, `niblit_data.sqlite` | Migration snapshots/read compatibility; cascade delete removes matching legacy copies and reports counts |
 | Context selection | `modules.memory_context.select_recent_messages` | Pure rules for selecting recent conversation context; no database or inference access |
 | Unified cognitive memory | `niblit_memory.unified_memory_engine.UnifiedMemoryEngine` | Category-specific in-process recall, importance, anchor protection, and forwarding to knowledge/governed memory |
-| Semantic retrieval | Fused memory and governed Qdrant memory | Vector retrieval and governed records; optional backend availability is separate from chat persistence |
+| Semantic retrieval | Ledger gateway with Qdrant projections | Vector retrieval and governed records; optional backend availability is separate from transcript persistence |
 | Graph memory | Existing cognitive memory and graph-scoring modules | Structured concept relationships and retrieval-backed reasoning |
 
-## Write ownership
+## Write ownership and cascade delete
 
-KnowledgeDB owns the canonical JSON snapshot. A NiblitMemory facade configured
-for that same path shares its dictionary and lock and delegates saves to the
-existing persistence coordinator. This prevents two independent snapshots
-from overwriting each other's updates. A facade explicitly configured for a
-different file keeps independent storage and uses the existing atomic commit
-manager. An invalid snapshot is serialized before replacing existing data.
+All new memory writes go through `MemoryStoreAPI.write`, which writes one
+idempotent ledger record keyed by `request_id` with provenance (`source`,
+`request_id`, `model`, `created_at`, `observed_at`, `updated_at`). Completed chat
+turns call the same API through the memory desk `/api/local-tutor/chat-turn`
+route. Reads and searches use the same ledger and return provenance.
 
-Unified semantic writes use the actual `add_fact` API. The previous adapter
-checked for a nonexistent `store_fact` method and silently skipped those writes.
-Memory IDs now incorporate full content, rather than only its first 120
-characters. Repeated records retain accumulated tags and gain in-process
-anchor protection when pinned or promoted above the importance threshold.
+`MemoryStoreAPI.delete` deletes by record id or request id. It revokes the
+ledger record/lexical entries, removes outbox and source-head rows for that
+source, removes the Qdrant projection, and cascades matching copies out of the
+legacy JSON, fused SQLite and data SQLite stores. It returns per-store removed
+counts, projection status and remaining orphan counts. `llm_chat_history.sqlite`
+rows are retained because that file is the UI transcript, marked
+`ui_transcript_only`.
 
-This change does not rename or migrate existing memory files and does not
-provide cross-process JSON coordination. Historical records already lost by
-the earlier prefix collision cannot be reconstructed from the in-process cache.
+The original KnowledgeDB JSON, fused SQLite and data SQLite files remain as
+compatibility migration snapshots. The migration on 17 December 2026 backed up
+every store, left all legacy rows in place and queued 6,774 missing rows into
+the canonical ledger outbox. Lifecycle log events and fact relationship indexes
+remain historical legacy data, not memory records. Core still has legacy writer
+paths for compatibility until the restart window switches all readers/writers
+to the memory API.
 
 ## Conversation continuity
+
+The transcript database is UI-only. It is marked in `store_meta` with
+`role=ui_transcript_only` and `is_memory_store=false`.
 
 Completed turns use `add_exchange(user, assistant)`: both messages commit in a
 single SQLite transaction, or neither does. Dashboard file-question responses,

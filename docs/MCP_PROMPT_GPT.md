@@ -49,9 +49,11 @@ capability (desktop, research, Lean analysis, task engine, …)
   key file (`NIBLIT_MCP_SERVICE_CONTROL_KEY_FILE`). It must never expose a
   second policy layer.
 * `modules/mcp_server.py` is the older in-process Core MCP handler (Flask/FastAPI
-  routes, stdio). It is not the GPT connector; do not add policy there.
-* `mcp/server.py` is the local repo-insight MCP helper (read/scan/memory).
-  It is a developer utility, not an external surface.
+  routes only). Its standalone stdio and standalone HTTP entry points were removed
+  and refuse to run with `legacy_stdio_mcp_removed`; use the governed gateway on
+  8794. Do not add policy there.
+* `mcp/server.py` was an unauthenticated local repo-insight helper (read/scan/memory).
+  It is removed; do not restore it.
 
 ## 3. Authentication and OAuth
 
@@ -74,11 +76,19 @@ capability (desktop, research, Lean analysis, task engine, …)
 
 ## 4. Tool surface
 
-`config/external_exposure.json` is the complete external surface. The gateway
-publishes exactly the entries in that file (18 Niblit tools + 4 desktop tools +
-5 BountyForge tools), and `tests/test_external_tool_surface_r27.py` checks the
-three views agree: exposure config, Core's governed schemas (captured fixture)
-and the gateway's published signatures.
+`config/external_exposure.json` is the complete external surface. The full
+gateway publishes exactly the entries in that file (55 entries: the prior
+surface plus 10 read-only Desktop Commander tools, `desktop_commander_*`,
+3 bounded live desktop view reads, 3 read-only jailed desktop helpers, and 8 governed jailed MCP desktop mutations),
+and `tests/test_external_tool_surface_r27.py` checks the three views agree:
+exposure config, Core's governed schemas (captured fixture) and the gateway's
+published signatures. The dedicated Buffy profile (`buffy.agent`, 41 tools,
+gateway `buffy_mcp` on `http://127.0.0.1:8806/mcp`, bearer token file
+`D:/NiblitAIOS/secrets/buffy.token`) contains reads plus the eight governed
+jailed desktop mutations; every mutation needs a Core one-time human operator
+approval with a diff preview shown on the Tauri `/approvals` page and backups saved under
+`D:/NiblitAIOS/runtime-state/buffy-backups/<date>/`. `tests/test_buffy_mcp_access.py`
+checks its policy, gateway surface, approval flow and audit path.
 
 ### Read-only (no approval)
 
@@ -96,8 +106,13 @@ and the gateway's published signatures.
 | `niblit_security_audit_*` | audit tools | heuristic, no code execution |
 | `desktop_list_dir` | `mcp_desktop_list_dir` | jail-only, sensitive names refused |
 | `desktop_read_file` | `mcp_desktop_read_file` | jail-only, bounded, binary refused |
+| `desktop_search_content` | `mcp_desktop_search_content` | jail-only, bounded files/matches/result size, secrets skipped |
+| `desktop_read_multiple_files` | `mcp_desktop_read_multiple_files` | jail-only, bounded batch, secrets and binary refused |
+| `desktop_file_metadata` | `mcp_desktop_file_metadata` | jail-only, size/timestamps/kind/bounded SHA-256 |
 | `bountyforge_doctor` | `mcp_bountyforge_doctor` | real `bfg doctor --json`, read-only |
 | `bountyforge_ledger_status` | `mcp_bountyforge_ledger_status` | ledger summary only |
+| `desktop_commander_*` (10 reads) | `desktop_get_overview` … `desktop_inspect_window` | read-only Desktop Commander gateway tools; no write/edit/create_directory/run_command |
+| `niblit_live_desktop_state` / `_overlay` / `_frame` | `mcp_live_desktop_state` / `_overlay` / `_frame` | gateway-local bounded reads of existing `/api/ndc/live/state`, `/overlay`, `/frame`; no lease, no `/control`, no input, no session termination; every call audited |
 
 ### Approval-gated
 
@@ -107,7 +122,14 @@ and the gateway's published signatures.
 | `niblit_create_task` | task engine | proposal only; nothing runs |
 | `niblit_request_engineering_change` | task engine | operator authorization |
 | `niblit_pause_task` / `niblit_cancel_task` | task engine | owner or operator |
-| `desktop_write_file` | `mcp_desktop_write_file` | permission grant **and** one-time `approval_id` |
+| `desktop_write_file` | `mcp_desktop_write_file` | permission grant **and** one-time `approval_id` (Buffy: handler mints a Core pending approval, bound to principal/tool/workspace/target/content digest, decidable at `/control/approvals/agent-tools/{id}/decision` and the `/approvals` page) |
+| `desktop_edit_file` | `mcp_desktop_edit_file` | same; approval bound to target path and old/new/result SHA-256 |
+| `desktop_create_directory` | `mcp_desktop_create_directory` | same; approval bound to target path |
+| `desktop_delete_file` | `mcp_desktop_delete_file` | same; approval bound to target path and kind (`file` or `empty_directory`); file is backed up first |
+| `desktop_restore_backup` | `mcp_desktop_restore_backup` | same; restores a recorded backup to its original path; current target is backed up first |
+| `desktop_apply_changes` | `mcp_desktop_apply_changes` | same; binds every target path and write/edit digest; all-or-nothing, backs up every touched file |
+| `desktop_move_file` | `mcp_desktop_move_file` | same; refuses existing destination unless `overwrite=true`; backs up source and existing target |
+| `desktop_copy_file` | `mcp_desktop_copy_file` | same; refuses existing destination unless `overwrite=true`; backs up existing target |
 | `desktop_run_bounded_command` | `mcp_desktop_run_bounded_command` | permission grant **and** one-time `approval_id` |
 | `bountyforge_workspace_clean` | `mcp_bountyforge_workspace_clean` | permission grant **and** one-time `approval_id` |
 | `bountyforge_package` | `mcp_bountyforge_package` | permission grant **and** one-time `approval_id` |
@@ -136,9 +158,9 @@ Core maps each tool to fixed argv (`doctor --json`, `ledger stats --json`,
 
 ## 6. Desktop tool contract (MCP names)
 
-All four are **MCP tool names**; Core capability ids are namespaced
-`mcp_desktop_*` so they never collide with the broader internal Desktop
-Commander (`desktop_write_file` etc. on the local loop).
+All are **MCP tool names**; Core capability ids are namespaced `mcp_desktop_*`
+so they never collide with the broader internal Desktop Commander
+(`desktop_write_file` etc. on the local loop).
 
 `desktop_list_dir(path, limit=200)`
 - `read_only: true`, `side_effect_level: "NONE"`.
@@ -148,11 +170,65 @@ Commander (`desktop_write_file` etc. on the local loop).
 - `read_only: true`, `side_effect_level: "NONE"`.
 - UTF-8 only, max 1 MiB, 200k chars returned, SHA-256 included; NUL/binary refused.
 
-`desktop_write_file(path, content, approval_id, mode="create"|"overwrite"|"append", create_dirs=false)`
+`desktop_search_content(path, query, max_files=200, max_matches=100, max_result_chars=20000, case_sensitive=false)`
+- `read_only: true`, `side_effect_level: "NONE"`.
+- Walks only inside the jail, skips sensitive names and binary files, and caps files scanned (1000), matches (500) and result size (40000 chars).
+
+`desktop_read_multiple_files(paths, max_bytes_per_file=65536)`
+- `read_only: true`, `side_effect_level: "NONE"`.
+- Up to 20 jail files in one call; every path is validated before any file is read; secrets and binary files are refused.
+
+`desktop_file_metadata(path)`
+- `read_only: true`, `side_effect_level: "NONE"`.
+- Returns kind, size, timestamps and a SHA-256 for files up to 1 MiB; secrets and out-of-jail paths are refused.
+
+`desktop_write_file(path, content, approval_id?, mode="create"|"overwrite"|"append", create_dirs=false)`
 - `read_only: false`, `side_effect_level: "WORKSPACE_MUTATION"`,
   `approval_required: true`; scope `niblit.engineering`; role operator or
   engineering_operator; approval `operator`.
 - Atomic temp-file + `os.replace`; max 2 MiB; sensitive paths refused.
+- When called without `approval_id` in production, the handler mints a pending
+  Core approval bound to principal/tool/workspace/target/content digest and
+  returns `status: "approval_required"` with `approval_id`, `action_digest`,
+  `approval_expires_at` and `target_path`. Retrying the same call with the
+  approved `approval_id` consumes it once.
+
+`desktop_edit_file(path, old_string, new_string, replace_all=false, approval_id?, ...)`
+- Bounded UTF-8 find/replace inside the same jail; refuses binary, empty,
+  missing or ambiguous matches (unless `replace_all`); atomic temp-file write.
+- Approval binding covers target path, old/new/result SHA-256 and `replace_all`.
+
+`desktop_create_directory(path, approval_id?, ...)`
+- Creates one directory inside the jail (not existing file/dir; optional
+  parents allowed only inside the jail); approval bound to target path.
+
+`desktop_delete_file(path, approval_id?, ...)`
+- Deletes one file or one **empty** directory inside the jail; refuses jail
+  roots/ancestors, non-empty directories and missing paths; approval bound to
+  target path and kind. A deleted file is backed up first.
+
+`desktop_restore_backup(backup_id, approval_id?, ...)`
+- Restores a recorded Buffy backup to its original path inside the jail; the
+  current target is backed up first; approval bound to backup id, backup digest
+  and target path.
+
+`desktop_apply_changes(changes, approval_id?, ...)`
+- Applies up to 25 write/edit items in one request; the approval binds every
+  target path and every content or edit digest. All items are validated before
+  anything changes; one failed item changes no files and reports its index and
+  path. Every touched existing file is backed up.
+
+`desktop_move_file(path, destination, overwrite=false, create_dirs=false, approval_id?, ...)`
+`desktop_copy_file(path, destination, overwrite=false, create_dirs=false, approval_id?, ...)`
+- Both paths must be inside the jail. An existing destination is refused with
+  `target_exists` unless `overwrite=true`; an existing target is backed up
+  first. Move also backs up the source before it is removed.
+
+All approval-gated tools store a readable preview with the pending Core
+approval: a unified diff plus a summary line (new file, overwrite, edit or
+delete). The `/approvals` page shows that preview before Approve. Backups are
+saved under `D:/NiblitAIOS/runtime-state/buffy-backups/<date>/<id>.bak` with a
+JSON manifest, and the backup path is recorded in the tool result and audit row.
 
 `desktop_run_bounded_command(command_id, approval_id, argv=[], cwd="", timeout_seconds=30)`
 - `read_only: false`, `side_effect_level: "PROCESS_EXEC"`,
@@ -193,11 +269,24 @@ The resolved jail is reported by `python -m modules.mcp_desktop_tools status`.
 
 ```
 python -m modules.mcp_desktop_tools mint desktop_write_file --ttl 600
+python -m modules.mcp_desktop_tools mint desktop_edit_file
+python -m modules.mcp_desktop_tools mint desktop_create_directory
+python -m modules.mcp_desktop_tools mint desktop_delete_file
+python -m modules.mcp_desktop_tools mint desktop_restore_backup
+python -m modules.mcp_desktop_tools mint desktop_apply_changes
+python -m modules.mcp_desktop_tools mint desktop_move_file
+python -m modules.mcp_desktop_tools mint desktop_copy_file
 python -m modules.mcp_desktop_tools mint desktop_run_bounded_command
 python -m modules.mcp_desktop_tools status
 ```
 
-The id is bound to one tool, expires, and is deleted on first use. It is
+Pending requests for the four mutation tools also appear through
+`GET /control/approvals/agent-tools` and in `/control/approvals/overview` under
+`agent_tools`; the human operator approves or denies one with
+`POST /control/approvals/agent-tools/{approval_id}/decision`
+(`{"approve": true|false, "action_digest": "..."}`), also shown on the Tauri
+`/approvals` page. The id is bound to one tool, expires, and is consumed on
+first use. It is
 printed once to the operator's terminal and never logged or returned by a tool
 result. The governed permission store remains the primary authorization gate;
 the approval id is the second, explicit check for the external surface. A

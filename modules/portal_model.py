@@ -30,12 +30,12 @@ def factual_reply(content, facts):
 def settings():
     backend=os.environ.get('NIBLIT_PORTAL_MODEL_BACKEND','ollama')
     if backend not in {'ollama','local_gguf'}: raise ValueError('Unknown local model backend')
-    default='http://127.0.0.1:11434' if backend=='ollama' else 'http://127.0.0.1:8766'
+    default='http://127.0.0.1:11435' if backend=='ollama' else 'http://127.0.0.1:8766'
     name='NIBLIT_PORTAL_OLLAMA_URL' if backend=='ollama' else 'NIBLIT_PORTAL_GGUF_URL'
     endpoint=os.environ.get(name,default).rstrip('/')
     target=urlsplit(endpoint)
     allowed={'localhost','127.0.0.1','ollama'} if backend=='ollama' else {'localhost','127.0.0.1','host.docker.internal'}
-    port=11434 if backend=='ollama' else int(os.environ.get('NIBLIT_PORTAL_GGUF_PORT','8766'))
+    port=int(os.environ.get('NIBLIT_PORTAL_OLLAMA_PORT', str(target.port or 11435))) if backend=='ollama' else int(os.environ.get('NIBLIT_PORTAL_GGUF_PORT','8766'))
     if not 1024<=port<=65535:raise ValueError('Invalid explicitly configured local model port')
     if target.scheme!='http' or target.hostname not in allowed or target.port!=port or target.username or target.password or target.path or target.query or target.fragment:
         raise ValueError('Use the explicitly configured private local model service')

@@ -1,5 +1,7 @@
 # Phase 6 November 8 runtime acceptance — 2026-11-12
 
+> Historical acceptance report (12 November 2026). Current live Core is on 8801 and UI dev on 5180; port 5000 below describes that acceptance release.
+
 ## Implemented and installed
 
 The existing November 8 release at `C:\Users\Riyaad\Documents\GitHub\Niblit\dist\releases\build-2026-11-08T08-51-03-322Z-4395fdf0\niblit` was updated from a separately built and tested candidate. Its installed executable passed phase6 preflight, release preflight and broker-double trading self-test. The 56-file update has per-file SHA-256 checksums in `work/phase6/nov8-update-plan.json`; verified preimages are in `work/phase6/nov8-rollback/manifest.json`. No new Core, strategy engine or broker execution authority was introduced. Current acceptance Core PID is 23452; earlier r5 Core was retired.

@@ -167,6 +167,7 @@ def test_access_token_resolves_to_the_configured_subject(oauth):
 
 def test_refresh_rotates_and_revokes_the_family(oauth):
     import asyncio
+    import sqlite3
 
     client = _client(oauth)
     _url, request_id, _ = _authorize(oauth, client)
@@ -178,10 +179,16 @@ def test_refresh_rotates_and_revokes_the_family(oauth):
     rotated = asyncio.run(oauth.exchange_refresh_token(client, refresh, []))
     assert rotated.access_token != issued.access_token
     assert rotated.refresh_token != issued.refresh_token
-    # The old pair is dead.
+    # Old access token is dead. Old refresh token stays valid for the 60 s grace window.
     assert asyncio.run(oauth.load_access_token(issued.access_token)) is None
-    assert asyncio.run(oauth.load_refresh_token(client, issued.refresh_token)) is None
+    assert asyncio.run(oauth.load_refresh_token(client, issued.refresh_token)) is not None
     assert asyncio.run(oauth.load_access_token(rotated.access_token)) is not None
+    # After the grace window the old refresh token is refused.
+    from modules import external_oauth
+    with sqlite3.connect(str(oauth.store.path)) as connection:
+        connection.execute("UPDATE oauth_tokens SET rotated_at=rotated_at-61 WHERE token_hash=?",
+                           (external_oauth._digest(issued.refresh_token),))
+    assert asyncio.run(oauth.load_refresh_token(client, issued.refresh_token)) is None
 
     asyncio.run(oauth.revoke_token(
         asyncio.run(oauth.load_access_token(rotated.access_token))))

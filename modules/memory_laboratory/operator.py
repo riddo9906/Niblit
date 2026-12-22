@@ -26,7 +26,7 @@ def main():
     recall.add_argument("query")
     ask = commands.add_parser("ask")
     ask.add_argument("query")
-    ask.add_argument("--cloud-root", default="http://127.0.0.1:8000")
+    ask.add_argument("--cloud-root", default="http://127.0.0.1:8791")
     ask.add_argument("--model", default="local")
     migrate = commands.add_parser("migrate")
     migrate.add_argument("source")

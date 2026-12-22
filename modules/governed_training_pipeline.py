@@ -57,6 +57,8 @@ import os
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 
 log = logging.getLogger("GovernedTrainingPipeline")
@@ -126,6 +128,66 @@ class PipelineResult:
 
 # ── Governed pipeline ─────────────────────────────────────────────────────────
 
+APPROVAL_TOOL_NAME = "governed_training_approval"
+
+
+def approval_principal() -> str:
+    return (os.environ.get("NIBLIT_ALE_APPROVAL_PRINCIPAL") or "ale.pipeline").strip()
+
+
+def approval_workspace_root() -> str:
+    configured = (os.environ.get("NIBLIT_WORKSPACE_ROOT") or "").strip()
+    if configured:
+        return str(Path(configured).expanduser().resolve())
+    return str(Path(__file__).resolve().parents[1])
+
+
+def approval_decision(
+    payload: dict[str, Any],
+    *,
+    approval_id: str,
+    principal: str,
+    tool_name: str,
+    workspace_root: str,
+    consume: Any = None,
+) -> tuple[bool, str]:
+    """Decide one bounded training approval. Fails closed on every unknown.
+
+    Returns ``(allowed, reason)``. A caller must treat ``allowed=False`` as a
+    refusal, never as a warning to ignore.
+    """
+    if not (approval_id or "").strip():
+        return False, "approval_required"
+    if consume is None:
+        try:
+            from modules.approval_authority import consume_approval as _consume
+        except Exception as exc:  # authority unavailable is not permission
+            return False, f"approval_authority_unavailable:{type(exc).__name__}"
+        consume = _consume
+    try:
+        result = consume(
+            approval_id=approval_id.strip(),
+            principal_id=principal,
+            tool_name=tool_name,
+            workspace_root=workspace_root,
+            action=payload,
+        )
+    except Exception as exc:
+        return False, f"approval_refused:{getattr(exc, 'code', type(exc).__name__)}"
+    if not isinstance(result, Mapping):
+        return False, "approval_receipt_missing"
+    # Core's authority returns {"consumed": True, "audit_recorded": True, ...}.
+    # An earlier version of this gate looked only for a "status" key, so a real
+    # approval was consumed and then refused. Accept either positive shape, and
+    # require positive evidence: silence is not a decision.
+    consumed = result.get("consumed") is True
+    status_ok = result.get("status") in ("consumed", "approved")
+    if not (consumed or status_ok):
+        reason = result.get("status") if result.get("status") is not None else "receipt_without_consumption"
+        return False, f"approval_not_consumed:{reason}"
+    return True, "approval_consumed"
+
+
 class GovernedTrainingPipeline:
     """Orchestrates the governed adaptive cognition training pipeline.
 
@@ -170,6 +232,7 @@ class GovernedTrainingPipeline:
         self.brain_trainer = brain_trainer
         self.evaluation_engine = evaluation_engine
         self.runtime_manager = runtime_manager
+        self.approval_id: str = (os.environ.get("NIBLIT_ALE_APPROVAL_ID") or "").strip()
         self.event_bus = event_bus
         self.ale = ale
 
@@ -317,7 +380,15 @@ class GovernedTrainingPipeline:
             f'{{\"quality_score\": <0.0-1.0>, \"issues\": [<list>], \"verdict\": \"approve|reject\"}}'
         )
 
-        reflection_data: dict[str, Any] = {"quality_score": 0.7, "issues": [], "verdict": "approve"}
+        # No verdict means no verdict. This used to start at 0.7 and "approve",
+        # so a missing router or an unparsable answer reported a passing review
+        # that nobody performed. Every unknown now reads as unavailable, and the
+        # stage fails, which stops the pipeline at stage three.
+        reflection_data: dict[str, Any] = {
+            "quality_score": 0.0,
+            "issues": [],
+            "verdict": "unavailable",
+        }
 
         if self.router:
             try:
@@ -333,8 +404,8 @@ class GovernedTrainingPipeline:
             except Exception as exc:
                 log.debug("[Pipeline] Reflection failed: %s", exc)
 
-        score = float(reflection_data.get("quality_score", 0.7))
-        verdict = str(reflection_data.get("verdict", "approve"))
+        score = float(reflection_data.get("quality_score", 0.0))
+        verdict = str(reflection_data.get("verdict", "unavailable"))
         return PipelineStageResult(
             stage="reflection",
             success=verdict == "approve",
@@ -518,35 +589,46 @@ class GovernedTrainingPipeline:
     def _request_approval(
         self, topic: str, candidate_count: int, mean_score: float, trace_id: str
     ) -> bool:
-        """Request RuntimeManager approval for the training batch.
+        """Consume a real approval for this exact training batch.
 
-        When NIBLIT_ALE_GOVERNED_APPROVAL_REQUIRED=0 this always returns True.
+        This gate used to fail open three ways: no RuntimeManager meant yes, a
+        submitted task was never awaited for a decision, and any exception meant
+        yes. A flag that claims a gate must not read an unavailable authority as
+        permission, so every one of those paths now refuses.
+
+        The approval is bound to the exact action: the topic, the candidate
+        count, the mean score and the trace id. It is single use. It is consumed
+        through Core's approval authority, the one place that binds an approval
+        to canonical arguments.
         """
         if not _approval_required():
             return True
-        if self.runtime_manager is None:
-            # No RuntimeManager wired — fail open with a warning.
+
+        payload = {
+            "topic": str(topic),
+            "candidate_count": int(candidate_count),
+            "mean_score": float(mean_score),
+            "trace_id": str(trace_id),
+        }
+        allowed, reason = approval_decision(
+            payload,
+            approval_id=(self.approval_id or "").strip(),
+            principal=approval_principal(),
+            tool_name=APPROVAL_TOOL_NAME,
+            workspace_root=approval_workspace_root(),
+        )
+        if not allowed:
             log.warning(
-                "[Pipeline] NIBLIT_ALE_GOVERNED_APPROVAL_REQUIRED=1 but "
-                "RuntimeManager not wired — proceeding without approval gate."
+                "[Pipeline] governed training approval refused: %s (topic=%s trace=%s)",
+                reason,
+                topic,
+                trace_id,
             )
-            return True
-        try:
-            task_payload = {
-                "type": "governed_training_approval",
-                "topic": topic,
-                "candidate_count": candidate_count,
-                "mean_score": mean_score,
-                "trace_id": trace_id,
-            }
-            # Use submit_task if available; fall back to auto-approve.
-            submit = getattr(self.runtime_manager, "submit_task", None)
-            if submit:
-                submit("governed_training_approval", task_payload)
-            return True
-        except Exception as exc:
-            log.debug("[Pipeline] RuntimeManager approval failed: %s", exc)
-            return True
+            self._emit(
+                "governed_training.approval_refused",
+                {"topic": topic, "trace_id": trace_id, "reason": reason},
+            )
+        return allowed
 
     # ── EventBus emission ─────────────────────────────────────────────────────
 

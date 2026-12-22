@@ -130,6 +130,17 @@ _SOURCE_QUALITY: dict = {
     "serpapi_featured": 0,
     "serpex": 1,
     "serpapi": 1,
+    # Category providers (modules/internet/providers.py): managed search APIs
+    # rank with the other managed SERPs, indexes a step below them.
+    "tavily": 1,
+    "tavily_news": 1,
+    "exa": 1,
+    "serper": 1,
+    "brave": 1,
+    "openalex": 1,
+    "arxiv": 1,
+    "guardian": 2,
+    "grep_app": 2,
     "wikipedia": 2,
     "duckduckgo": 3,
     "google_ai": 3,
@@ -215,6 +226,45 @@ class InternetManager:
         self.semantic_agent = semantic_agent
         # Optional Searchcode backend (injected by niblit_core)
         self.searchcode_search = searchcode_search
+
+    # ─────────────────────────────
+    # CATEGORY PROVIDERS
+    def _chains(self):
+        """Lazily build the category chains (one per category, shared quota)."""
+        if getattr(self, "_chain_cache", None) is None:
+            try:
+                from modules.internet.providers import build_chains
+                self._chain_cache = build_chains()
+            except Exception:
+                self._chain_cache = {}
+        return self._chain_cache
+
+    def _category_search(self, query, max_results=5):
+        """Search web then news through the category providers.
+
+        Returns rows in the legacy shape ``{"source", "text", "url"}`` so the
+        rest of this module does not change. Returns nothing when no provider is
+        configured, which leaves the fallback chain untouched.
+        """
+        chains = self._chains()
+        limit = int(max_results or 5)
+        rows = []
+        for category in ("web", "news"):
+            chain = chains.get(category)
+            if chain is None:
+                continue
+            try:
+                hits = chain.search(query, limit=limit)
+            except Exception:
+                continue
+            for hit in hits:
+                text = hit.snippet or hit.title
+                if not text:
+                    continue
+                if hit.title and hit.snippet:
+                    text = f"{hit.title}: {hit.snippet}"
+                rows.append({"source": hit.provider, "text": text, "url": hit.url})
+        return rows
 
     # ─────────────────────────────
     def is_online(self):
@@ -374,8 +424,16 @@ class InternetManager:
         research_checkpoint()
         results = []
 
-        # ───────── SERPEX (primary — used when SERPEX_API_KEY is set) ─────────
-        if self.serpex_api_key:
+        # ───────── CATEGORY PROVIDERS (primary when any search key is set) ─────────
+        # modules/internet/providers.py routes per category: web, news, papers
+        # and code. The SerpEx/SerpAPI/DuckDuckGo chain below is the fallback.
+        try:
+            results.extend(self._category_search(query, max_results))
+        except Exception:
+            pass
+
+        # ───────── SERPEX (fallback — used when SERPEX_API_KEY is set) ─────────
+        if not results and self.serpex_api_key:
             try:
                 research_checkpoint()
                 serpex_results = self._serpex_search(

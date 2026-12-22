@@ -1,0 +1,78 @@
+{
+  "contract": "niblit.quant-assets/1",
+  "source_repo": "https://github.com/Carm1ne6/quant-strategies",
+  "source_commit": "0338f66b88e6244a773ae98d2e17332cb0e8c92e",
+  "license": "MIT",
+  "read_only": true,
+  "excluded": [
+    "bots/.cache",
+    "bots/out",
+    "strategies/.cache",
+    "strategies/out",
+    "out",
+    ".env*"
+  ],
+  "generated_at": "2026-12-16T18:17:36.813196+00:00",
+  "files": [
+    {
+      "path": "data/assets/quant-strategies/banner.png",
+      "sha256": "3f9f111a7490b6a312b32a08aff28780a784babca6a6675458c4f66510968293",
+      "bytes": 755074
+    },
+    {
+      "path": "data/assets/quant-strategies/social_preview.jpg",
+      "sha256": "bbce01ae50fabaff4813f2cfd9cb7247b46bd07744c4c442b5e384218cd12ebf",
+      "bytes": 194978
+    },
+    {
+      "path": "data/assets/quant-strategies/logos/blackrock.png",
+      "sha256": "d53c6777cc9dfc8f4d81da1b043314168a8bd7dbe53da636046ccdb2c4a9fb72",
+      "bytes": 1814
+    },
+    {
+      "path": "data/assets/quant-strategies/logos/citadel.png",
+      "sha256": "afd49e3dad4ccd653396474c96139c28dde9758e143ab3bf927396466ea017c1",
+      "bytes": 1427
+    },
+    {
+      "path": "data/assets/quant-strategies/logos/goldmansachs.png",
+      "sha256": "70940ff4c3629f35cf2e91c1c44cf968bea95c7767e40bd8449aa9c68fc9e6c5",
+      "bytes": 4253
+    },
+    {
+      "path": "data/assets/quant-strategies/logos/google.png",
+      "sha256": "3655a7594a0e5644e9b7167c73c6356f86e56b3c37a0a54afdd81ee23670f46e",
+      "bytes": 3569
+    },
+    {
+      "path": "data/assets/quant-strategies/logos/janestreet.png",
+      "sha256": "2def874e9c014a47083b01db9b76dc0603d27a45afe0c6a45bd3e794710a59a5",
+      "bytes": 5329
+    },
+    {
+      "path": "data/assets/quant-strategies/logos/man-group.png",
+      "sha256": "fdc9ed5c4bf5d40e886e0828d6e2edacd2f41b7d1946236a14d5ab46ef408213",
+      "bytes": 3625
+    },
+    {
+      "path": "data/assets/quant-strategies/logos/microsoft.png",
+      "sha256": "5fd80b0c551b5ad5d40acde0604fc0866bed3cdb0371e10b6aa2930e57bfdf8f",
+      "bytes": 425
+    },
+    {
+      "path": "data/assets/quant-strategies/logos/optiver.png",
+      "sha256": "93e9f676a2b02a90b9009e911e4e6c765afe4796260ce3162cd1875c646a98ef",
+      "bytes": 2059
+    },
+    {
+      "path": "data/assets/quant-strategies/logos/point72.png",
+      "sha256": "272a02634f8e70f92a298d20622a0e566bf41b01b5ed4a4d77778798200ef3d0",
+      "bytes": 3351
+    },
+    {
+      "path": "data/assets/quant-strategies/plugin_descriptor.json",
+      "sha256": "20f7ececbbcd59caf2afddc8689517e1631067cdcbd5b01c7967ff60aa446a49",
+      "bytes": 1624
+    }
+  ]
+}

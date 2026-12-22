@@ -531,6 +531,38 @@ def core_market_analysis(observation):
                 "execution_authorized":False}
 
 
+async def _paper_core_request(method, tail, *, params=None, body=None):
+    """Forward one Market Desk paper request to Core's audited paper routes."""
+    port = int(os.getenv('NIBLIT_API_PORT', '5000'))
+    if not 1024 <= port <= 65535:
+        raise HTTPException(503, 'Invalid Core port')
+    url = f'http://127.0.0.1:{port}/market/paper/{tail}'
+    try:
+        async with httpx.AsyncClient(trust_env=False, timeout=180) as client:
+            response = await client.request(method, url, params=params, json=body)
+    except Exception:
+        raise HTTPException(503, 'Core paper loop unavailable')
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {'detail': 'Core paper loop returned a non-JSON response'}
+    if response.is_error:
+        detail = payload.get('detail', payload) if isinstance(payload, dict) else payload
+        raise HTTPException(response.status_code, detail=detail)
+    return payload
+
+
+def paper_action_allowed(method, tail):
+    import re
+    if method == 'GET':
+        return tail in ('runs', 'quote', 'demo-executions', 'demo-closes') or bool(
+            re.fullmatch(r'demo-(executions|closes)/[A-Za-z0-9_-]{1,80}', tail))
+    if method == 'POST':
+        return tail in ('run', 'open', 'demo-execute', 'demo-close') or bool(
+            re.fullmatch(r'positions/[A-Za-z0-9_-]{1,80}/(mark|close)', tail))
+    return False
+
+
 def create_app(desk=None, mt5=None, core_hosted=False):
     desk = desk or Desk()
     @asynccontextmanager
@@ -732,7 +764,7 @@ def create_app(desk=None, mt5=None, core_hosted=False):
                 return JSONResponse({'detail':'Open the local desk to review orders'},403)
         response = await call_next(request)
         response.headers['Cache-Control']='no-store'
-        response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors http://tauri.localhost tauri://localhost http://localhost:5173 http://127.0.0.1:5173; base-uri 'none'; form-action 'none'"
+        response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors http://tauri.localhost tauri://localhost http://localhost:5173 http://127.0.0.1:5173 http://localhost:5180 http://127.0.0.1:5180; base-uri 'none'; form-action 'none'"
         return response
 
     @app.get('/',response_class=HTMLResponse)
@@ -740,7 +772,7 @@ def create_app(desk=None, mt5=None, core_hosted=False):
         base=request.scope.get('root_path','').rstrip('/')
         content=(ROOT/'assets/trading-desk/index.html').read_text(encoding='utf-8').replace('TOKEN_PLACEHOLDER',token).replace('BASE_PLACEHOLDER',base)
         content=content.replace('</head>','<script src="/exness-demo.js" defer></script></head>')
-        for asset in ('desk.css','chart.js','desk.js','sessions.js','remote-observation.js','exness-demo.js','broker-view.js','intelligence.js'):
+        for asset in ('desk.css','chart.js','desk.js','sessions.js','remote-observation.js','exness-demo.js','broker-view.js','intelligence.js','paper.js'):
             content=content.replace('/'+asset,base+'/'+asset)
         if core_hosted and os.getenv('NIBLIT_VPS_GATEWAY_PROFILE','').strip():
             content=content.replace('<body>','<body data-remote-observation="true">')
@@ -764,6 +796,24 @@ def create_app(desk=None, mt5=None, core_hosted=False):
             result=await client.get(url,headers=headers) if data is None else await client.post(url,json=data,headers=headers)
         if result.is_error:raise HTTPException(result.status_code,result.json().get('detail','Core trading unavailable'))
         return result.json()
+
+    @app.api_route('/api/paper/{tail:path}', methods=['GET','POST'])
+    async def paper_proxy(tail: str, request: Request):
+        if not paper_action_allowed(request.method, tail):
+            raise HTTPException(404, 'Unknown paper loop action')
+        body = None
+        if request.method == 'POST':
+            try:
+                body = await request.json()
+            except Exception:
+                raise HTTPException(422, 'JSON object body required')
+            if not isinstance(body, dict):
+                raise HTTPException(422, 'JSON object body required')
+        params = dict(request.query_params) if request.method == 'GET' else None
+        return await _paper_core_request(request.method, tail, params=params, body=body)
+
+    @app.get('/paper.js')
+    def paper_javascript(): return FileResponse(ROOT/'assets/trading-desk/paper.js', media_type='text/javascript')
 
     @app.get('/remote-observation.js')
     def remote_observation_javascript():return FileResponse(ROOT/'assets/trading-desk/remote-observation.js',media_type='text/javascript')

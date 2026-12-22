@@ -3,8 +3,21 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 from datetime import datetime, timezone
 from urllib.request import urlopen
+
+def _declared_port(key, default):
+    """Read a port from the stack declaration (config/runtime.r23.json)."""
+    try:
+        path = pathlib.Path(__file__).resolve().parents[1] / "config" / "runtime.r23.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        value = data.get(key, {})
+        if isinstance(value, dict) and value.get("port"):
+            return int(value["port"])
+    except Exception:
+        pass
+    return int(default)
 
 #: Cloud ``/health`` answers in about one second, so the old one-second cap
 #: always timed out and the desktop view called Cloud unavailable. The probe
@@ -15,9 +28,9 @@ CLOUD_HEALTH_TIMEOUT_SECONDS = 3.0
 
 def service_snapshot(service, path="/health"):
     if service == "cloud":
-        root = os.getenv("NIBLIT_CLOUD_SERVER_URL") or f"http://127.0.0.1:{os.getenv('NIBLIT_CLOUD_SERVER_PRIMARY_PORT', '8000')}"
+        root = os.getenv("NIBLIT_CLOUD_SERVER_URL") or f"http://127.0.0.1:{int(os.getenv('NIBLIT_CLOUD_SERVER_PRIMARY_PORT', str(_declared_port('cloud', 8791))))}"
     elif service == "trading":
-        root = f"http://127.0.0.1:{int(os.getenv('NIBLIT_TRADING_API_PORT', '8100'))}"
+        root = f"http://127.0.0.1:{int(os.getenv('NIBLIT_TRADING_API_PORT', str(_declared_port('lean_trading_runtime', 8100))))}"
     else:
         raise ValueError("Unknown service")
     timeout_seconds = CLOUD_HEALTH_TIMEOUT_SECONDS if service == "cloud" else 1
@@ -130,9 +143,9 @@ def desktop_snapshot(core, section, *, query="", limit=20, unified_runtime=None)
             "provider": os.getenv("NIBLIT_LLM_PROVIDER", "default"),
             "workspace_root": os.getenv("NIBLIT_WORKSPACE_ROOT", os.getcwd()),
             "memory_path": str(getattr(database, "path", "unavailable")),
-            "core_port": int(os.getenv("NIBLIT_API_PORT", "5000")),
-            "cloud_port": int(os.getenv("NIBLIT_CLOUD_SERVER_PRIMARY_PORT", "8000")),
-            "trading_port": int(os.getenv("NIBLIT_TRADING_API_PORT", "8100")),
+            "core_port": int(os.getenv("NIBLIT_API_PORT", str(_declared_port("core", 8801)))),
+            "cloud_port": int(os.getenv("NIBLIT_CLOUD_SERVER_PRIMARY_PORT", str(_declared_port("cloud", 8791)))),
+            "trading_port": int(os.getenv("NIBLIT_TRADING_API_PORT", str(_declared_port("lean_trading_runtime", 8100)))),
             "trading_mode": os.getenv("NIBLIT_TRADING_MODE", "observe"),
         }
     return result

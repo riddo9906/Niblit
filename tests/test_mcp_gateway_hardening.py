@@ -22,6 +22,7 @@ def test_gemini_collaborator_has_scoped_read_and_proposal_write_access():
     assert principal.scopes == frozenset({
         "niblit.read", "niblit.tasks.write",
         "niblit.engineering", "niblit.research.write",
+        "niblit.collab",
     })
     assert not principal.has_scope("niblit.approve")
     assert "execution" not in principal.workspaces

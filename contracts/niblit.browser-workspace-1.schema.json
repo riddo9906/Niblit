@@ -27,7 +27,17 @@
         "browser.memory.admitted",
         "browser.popup.routed",
         "browser.download.blocked",
-        "browser.permission.denied"
+        "browser.permission.denied",
+        "browser.history.recorded",
+        "browser.history.cleared",
+        "browser.settings.updated",
+        "browser.vault.saved",
+        "browser.vault.deleted",
+        "browser.vault.filled",
+        "browser.action.requested",
+        "browser.action.completed",
+        "browser.action.refused",
+        "browser.profile.cleared"
       ]
     },
     "tab": {
@@ -110,8 +120,97 @@
           }
         },
         "metadata": { "type": "object" },
+        "interactive": {
+          "type": "array",
+          "maxItems": 80,
+          "items": {
+            "type": "object",
+            "properties": {
+              "tag": { "type": "string" },
+              "role": { "type": "string" },
+              "text": { "type": "string" },
+              "selector": { "type": "string" },
+              "href": { "type": "string" },
+              "type": { "type": "string" }
+            }
+          }
+        },
+        "flash": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "properties": {
+              "url": { "type": "string" },
+              "kind": { "type": "string" },
+              "title": { "type": "string" }
+            }
+          }
+        },
+        "screenshot_path": { "type": "string", "maxLength": 1024 },
+        "scroll_x": { "type": "integer" },
+        "scroll_y": { "type": "integer" },
         "trust": { "const": "untrusted_renderer_report" },
         "captured_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "historyEntry": {
+      "type": "object",
+      "required": ["id", "url", "visited_at"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "url": { "type": "string", "maxLength": 2048 },
+        "title": { "type": "string", "maxLength": 200 },
+        "profile": { "type": "string" },
+        "visited_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "browserSettings": {
+      "type": "object",
+      "required": ["profile", "homepage", "search_engine", "default_zoom", "adblock_enabled"],
+      "properties": {
+        "profile": { "type": "string", "maxLength": 32 },
+        "homepage": { "type": "string", "maxLength": 2048 },
+        "search_engine": { "type": "string", "maxLength": 2048 },
+        "default_zoom": { "type": "number", "minimum": 0.25, "maximum": 3 },
+        "adblock_enabled": { "type": "boolean" },
+        "adblock_allowlist": { "type": "array", "maxItems": 500, "items": { "type": "string" } },
+        "downloads_enabled": { "type": "boolean" },
+        "gpu_mode": { "enum": ["default", "disabled", "low_power"] },
+        "clear_on_exit": { "type": "boolean" },
+        "send_do_not_track": { "type": "boolean" },
+        "save_passwords": { "type": "boolean" }
+      }
+    },
+    "vaultEntry": {
+      "type": "object",
+      "required": ["id", "origin", "username", "password_set"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "origin": { "type": "string", "maxLength": 2048 },
+        "username": { "type": "string", "maxLength": 200 },
+        "protector": { "type": "string" },
+        "password_set": { "const": true },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      }
+    },
+    "browserAction": {
+      "type": "object",
+      "required": ["id", "session_id", "tab_id", "action", "status"],
+      "properties": {
+        "id": { "type": "string" },
+        "session_id": { "type": "string" },
+        "tab_id": { "type": "string" },
+        "page_url": { "type": "string" },
+        "action": { "enum": ["navigate", "click", "type", "scroll", "click_at", "key", "open_tab", "switch_tab"] },
+        "arguments": { "type": "object" },
+        "status": { "enum": ["pending", "completed", "failed"] },
+        "approval_digest": { "type": "string" },
+        "requested_by": { "type": "string" },
+        "observation": { "type": ["object", "null"] },
+        "error": { "type": "string" }
       }
     },
     "memoryProposal": {
@@ -147,6 +246,10 @@
     { "$ref": "#/$defs/tab" },
     { "$ref": "#/$defs/event" },
     { "$ref": "#/$defs/inspection" },
-    { "$ref": "#/$defs/memoryProposal" }
+    { "$ref": "#/$defs/memoryProposal" },
+    { "$ref": "#/$defs/historyEntry" },
+    { "$ref": "#/$defs/browserSettings" },
+    { "$ref": "#/$defs/vaultEntry" },
+    { "$ref": "#/$defs/browserAction" }
   ]
 }

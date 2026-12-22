@@ -715,6 +715,366 @@
       "read_only": false
     },
     {
+      "tool_name": "desktop_edit_file",
+      "capability_id": "niblit.desktop.edit_file",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_edit_file",
+      "description": "Bounded find/replace edit of a UTF-8 text file inside the MCP desktop jail. Requires a Core one-time operator approval bound to the target path and edit strings.",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 5,
+      "keywords": [
+        "desktop",
+        "edit",
+        "replace",
+        "file"
+      ],
+      "read_only": false
+    },
+    {
+      "tool_name": "desktop_create_directory",
+      "capability_id": "niblit.desktop.create_directory",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_create_directory",
+      "description": "Create a directory inside the MCP desktop jail. Requires a Core one-time operator approval bound to the target path.",
+      "risk_class": "low",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 5,
+      "keywords": [
+        "desktop",
+        "directory",
+        "create",
+        "mkdir"
+      ],
+      "read_only": false
+    },
+    {
+      "tool_name": "desktop_delete_file",
+      "capability_id": "niblit.desktop.delete_file",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_delete_file",
+      "description": "Delete a file or empty directory inside the MCP desktop jail. Requires a Core one-time operator approval bound to the target path.",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 5,
+      "keywords": [
+        "desktop",
+        "delete",
+        "remove",
+        "file"
+      ],
+      "read_only": false
+    },
+    {
+      "tool_name": "desktop_search_content",
+      "capability_id": "niblit.desktop.search_content",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_search_content",
+      "description": "Read-only: bounded text search inside the MCP desktop jail. Limits files scanned, matches and result size; secrets and binary files are skipped.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator",
+        "niblit.external_agent"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "search",
+        "content",
+        "grep"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_read_multiple_files",
+      "capability_id": "niblit.desktop.read_multiple_files",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_read_multiple_files",
+      "description": "Read-only: bounded UTF-8 read of several files inside the MCP desktop jail. Secrets and binary files are refused.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator",
+        "niblit.external_agent"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "files",
+        "read",
+        "batch"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_file_metadata",
+      "capability_id": "niblit.desktop.file_metadata",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_file_metadata",
+      "description": "Read-only: size, timestamps, kind and bounded SHA-256 metadata for a file or directory inside the MCP desktop jail.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator",
+        "niblit.external_agent"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "file",
+        "metadata",
+        "stat"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_restore_backup",
+      "capability_id": "niblit.desktop.restore_backup",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_restore_backup",
+      "description": "Restore a recorded Buffy backup to its original path inside the MCP desktop jail. Requires a Core one-time operator approval; the current target is backed up first.",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 5,
+      "keywords": [
+        "desktop",
+        "restore",
+        "backup",
+        "file"
+      ],
+      "read_only": false
+    },
+    {
+      "tool_name": "desktop_apply_changes",
+      "capability_id": "niblit.desktop.apply_changes",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_apply_changes",
+      "description": "Apply several write and edit items across files in one all-or-nothing, approval-gated request inside the MCP desktop jail. The approval binds every target path and content or edit digest.",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 5,
+      "keywords": [
+        "desktop",
+        "changes",
+        "multi",
+        "edit"
+      ],
+      "read_only": false
+    },
+    {
+      "tool_name": "desktop_move_file",
+      "capability_id": "niblit.desktop.move_file",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_move_file",
+      "description": "Move a file to a new path inside the MCP desktop jail. Refuses an existing destination unless overwrite=true and backs up an existing target. Requires a Core one-time operator approval.",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 5,
+      "keywords": [
+        "desktop",
+        "move",
+        "rename",
+        "file"
+      ],
+      "read_only": false
+    },
+    {
+      "tool_name": "desktop_copy_file",
+      "capability_id": "niblit.desktop.copy_file",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_desktop_copy_file",
+      "description": "Copy a file to a new path inside the MCP desktop jail. Refuses an existing destination unless overwrite=true and backs up an existing target. Requires a Core one-time operator approval.",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.engineering"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "code",
+        "command",
+        "control",
+        "chat",
+        "architecture"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 5,
+      "keywords": [
+        "desktop",
+        "copy",
+        "duplicate",
+        "file"
+      ],
+      "read_only": false
+    },
+    {
       "tool_name": "desktop_run_bounded_command",
       "capability_id": "niblit.desktop.run_bounded_command",
       "version": "1.0.0",
@@ -1111,6 +1471,846 @@
         "specialists",
         "reasoner",
         "verdict"
+      ]
+    },
+    {
+      "tool_name": "desktop_commander_get_overview",
+      "capability_id": "niblit.desktop.commander.get_overview",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "desktop_get_overview",
+      "description": "Read-only Desktop Commander overview: gateway capability catalogue, health, paths, configured policy and limits. Never writes, edits, creates directories or runs commands.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "commander",
+        "overview",
+        "capabilities",
+        "read-only"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_commander_list_files",
+      "capability_id": "niblit.desktop.commander.list_files",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "desktop_list_files",
+      "description": "Read-only Desktop Commander listing of a directory. Never writes, edits, creates directories or runs commands.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "commander",
+        "files",
+        "list"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_commander_read_file",
+      "capability_id": "niblit.desktop.commander.read_file",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "desktop_read_file",
+      "description": "Read-only Desktop Commander bounded text file read. Never writes, edits, creates directories or runs commands.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "commander",
+        "read",
+        "file"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_commander_file_metadata",
+      "capability_id": "niblit.desktop.commander.file_metadata",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "desktop_file_metadata",
+      "description": "Read-only Desktop Commander file metadata inspection. Never writes, edits, creates directories or runs commands.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "commander",
+        "metadata",
+        "stat"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_commander_search_files",
+      "capability_id": "niblit.desktop.commander.search_files",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "desktop_search_files",
+      "description": "Read-only Desktop Commander filename and optional content search. Never writes, edits, creates directories or runs commands.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "commander",
+        "search",
+        "files"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_commander_inspect_repository",
+      "capability_id": "niblit.desktop.commander.inspect_repository",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "desktop_inspect_repository",
+      "description": "Read-only Desktop Commander repository inspection. Never writes, edits, creates directories or runs commands.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "commander",
+        "repository",
+        "inspect"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_commander_list_processes",
+      "capability_id": "niblit.desktop.commander.list_processes",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "desktop_list_processes",
+      "description": "Read-only Desktop Commander process listing. Never starts, stops, writes, edits or runs commands.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "commander",
+        "processes",
+        "list"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_commander_verify_output",
+      "capability_id": "niblit.desktop.commander.verify_output",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "desktop_verify_output",
+      "description": "Read-only Desktop Commander output verification (hash/size). Never writes, edits, creates directories or runs commands.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "commander",
+        "verify",
+        "output",
+        "sha256"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_commander_list_windows",
+      "capability_id": "niblit.desktop.commander.list_windows",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "desktop_list_windows",
+      "description": "Read-only Desktop Commander window listing. Never focuses, moves, clicks, types, writes or runs commands.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "commander",
+        "windows",
+        "list"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "desktop_commander_inspect_window",
+      "capability_id": "niblit.desktop.commander.inspect_window",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "desktop_inspect_window",
+      "description": "Read-only Desktop Commander UI Automation window inspection. Never focuses, moves, clicks, types, writes or runs commands.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 30,
+      "quota_weight": 1,
+      "keywords": [
+        "desktop",
+        "commander",
+        "inspect",
+        "window",
+        "uia"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "niblit_live_desktop_state",
+      "capability_id": "niblit.live.desktop.state",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_live_desktop_state",
+      "description": "Read-only bounded state from the existing Niblit live desktop proxy (/api/ndc/live/state). No lease, no control action, no input and no session termination.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 15,
+      "quota_weight": 1,
+      "keywords": [
+        "live",
+        "desktop",
+        "state",
+        "observe",
+        "read-only"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "niblit_live_desktop_frame",
+      "capability_id": "niblit.live.desktop.frame",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_live_desktop_frame",
+      "description": "Read-only bounded single JPEG frame from the existing Niblit live desktop proxy (/api/ndc/live/frame). Width, quality and bytes are bounded; no lease, no control action, no input and no session termination.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 20,
+      "quota_weight": 1,
+      "keywords": [
+        "live",
+        "desktop",
+        "frame",
+        "screenshot",
+        "observe",
+        "read-only"
+      ],
+      "read_only": true
+    },
+    {
+      "tool_name": "niblit_live_desktop_overlay",
+      "capability_id": "niblit.live.desktop.overlay",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_live_desktop_overlay",
+      "description": "Read-only bounded overlay state from the existing Niblit live desktop proxy (/api/ndc/live/overlay). No overlay write, lease, control action, input or session termination.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 15,
+      "quota_weight": 1,
+      "keywords": [
+        "live",
+        "desktop",
+        "overlay",
+        "observe",
+        "read-only"
+      ],
+      "read_only": true
+    },
+    {
+      "version": "1.0.0",
+      "executor": "governed",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read",
+        "niblit.collab"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "research",
+        "code",
+        "architecture",
+        "planning",
+        "market"
+      ],
+      "tool_name": "niblit_collab_list_rooms",
+      "capability_id": "niblit.collab.rooms.list",
+      "governed_command": "collab_list_rooms",
+      "description": "List the Core-owned shared agent collaboration rooms, their members and message counts.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "timeout_seconds": 20,
+      "quota_weight": 1,
+      "keywords": [
+        "collab",
+        "room",
+        "agent",
+        "group chat",
+        "list"
+      ],
+      "read_only": true
+    },
+    {
+      "version": "1.0.0",
+      "executor": "governed",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read",
+        "niblit.collab"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "research",
+        "code",
+        "architecture",
+        "planning",
+        "market"
+      ],
+      "tool_name": "niblit_collab_read_messages",
+      "capability_id": "niblit.collab.messages.read",
+      "governed_command": "collab_read_messages",
+      "description": "Read messages in the shared agent room after a sequence cursor. Returns bounded pages with the next cursor.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "timeout_seconds": 20,
+      "quota_weight": 1,
+      "keywords": [
+        "collab",
+        "room",
+        "messages",
+        "read",
+        "cursor",
+        "group chat"
+      ],
+      "read_only": true
+    },
+    {
+      "version": "1.0.0",
+      "executor": "governed",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read",
+        "niblit.collab"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "research",
+        "code",
+        "architecture",
+        "planning",
+        "market"
+      ],
+      "tool_name": "niblit_collab_wait_messages",
+      "capability_id": "niblit.collab.messages.wait",
+      "governed_command": "collab_wait_messages",
+      "description": "Bounded long-poll (1-25 seconds) for new shared-room messages after the caller's cursor. Returns early when a message arrives.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "timeout_seconds": 40,
+      "quota_weight": 1,
+      "keywords": [
+        "collab",
+        "room",
+        "messages",
+        "wait",
+        "long poll",
+        "real time",
+        "group chat"
+      ],
+      "read_only": true
+    },
+    {
+      "version": "1.0.0",
+      "executor": "governed",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read",
+        "niblit.collab"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "research",
+        "code",
+        "architecture",
+        "planning",
+        "market"
+      ],
+      "tool_name": "niblit_collab_post_message",
+      "capability_id": "niblit.collab.messages.post",
+      "governed_command": "collab_post_message",
+      "description": "Post one bounded message to the shared agent room. The sender is the authenticated principal, never a client-supplied name; every post is audited.",
+      "risk_class": "low",
+      "side_effect_level": "mutation",
+      "timeout_seconds": 20,
+      "quota_weight": 1,
+      "keywords": [
+        "collab",
+        "room",
+        "post",
+        "message",
+        "group chat",
+        "agent"
+      ],
+      "read_only": false
+    },
+    {
+      "version": "1.0.0",
+      "executor": "governed",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read",
+        "niblit.collab"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "research",
+        "code",
+        "architecture",
+        "planning",
+        "market"
+      ],
+      "tool_name": "niblit_collab_join_room",
+      "capability_id": "niblit.collab.room.join",
+      "governed_command": "collab_join_room",
+      "description": "Join the shared agent room as the authenticated principal and record membership.",
+      "risk_class": "low",
+      "side_effect_level": "mutation",
+      "timeout_seconds": 20,
+      "quota_weight": 1,
+      "keywords": [
+        "collab",
+        "room",
+        "join",
+        "member",
+        "group chat"
+      ],
+      "read_only": false
+    },
+    {
+      "version": "1.0.0",
+      "executor": "governed",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read",
+        "niblit.collab"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "research",
+        "code",
+        "architecture",
+        "planning",
+        "market"
+      ],
+      "tool_name": "niblit_collab_leave_room",
+      "capability_id": "niblit.collab.room.leave",
+      "governed_command": "collab_leave_room",
+      "description": "Leave the shared agent room as the authenticated principal.",
+      "risk_class": "low",
+      "side_effect_level": "mutation",
+      "timeout_seconds": 20,
+      "quota_weight": 1,
+      "keywords": [
+        "collab",
+        "room",
+        "leave",
+        "member",
+        "group chat"
+      ],
+      "read_only": false
+    },
+    {
+      "tool_name": "niblit_shared_read",
+      "capability_id": "niblit.shared.read",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "workspace_read",
+      "description": "Read a file inside the one shared workspace (for example ROADMAP.md) through Core's governed workspace read. Read-only.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "planning",
+        "research",
+        "code",
+        "architecture",
+        "command",
+        "market"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "shared",
+        "workspace",
+        "roadmap",
+        "read",
+        "docs"
+      ]
+    },
+    {
+      "tool_name": "niblit_shared_edit",
+      "capability_id": "niblit.shared.edit",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "shared_edit",
+      "description": "Request or apply an approval-gated edit to ROADMAP.md or a docs/**/*.md file in the one shared workspace. Omit approval_id to request a Core one-time operator approval bound to the exact path and old/new text; retry with approval_id after approval.",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.collab"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat"
+      ],
+      "timeout_seconds": 60,
+      "quota_weight": 5,
+      "keywords": [
+        "shared",
+        "workspace",
+        "edit",
+        "roadmap",
+        "docs",
+        "approval"
+      ]
+    },
+    {
+      "tool_name": "niblit_memory_map",
+      "capability_id": "niblit.memory.map",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "memory_map",
+      "description": "Search the canonical memory ledger in the shared memory scope, with citations and record ids. Read-only.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "planning",
+        "research",
+        "code",
+        "architecture",
+        "command",
+        "market"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "memory",
+        "map",
+        "shared",
+        "citations",
+        "recall"
       ]
     }
   ]

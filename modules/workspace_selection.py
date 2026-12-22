@@ -20,19 +20,40 @@ WORKSPACES = frozenset({
     "command", "learning", "business", "construction", "creativity",
     "ui", "integrations", "bountyforge",
 })
-ROOTS = {
-    "niblit-core": Path(r"D:\NiblitAIOS\repositories\Niblit"),
-    "niblit-cloud": Path(r"D:\NiblitAIOS\repositories\niblit-cloud-server"),
-    "niblit-lean": Path(r"D:\NiblitAIOS\repositories\niblit-lean-algos"),
-    "niblit-gemini": Path(r"D:\NiblitAIOS\integrations\niblit-gemini-mcp"),
-    "niblit-ui": Path(r"D:\NiblitAIOS\repositories\niblit-ui"),
-    "niblit-integrations": Path(r"D:\NiblitAIOS\integrations"),
-    "bountyforge": Path(r"D:\BountyForge"),
-    # General user files share the runtime descriptor's designated workspace.
-    "niblit-workspace": Path(os.environ.get(
-        "NIBLIT_WORKSPACE_ROOT", r"D:\NiblitAIOS\workspace"
-    )).expanduser(),
-}
+def _default_roots() -> dict[str, Path]:
+    """Resolve workspace roots portably; env overrides keep machines distinct."""
+    repo_root = Path(__file__).resolve().parents[1]
+    raw_aios = os.environ.get("NIBLIT_AIOS_ROOT", "").strip()
+    aios = Path(raw_aios).expanduser() if raw_aios else repo_root.parents[1]
+    roots = {
+        "niblit-core": repo_root,
+        "niblit-cloud": aios / "repositories" / "niblit-cloud-server",
+        "niblit-lean": aios / "repositories" / "niblit-lean-algos",
+        "niblit-gemini": aios / "integrations" / "niblit-gemini-mcp",
+        "niblit-ui": aios / "repositories" / "niblit-ui",
+        "niblit-integrations": aios / "integrations",
+        "bountyforge": Path(os.environ.get(
+            "NIBLIT_BOUNTYFORGE_ROOT", str(aios.parent / "BountyForge")
+        )).expanduser(),
+        # General user files share the runtime descriptor's designated workspace.
+        "niblit-workspace": Path(os.environ.get(
+            "NIBLIT_WORKSPACE_ROOT", str(aios / "workspace")
+        )).expanduser(),
+    }
+    raw_overrides = os.environ.get("NIBLIT_WORKSPACE_ROOTS", "").strip()
+    if raw_overrides:
+        try:
+            overrides = json.loads(raw_overrides)
+        except ValueError:
+            overrides = {}
+        if isinstance(overrides, dict):
+            for root_id, value in overrides.items():
+                if root_id in roots and isinstance(value, str) and value.strip():
+                    roots[root_id] = Path(value).expanduser()
+    return roots
+
+
+ROOTS = _default_roots()
 PRECEDENCE = (
     "explicit_step_or_tool", "session_default", "client_profile_default",
     "persisted_default", "governed_fallback",
@@ -40,7 +61,7 @@ PRECEDENCE = (
 COMMAND_PROFILES = frozenset({
     "git_status", "git_diff", "git_log", "pytest", "pytest_collect",
     "python_version", "python_script", "node_version", "cargo_check",
-    "go_version", "rg",
+    "go_version", "rg", "workspace_command",
 })
 
 
@@ -83,8 +104,8 @@ def default_settings() -> dict[str, Any]:
             "planning": [],
             "market": [],
             "command": sorted(COMMAND_PROFILES),
-            "chat": [], "learning": [], "business": [], "construction": [],
-            "creativity": [],
+            "chat": ["workspace_command"], "learning": [], "business": [],
+            "construction": [], "creativity": [],
         },
         "allowed_command_profiles_by_role": {
             "niblit.operator": sorted(COMMAND_PROFILES),

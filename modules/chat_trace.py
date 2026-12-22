@@ -46,7 +46,7 @@ def default_trace_dir() -> Path:
     explicit = os.getenv("NIBLIT_CHAT_TRACE_DIR")
     if explicit:
         return Path(explicit)
-    data_dir = Path(os.getenv("NIBLIT_DATA_DIR", "D:/NiblitAIOS/r21-data"))
+    data_dir = Path(os.getenv("NIBLIT_DATA_DIR") or (Path(__file__).resolve().parents[1] / "runtime" / "r21-data"))
     return data_dir / "chat_traces"
 
 
@@ -123,6 +123,7 @@ def build_turn(
     error_code: str = "",
     duration_ms: float = 0.0,
     trace_id: str = "",
+    work_cycle: Mapping[str, Any] | None = None,
     clock: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
     """Build the canonical turn record (unredacted; ``TraceWriter`` redacts).
@@ -132,7 +133,7 @@ def build_turn(
     """
     clean = _clean_messages(messages)
     text = str(answer_text or "")
-    return {
+    turn = {
         "contract": CONTRACT,
         "trace_id": str(trace_id or "").strip() or uuid.uuid4().hex,
         "correlation_id": str(correlation_id or ""),
@@ -164,6 +165,9 @@ def build_turn(
         "error_code": str(error_code or ""),
         "duration_ms": round(float(duration_ms or 0.0), 2),
     }
+    if work_cycle:
+        turn["work_cycle"] = dict(work_cycle)
+    return turn
 
 
 class TraceWriter:

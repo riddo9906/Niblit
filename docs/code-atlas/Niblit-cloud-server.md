@@ -221,7 +221,7 @@ Unified configuration bootstrap for Niblit Cloud Server.
 - `CloudConfig.load` at line 96: Load configuration from env files then OS environment.
 - `CloudConfig.from_dict` at line 127: Construct config from a flat key/value mapping.
 - `CloudConfig.client_base_url_resolved` at line 205: Client-usable server root — NEVER the bind address.
-- `CloudConfig.openai_base_url` at line 218: OpenAI-compatible client base, e.g. ``http://127.0.0.1:8000/v1``.
+- `CloudConfig.openai_base_url` at line 218: OpenAI-compatible client base, e.g. ``http://127.0.0.1:8791/v1``.
 - `CloudConfig.model_map` at line 225: Explanation needed.
 - `CloudConfig.default_model` at line 241: Explanation needed.
 - `CloudConfig.summary` at line 248: Explanation needed.

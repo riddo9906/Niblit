@@ -1,7 +1,11 @@
 # Niblit Ubuntu workstation migration
 
 Prepared 2026-10-26 from the local Windows source repositories. Commands below
-run in **Ubuntu Bash**, after Ubuntu is installed. They have not been executed
+run in **Ubuntu Bash**, after Ubuntu is installed. This is a historical guide;
+ports in its examples are not the current development ports. The current stack
+uses Core on 8801 and Cloud on 8791. Core's canonical executable model list is
+`GET /v1/inference/models`; `GET /api/models` is its alias. Cloud serves the raw
+list at `GET /v1/models`. They have not been executed
 or verified on Ubuntu. Hardware queries on Windows were unavailable, so GPU
 driver selection must follow detection below. Keep Windows for Warzone.
 
@@ -263,12 +267,14 @@ Check in another terminal:
 
 ```bash
 curl --fail http://127.0.0.1:8000/healthz
-curl --fail http://127.0.0.1:8000/v1/models
+curl --fail http://127.0.0.1:8791/v1/models   # current Cloud port; the source-boot profile above uses 8000
 ss -ltnp | grep -E ':5000|:8000|:8080|:8081|:6333'
 ```
 
-Test a real completion through the cloud route with an ID returned by its
-`/v1/models`, then test UI chat. Source boot is the first target; packaged
+Current routes: Core serves the executable list at `GET /v1/inference/models`
+on port 8801, with `GET /api/models` as its alias. Cloud serves the raw list at
+`GET /v1/models` on port 8791. Test a real completion through the Cloud route
+with an ID returned by `/v1/models`, then test UI chat. Source boot is the first target; packaged
 desktop build scripts and sidecars require their own Linux audit.
 
 ## 8. Docker and the memory laboratory

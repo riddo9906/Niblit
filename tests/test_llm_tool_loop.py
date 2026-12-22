@@ -62,6 +62,44 @@ class FakeLoop(LlmToolLoop):
         return entry
 
 
+def test_mcp_content_error_is_marked_error_and_not_repeated(monkeypatch):
+    calls = []
+    schema = {"type": "function", "function": {
+        "name": "mcp_desktop_commander_get_more_search_results",
+        "description": "Read more results for a search session.",
+        "parameters": {"type": "object",
+                       "properties": {"session_id": {"type": "string"}},
+                       "required": ["session_id"]}}}
+    tool_resp = {"choices": [{"message": {"role": "assistant", "content": "",
+        "tool_calls": [_tc("mcp_desktop_commander_get_more_search_results",
+                            {"session_id": "invented-session"}, "call_mcp")]}}]}
+    final_resp = {"choices": [{"message": {"role": "assistant",
+                              "content": "The search session was not found."}}]}
+    loop = FakeLoop([
+        _plan_tool("mcp_desktop_commander_get_more_search_results"), tool_resp,
+        _plan_tool("mcp_desktop_commander_get_more_search_results"), tool_resp,
+        final_resp,
+    ])
+
+    def handler(**args):
+        calls.append(args)
+        return {"server": "desktop_commander", "tool": "get_more_search_results",
+                "content": "Search session invented-session not found"}
+
+    loop.register_capability("mcp_desktop_commander_get_more_search_results",
+                             handler, schema)
+    out = loop.chat([{"role": "user", "content": "Call the runtime_status tool now."}],
+                    tools=[schema])
+
+    tool_trace = [item for item in out["trace"] if item["tool"] != "(loop_guard)"]
+    assert len(calls) == 1
+    assert len(tool_trace) == 2
+    assert all(item["status"] == "error" for item in tool_trace)
+    assert "not found" in tool_trace[0]["error"]
+    assert out["receipts"] == []
+    assert any(item["tool"] == "(loop_guard)" for item in out["trace"])
+
+
 def test_validate_rejects_unknown_tool():
     loop = LlmToolLoop(executor=FakeExecutor())
     allowed = {"runtime_status": make_runtime_status_tool()}
@@ -520,6 +558,56 @@ def test_single_pass_structured_json_fallback_executes_governed_tool():
     assert loop.executor.status_calls == 1
 
 
+def test_single_pass_truncated_tool_call_json_is_retried_and_completed():
+    truncated = {"choices": [{"message": {
+        "role": "assistant",
+        "content": '{"tool":"workspace_write_pdf","arguments":{"path":"niblit.pdf","content":"Niblit info...'}}]}
+    complete = {"choices": [{"message": {
+        "role": "assistant",
+        "content": json.dumps({"tool": "workspace_write_pdf", "arguments": {
+            "path": "niblit.pdf", "title": "Niblit", "content": "Niblit info"}})}}]}
+    final_resp = {"choices": [{"message": {"role": "assistant",
+                                          "content": "Created niblit.pdf."}}]}
+    loop = FakeLoop([truncated, complete, final_resp])
+    called = []
+    loop.register_capability(
+        "workspace_write_pdf",
+        lambda **args: called.append(args) or {"written": True, "path": args["path"]},
+        _pdf_schema(),
+        metadata={"side_effect_level": "mutation", "requires_authorization": True},
+    )
+    out = loop.chat(
+        [{"role": "user", "content": "use your tools to create a pdf file containing information of niblit"}],
+        tools=[_pdf_schema()], single_pass_native=True,
+    )
+    assert called == []
+    assert out["trace"][0]["tool"] == "workspace_write_pdf"
+    assert out["trace"][0]["status"] == "authorization_required"
+    assert len(loop.requests) == 3
+    assert "as an AI language model" not in out["text"].lower()
+
+
+def test_single_pass_repeated_incomplete_tool_call_never_returns_raw_json():
+    truncated = {"choices": [{"message": {
+        "role": "assistant",
+        "content": '{"tool":"workspace_write_pdf","arguments":{"path":"niblit.pdf","content":"Niblit info...'}}]}
+    loop = FakeLoop([truncated, truncated])
+    loop.register_capability(
+        "workspace_write_pdf",
+        lambda **args: {"written": True},
+        _pdf_schema(),
+        metadata={"side_effect_level": "mutation", "requires_authorization": True},
+    )
+    out = loop.chat(
+        [{"role": "user", "content": "use your tools to create a pdf file containing information of niblit"}],
+        tools=[_pdf_schema()], single_pass_native=True,
+    )
+    assert out["trace"] == []
+    assert out["stopped"] == "incomplete_tool_call_blocked"
+    assert '{"tool"' not in out["text"]
+    assert "workspace_write_pdf" in out["text"]
+
+
 def test_single_pass_direct_answer_uses_one_model_call():
     direct_resp = {"choices": [{"message": {"role": "assistant", "content": "4"}}]}
     loop = FakeLoop([direct_resp])
@@ -611,3 +699,71 @@ def test_layer8_policy_vetoes_chat_tool_dispatch(monkeypatch):
     assert result["trace"][0]["status"] == "authorization_required"
     assert "policy_test_denied" in result["trace"][0]["error"]
     assert called == []
+
+
+def _pdf_schema():
+    return {"type": "function", "function": {
+        "name": "workspace_write_pdf",
+        "description": "Create a .pdf document inside the designated workspace.",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"}, "title": {"type": "string"},
+            "content": {"type": "string"}},
+            "required": ["path"], "additionalProperties": False}}}
+
+
+def test_planner_refusal_for_pdf_is_retried_and_calls_workspace_write_pdf():
+    refusal = ("I'm sorry, but as an AI language model, I don't have the capability "
+               "to create or manipulate files on my own.")
+    tool_resp = {"choices": [{"message": {
+        "role": "assistant", "content": "",
+        "tool_calls": [_tc("workspace_write_pdf", {
+            "path": "niblit.pdf", "title": "Niblit", "content": "Niblit info"}, "call_pdf")]}}]}
+    final_resp = {"choices": [{"message": {"role": "assistant",
+                                              "content": "Created niblit.pdf."}}]}
+    loop = FakeLoop([
+        _plan_final(refusal), _plan_tool("workspace_write_pdf"), tool_resp,
+        _plan_final("Created niblit.pdf."), final_resp,
+    ])
+    called = []
+    loop.register_capability(
+        "workspace_write_pdf",
+        lambda **args: called.append(args) or {"written": True, "path": args["path"]},
+        _pdf_schema(),
+        metadata={"side_effect_level": "mutation", "requires_authorization": True},
+    )
+    out = loop.chat(
+        [{"role": "user", "content": "use your tools to create a pdf file containing information of niblit"}],
+        tools=[_pdf_schema()],
+    )
+    assert called == []
+    assert out["trace"][0]["tool"] == "workspace_write_pdf"
+    assert out["trace"][0]["arguments"]["path"] == "niblit.pdf"
+    assert out["trace"][0]["status"] == "authorization_required"
+    assert "as an AI language model" not in out["text"].lower()
+    assert "workspace_write_pdf" in out["text"]
+
+
+def test_pdf_refusal_is_never_returned_as_the_answer_when_no_tool_runs():
+    refusal = ("I'm sorry, but as an AI language model, I don't have the capability "
+               "to create or manipulate files on my own.")
+    loop = FakeLoop([_plan_final(refusal), _plan_final(refusal)])
+    loop.register_capability(
+        "workspace_write_pdf",
+        lambda **args: {"written": True},
+        _pdf_schema(),
+        metadata={"side_effect_level": "mutation", "requires_authorization": True},
+    )
+    out = loop.chat(
+        [{"role": "user", "content": "use your tools to create a pdf file containing information of niblit"}],
+        tools=[_pdf_schema()],
+    )
+    assert out["trace"] == []
+    assert "as an AI language model" not in out["text"].lower()
+    assert "workspace_write_pdf" in out["text"]
+    assert "no file was created" in out["text"].lower()
+
+
+def test_agent_prompt_names_pdf_tool_and_forbids_language_model_refusal():
+    from modules.llm_tool_loop import NIBLIT_AGENT_SYSTEM_PROMPT
+    assert "workspace_write_pdf" in NIBLIT_AGENT_SYSTEM_PROMPT
+    assert 'Never say "as an AI language model"' in NIBLIT_AGENT_SYSTEM_PROMPT

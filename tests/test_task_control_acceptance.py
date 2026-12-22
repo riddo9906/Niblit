@@ -266,3 +266,47 @@ def test_mcp_task_approval_queue_exposes_binding_metadata_not_bearer_ids(tmp_pat
         "core_sha256_principal_task_action_step_capability_tool_workspace_arguments_single_use"
     )
     assert "approval_id" not in repr(item) or item["approval_id"] is None
+
+
+def test_stale_planned_task_can_be_expired_or_cancelled_without_signed_bridge(tmp_path, monkeypatch):
+    token = "test-only-control-token"
+    monkeypatch.setenv(TOKEN_ENV, token)
+    monkeypatch.delenv(READ_ONLY_ENV, raising=False)
+    monkeypatch.setattr(server, "_TASK_REMOTE_OPERATOR_BRIDGE", None)
+    monkeypatch.setenv("NIBLIT_CORE_APPROVAL_DB", str(tmp_path / "core-approvals.sqlite3"))
+    engine = _engine(tmp_path)
+    task = engine.create("stale planned task", [{
+        "capability": "desktop_write_file", "workspace_id": "code",
+        "arguments": {"path": "D:/NiblitAIOS/tmp/stale.txt", "dry_run": True},
+    }])
+    with engine.gateway.db() as db:
+        db.execute("UPDATE agent_tasks SET created=?, updated=? WHERE id=?",
+                   (1796148060.1, 1796148060.3, task["id"]))
+    other = engine.create("another planned task", [{
+        "capability": "desktop_write_file", "workspace_id": "code",
+        "arguments": {"path": "D:/NiblitAIOS/tmp/other.txt", "dry_run": True},
+    }])
+    monkeypatch.setattr(agent_task_engine, "get_task_engine", lambda: engine)
+    client = TestClient(server.app)
+
+    expired = client.post(
+        f"/api/tasks/{task['id']}/control", json={"action": "expire"},
+        headers=_headers(token),
+    )
+    assert expired.status_code == 200, expired.text
+    assert expired.json()["state"] == "CANCELLED"
+    assert "expired" in (expired.json()["error"] or "")
+    assert any(event["kind"] == "task.expired" for event in engine.events(task["id"]))
+
+    cancelled = client.post(
+        f"/api/tasks/{other['id']}/control", json={"action": "cancel"},
+        headers=_headers(token),
+    )
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()["state"] == "CANCELLED"
+
+    missing = client.post(
+        f"/api/tasks/task-missing/control", json={"action": "expire"},
+        headers=_headers(token),
+    )
+    assert missing.status_code == 404

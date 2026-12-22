@@ -121,7 +121,8 @@ def _connect() -> sqlite3.Connection:
         ("approved_by", "TEXT"), ("channel", "TEXT"),
         ("approved_at", "REAL"), ("denied_by", "TEXT"),
         ("denied_at", "REAL"), ("approver_role", "TEXT"),
-        ("denied_role", "TEXT"),
+        ("denied_role", "TEXT"), ("approval_id", "TEXT"),
+        ("action_json", "TEXT"), ("preview_json", "TEXT"),
     ):
         if name not in columns:
             db.execute(f"ALTER TABLE operator_approvals ADD COLUMN {name} {sql_type}")
@@ -130,12 +131,19 @@ def _connect() -> sqlite3.Connection:
 
 def issue_approval(*, principal_id: str, tool_name: str,
                    workspace_root: str, action: Mapping[str, Any],
-                   ttl_seconds: int = 600) -> dict[str, Any]:
+                   ttl_seconds: int = 600,
+                   preview: Mapping[str, Any] | None = None) -> dict[str, Any]:
     principal = str(principal_id or "").strip()
     tool = str(tool_name or "").strip()
     root = str(workspace_root or "").strip()
     digest = canonical_action_digest(principal_id=principal, tool_name=tool,
                                      workspace_root=root, action=action)
+    preview_json: str | None = None
+    if preview:
+        try:
+            preview_json = canonical_json(dict(preview))
+        except (TypeError, ValueError):
+            preview_json = None
     ttl = max(30, min(int(ttl_seconds), 3600))
     approval_id = "niblit-apr-" + secrets.token_urlsafe(32)
     approval_hash = hashlib.sha256(approval_id.encode("utf-8")).hexdigest()
@@ -148,22 +156,23 @@ def issue_approval(*, principal_id: str, tool_name: str,
     try:
         db.execute("BEGIN IMMEDIATE")
         db.execute(
-            "INSERT INTO operator_approvals(approval_hash,principal_id,tool_name,"
-            "workspace_root,action_digest,created_at,expires_at,status) "
-            "VALUES(?,?,?,?,?,?,?,'pending')",
-            (approval_hash, principal, tool, root, digest, now, now + ttl),
+            "INSERT INTO operator_approvals(approval_hash,approval_id,principal_id,tool_name,"
+            "workspace_root,action_digest,created_at,expires_at,status,action_json,preview_json) "
+            "VALUES(?,?,?,?,?,?,?,?,'pending',?,?)",
+            (approval_hash, approval_id, principal, tool, root, digest, now, now + ttl,
+             canonical_json(dict(action)), preview_json),
         )
+        try:
+            _record_core_audit("approval.issue", "issued", principal, tool, root, digest)
+        except Exception as exc:
+            raise ApprovalAuthorityError("audit_unavailable") from exc
         db.execute("COMMIT")
     except Exception:
-        db.execute("ROLLBACK")
+        if db.in_transaction:
+            db.execute("ROLLBACK")
         raise
     finally:
         db.close()
-    try:
-        _record_core_audit("approval.issue", "issued", principal, tool, root, digest)
-    except Exception:
-        # The durable admission receipt is already present; never claim no audit.
-        pass
     return {
         "approval_id": approval_id,
         "audit_recorded": True,
@@ -248,12 +257,12 @@ def approve_approval(*, approval_id: str, principal_id: str, tool_name: str,
         if changed.rowcount != 1:
             db.execute("ROLLBACK")
             raise ApprovalAuthorityError("approval_already_decided")
-        db.execute("COMMIT")
         try:
             _record_core_audit("approval.decide", "approved", principal, tool, root, digest,
                                approved_by=approver, approver_role=role, channel=source)
-        except Exception:
-            pass
+        except Exception as exc:
+            raise ApprovalAuthorityError("audit_unavailable") from exc
+        db.execute("COMMIT")
         return {
             "approved": True, "approved_by": approver,
             "approver_role": role, "channel": source,
@@ -340,12 +349,12 @@ def deny_approval(*, approval_id: str, principal_id: str, tool_name: str,
         if changed.rowcount != 1:
             db.execute("ROLLBACK")
             raise ApprovalAuthorityError("approval_already_decided")
-        db.execute("COMMIT")
         try:
             _record_core_audit("approval.decide", "denied", principal, tool, root, digest,
                                approved_by=approver, approver_role=role, channel=source)
-        except Exception:
-            pass
+        except Exception as exc:
+            raise ApprovalAuthorityError("audit_unavailable") from exc
+        db.execute("COMMIT")
         return {
             "denied": True, "denied_by": approver, "denied_role": role,
             "channel": source,
@@ -427,15 +436,14 @@ def consume_approval(*, approval_id: str, principal_id: str, tool_name: str,
         if updated.rowcount != 1:
             db.execute("ROLLBACK")
             raise ApprovalAuthorityError("approval_replayed")
-        db.execute("COMMIT")
         try:
             _record_core_audit("approval.consume", "consumed", principal, tool, root, digest,
                                approved_by=str(row["approved_by"] or ""),
                                approver_role=str(row["approver_role"] or ""),
                                channel=str(row["channel"] or ""))
-        except Exception:
-            # The admission receipt was durable before the transaction.
-            pass
+        except Exception as exc:
+            raise ApprovalAuthorityError("audit_unavailable") from exc
+        db.execute("COMMIT")
         return {
             "consumed": True, "audit_recorded": True,
             "action_digest": digest, "principal_id": principal, "tool_name": tool,
@@ -454,6 +462,193 @@ def consume_approval(*, approval_id: str, principal_id: str, tool_name: str,
         raise ApprovalAuthorityError("approval_store_unavailable") from exc
     finally:
         db.close()
+
+
+def approval_history(tool_name: str, limit: int = 20) -> list[dict[str, Any]]:
+    """Read recent approval records for one tool without creating the database."""
+    path = _database_path()
+    if not path.is_file():
+        return []
+    db = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5)
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("PRAGMA query_only=ON")
+        table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operator_approvals'").fetchone()
+        if table is None:
+            return []
+        columns = {r[1] for r in db.execute("PRAGMA table_info(operator_approvals)").fetchall()}
+        id_expr = "COALESCE(approval_id,approval_hash)" if "approval_id" in columns else "approval_hash"
+        action_expr = "action_json" if "action_json" in columns else "NULL AS action_json"
+        rows = db.execute(
+            f"SELECT {id_expr} AS id,approval_hash,principal_id,tool_name,workspace_root,action_digest,created_at,expires_at,"
+            "consumed_at,status,approved_by,approver_role,channel,approved_at,denied_by,"
+            f"denied_role,denied_at,{action_expr} FROM operator_approvals WHERE tool_name=? "
+            "ORDER BY created_at DESC LIMIT ?",
+            (str(tool_name), max(1, min(int(limit), 100))),
+        ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            raw_action = item.pop("action_json", None)
+            try:
+                action = json.loads(raw_action or "null")
+            except ValueError:
+                action = None
+            item["action"] = action if isinstance(action, dict) else None
+            result.append(item)
+        return result
+    finally:
+        db.close()
+
+
+def approval_record(approval_id: str) -> dict[str, Any] | None:
+    """Read one stored approval ticket without creating or changing the store."""
+    supplied = str(approval_id or "").strip()
+    if not supplied:
+        return None
+    path = _database_path()
+    if not path.is_file():
+        return None
+    db = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5)
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("PRAGMA query_only=ON")
+        table = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='operator_approvals'"
+        ).fetchone()
+        if table is None:
+            return None
+        columns = {r[1] for r in db.execute("PRAGMA table_info(operator_approvals)").fetchall()}
+        id_expr = "COALESCE(approval_id,approval_hash)" if "approval_id" in columns else "approval_hash"
+        action_expr = "action_json" if "action_json" in columns else "NULL AS action_json"
+        preview_expr = "preview_json" if "preview_json" in columns else "NULL AS preview_json"
+        row = db.execute(
+            f"SELECT {id_expr} AS id,approval_hash,principal_id,tool_name,workspace_root,action_digest,"
+            "created_at,expires_at,consumed_at,status,approved_by,approver_role,channel,approved_at,"
+            f"denied_by,denied_role,denied_at,{action_expr},{preview_expr} "
+            "FROM operator_approvals WHERE approval_hash=?",
+            (hashlib.sha256(supplied.encode("utf-8")).hexdigest(),),
+        ).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        for field in ("action_json", "preview_json"):
+            raw = item.pop(field, None)
+            try:
+                parsed = json.loads(raw or "null")
+            except ValueError:
+                parsed = None
+            item[field[:-5]] = parsed
+        return item
+    finally:
+        db.close()
+
+
+def pending_agent_tool_approvals(tool_names: tuple[str, ...] | list[str] | None = None,
+                                limit: int = 100) -> list[dict[str, Any]]:
+    """Pending operator-UI requests with their approval id and action binding.
+
+    Used only by the authenticated operator approval route. The generic
+    metadata queue keeps approval ids hidden.
+    """
+    path = _database_path()
+    if not path.is_file():
+        return []
+    db = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5)
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("PRAGMA query_only=ON")
+        table = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='operator_approvals'"
+        ).fetchone()
+        if table is None:
+            return []
+        columns = {r[1] for r in db.execute("PRAGMA table_info(operator_approvals)").fetchall()}
+        if "action_json" not in columns:
+            return []
+        names = [str(name) for name in (tool_names or [])]
+        where = "status='pending' AND expires_at>?"
+        params: list[Any] = [time.time()]
+        if names:
+            where += " AND tool_name IN (" + ",".join("?" for _ in names) + ")"
+            params.extend(names)
+        id_expr = "COALESCE(approval_id,approval_hash)" if "approval_id" in columns else "approval_hash"
+        preview_expr = "preview_json" if "preview_json" in columns else "NULL AS preview_json"
+        rows = db.execute(
+            f"SELECT {id_expr} AS id,principal_id,tool_name,workspace_root,action_digest,"
+            "action_json,created_at,expires_at,status, "
+            f"{preview_expr} "
+            f"FROM operator_approvals WHERE {where} ORDER BY created_at ASC LIMIT ?",
+            (*params, max(1, min(int(limit), 200))),
+        ).fetchall()
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                action = json.loads(row["action_json"] or "{}")
+            except ValueError:
+                action = {}
+            try:
+                preview = json.loads(row["preview_json"] or "null")
+            except ValueError:
+                preview = None
+            items.append({
+                "approval_id": row["id"],
+                "principal_id": row["principal_id"],
+                "tool_name": row["tool_name"],
+                "workspace_root": row["workspace_root"],
+                "action_digest": row["action_digest"],
+                "action": action if isinstance(action, dict) else {},
+                "target_path": (action or {}).get("target_path"),
+                "preview": preview if isinstance(preview, dict) else None,
+                "created_at": row["created_at"],
+                "expires_at": row["expires_at"],
+                "status": row["status"],
+            })
+        return items
+    finally:
+        db.close()
+
+
+def decide_agent_tool_approval(approval_id: str, *, approve: bool,
+                               approved_by: str, approver_role: str,
+                               channel: str) -> dict[str, Any]:
+    """Approve or deny a stored pending request using its stored action binding."""
+    supplied = str(approval_id or "").strip()
+    if not supplied:
+        raise ApprovalAuthorityError("approval_required")
+    path = _database_path()
+    if not path.is_file():
+        raise ApprovalAuthorityError("approval_unavailable")
+    db = sqlite3.connect(path, timeout=10)
+    db.row_factory = sqlite3.Row
+    try:
+        row = db.execute(
+            "SELECT approval_id,principal_id,tool_name,workspace_root,action_digest,action_json "
+            "FROM operator_approvals WHERE approval_hash=?",
+            (hashlib.sha256(supplied.encode("utf-8")).hexdigest(),),
+        ).fetchone()
+    finally:
+        db.close()
+    if row is None:
+        raise ApprovalAuthorityError("approval_unavailable")
+    try:
+        action = json.loads(row["action_json"] or "")
+    except ValueError as exc:
+        raise ApprovalAuthorityError("approval_binding_invalid") from exc
+    if not isinstance(action, dict):
+        raise ApprovalAuthorityError("approval_binding_invalid")
+    common = {
+        "approval_id": supplied,
+        "principal_id": str(row["principal_id"] or ""),
+        "tool_name": str(row["tool_name"] or ""),
+        "workspace_root": str(row["workspace_root"] or ""),
+        "action": action,
+    }
+    if approve:
+        return approve_approval(**common, approved_by=approved_by,
+                                approver_role=approver_role, channel=channel)
+    return deny_approval(**common, denied_by=approved_by,
+                         denied_role=approver_role, channel=channel)
 
 
 def pending_approvals(limit: int = 100) -> list[dict[str, Any]]:
@@ -485,5 +680,7 @@ def pending_approvals(limit: int = 100) -> list[dict[str, Any]]:
 
 __all__ = [
     "ApprovalAuthorityError", "approve_approval", "canonical_action_digest", "canonical_json",
-    "consume_approval", "deny_approval", "issue_approval", "pending_approvals",
+    "approval_history", "approval_record", "consume_approval", "decide_agent_tool_approval",
+    "deny_approval", "issue_approval", "pending_agent_tool_approvals",
+    "pending_approvals",
 ]

@@ -96,7 +96,7 @@ BountyForge before it leaves the process.
 | `memory` | `memory/entries.jsonl` | Informational. |
 
 A missing `ollama.exe` on `PATH` is not fatal: the check reports `WARN` with
-the exact reason when `127.0.0.1:11434` is unreachable, and `PASS` when the
+the exact reason when `127.0.0.1:11435` is unreachable, and `PASS` when the
 configured model is listed.
 
 ## Path jail and argument surface

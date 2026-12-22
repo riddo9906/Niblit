@@ -1,5 +1,7 @@
 # Niblit Ecosystem — Complete Architectural Audit
 
+> Historical audit (26 July 2026). Store and port lists below are superseded; current memory truth is `docs/MEMORY_STRUCTURE.md` (canonical memory desk ledger on 8772).
+
 **Date:** 2026-07-26  
 **Constraint:** Documentation Only — No Code Changes  
 **Scope:** Entire Niblit platform across all repositories

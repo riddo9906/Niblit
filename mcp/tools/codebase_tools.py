@@ -56,7 +56,7 @@ def analyze_repo(root: str):
         "structure": list_repo(root),
         "entry_points": [
             "server.py",
-            "mcp/server.py",
+            "scripts/run_mcp_gateway.py",
             "modules/local_brain.py",
             "modules/runtime_router_v2.py",
             "modules/chat_completions.py"

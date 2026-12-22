@@ -139,7 +139,7 @@ if ($identityFile -and (Test-Path -LiteralPath $identityFile)) {
     Add-Check 'Core MCP identity file' 'operator' "missing: $identityFile"
 }
 
-$tokenFiles = @('trading-service.token', 'cloud-executor.token', 'external-jwt.secret', 'mcp-consent.secret', 'pgvector.dsn')
+$tokenFiles = @('trading-service.token', 'cloud-executor.token', 'external-jwt.secret', 'mcp-consent.secret', 'pgvector.dsn', 'buffy.token')
 $missingTokens = @($tokenFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $SecretsRoot $_)) })
 if ($missingTokens.Count -eq 0) { Add-Check 'Token and secret files present' 'checked' (($tokenFiles | ForEach-Object { "secrets/$_" }) -join ', ') }
 else { Add-Check 'Token and secret files present' 'operator' ("missing: " + ($missingTokens -join ', ')) }

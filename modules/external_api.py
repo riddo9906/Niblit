@@ -221,7 +221,7 @@ class TaskCreateIn(BaseModel):
 
 class TaskControlIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["authorize", "approve", "run", "resume", "pause", "cancel", "recover"]
+    action: Literal["authorize", "approve", "run", "resume", "pause", "cancel", "recover", "expire"]
     step: int | None = None
 
 
@@ -429,6 +429,9 @@ async def _invoke(request: Request, *, tool: str | None, arguments: dict[str, An
             "trace_id": envelope.get("trace_id"),
             "principal_id": envelope.get("principal_id"),
             "audit_recorded": envelope.get("audit_recorded"),
+            **{key: envelope[key] for key in (
+                "approval_id", "action_digest", "approval_expires_at", "target_path",
+            ) if key in envelope},
             "governance": envelope.get("governance"),
         })
 

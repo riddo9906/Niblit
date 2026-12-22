@@ -14,6 +14,21 @@ Usage::
 import os
 
 
+def _qdrant_profile_values() -> dict:
+    """Fallback to the private memory-laboratory profile when Qdrant env is absent."""
+    path = os.getenv("NIBLIT_MEMORY_LAB_ENV_FILE", "").strip()
+    if not path:
+        return {}
+    try:
+        from dotenv import dotenv_values
+        return {key: value for key, value in dotenv_values(path).items() if value is not None}
+    except Exception:
+        return {}
+
+
+_QDRANT_PROFILE = _qdrant_profile_values()
+
+
 class Config:
     """Base configuration – reads environment variables."""
 
@@ -78,9 +93,11 @@ class Config:
 
     # ── Phase 3 Knowledge / Vector Database ──────────────────────────────────
     # Qdrant vector store (https://cloud.qdrant.io)
-    QDRANT_URL: str = os.getenv("QDRANT_URL", "")
-    QDRANT_API_KEY: str = os.getenv("QDRANT_API_KEY", "")
-    QDRANT_COLLECTION: str = os.getenv("QDRANT_COLLECTION", "niblit_knowledge")
+    QDRANT_URL: str = os.getenv("QDRANT_URL") or _QDRANT_PROFILE.get("QDRANT_URL", "")
+    QDRANT_API_KEY: str = os.getenv("QDRANT_API_KEY") or _QDRANT_PROFILE.get("QDRANT_API_KEY", "")
+    QDRANT_COLLECTION: str = (os.getenv("QDRANT_COLLECTION")
+                              or _QDRANT_PROFILE.get("QDRANT_COLLECTION")
+                              or "niblit_knowledge")
 
     # Embedding model for vector store (local sentence-transformers model name
     # or HF repo ID; used when Qdrant is enabled)
@@ -109,8 +126,9 @@ class Config:
     NIBLIT_API_KEY: str = os.getenv("NIBLIT_API_KEY", "")
 
     # ── MCP (Model Context Protocol) ─────────────────────────────────────────
-    # Set MCP_ENABLED=true to activate the /mcp and /mcp/sse endpoints and
-    # the stdio transport (``python -m modules.mcp_server``).
+    # Set MCP_ENABLED=true to activate the legacy in-process /mcp and /mcp/sse
+    # routes. The standalone stdio/HTTP entry points are removed; use the
+    # governed MCP gateway on port 8794.
     MCP_ENABLED: bool = os.getenv("MCP_ENABLED", "true").lower() in ("1", "true", "yes")
     # Bearer token that MCP clients must supply in the Authorization header.
     # Blank is fail-closed: the HTTP transport refuses every request until a
@@ -120,7 +138,7 @@ class Config:
     MCP_ALLOW_INSECURE_LOCAL: bool = (
         os.getenv("MCP_ALLOW_INSECURE_LOCAL", "").strip().lower() in ("1", "true", "yes")
     )
-    # Host/port for the optional standalone HTTP MCP server.
+    # Legacy standalone HTTP MCP listener defaults. The standalone entry point is removed.
     MCP_HOST: str = os.getenv("MCP_HOST", "127.0.0.1")
     MCP_PORT: int = int(os.getenv("MCP_PORT", "8765"))
 

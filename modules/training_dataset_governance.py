@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import logging
 import os
 import threading
@@ -384,7 +385,10 @@ class TrainingDatasetGovernance:
                     continue
 
                 # --- Quality gate ---
-                if rec.evaluation_score < _MIN_QUALITY:
+                # A NaN score compared with "<" is always False, so a NaN used
+                # to pass straight through the quality gate and be approved.
+                # A score that is not a finite number is not evidence of quality.
+                if not math.isfinite(rec.evaluation_score) or rec.evaluation_score < _MIN_QUALITY:
                     report.rejected_quality += 1
                     if _REJECT_LOW_QUALITY:
                         quarantined_records.append(rec)

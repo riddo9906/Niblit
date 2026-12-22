@@ -7,13 +7,16 @@ any MCP-compatible client (Claude Desktop, VS Code Copilot, Cursor, etc.)
 can connect to Niblit and use its capabilities as tools, resources, and
 prompts.
 
-Transports supported
---------------------
-* **HTTP + SSE** — POST ``/mcp`` for JSON-RPC requests; GET ``/mcp/sse`` for
-  the Server-Sent Events notification stream.  Used when Niblit is deployed
-  as a web service (Vercel, Render, etc.).
-* **stdio** — Run ``python -m modules.mcp_server`` for a subprocess-style
-  MCP server that Claude Desktop and similar clients can spawn directly.
+Transport status
+----------------
+* **In-process HTTP routes** — POST ``/mcp`` and GET ``/mcp/sse`` can be
+  registered on Core's Flask/FastAPI app by ``register_flask_routes`` and
+  ``register_fastapi_routes``.
+* **Standalone stdio and standalone HTTP entry points are removed.**  They
+  used to construct ``NiblitCore`` directly and bypass the governed MCP
+  gateway (policy, consent, principal checks and audit).  ``run_stdio`` and
+  ``run_http_server`` now refuse to run with ``legacy_stdio_mcp_removed``.
+  Use the governed gateway at ``http://127.0.0.1:8794/mcp``.
 
 Tools exposed
 -------------
@@ -782,7 +785,7 @@ class _MCPError(Exception):
 
 
 # ───────────────────────────────────────────────────────────────────────────
-# Singleton handler (shared across Flask routes and stdio)
+# Singleton handler (shared across in-process Flask/FastAPI routes)
 # ───────────────────────────────────────────────────────────────────────────
 
 _handler: Optional[NiblitMCPHandler] = None
@@ -988,95 +991,28 @@ def register_fastapi_routes(app: Any) -> None:
 
 
 # ───────────────────────────────────────────────────────────────────────────
-# Stdio transport (subprocess mode — for Claude Desktop, etc.)
+# Legacy standalone transports (removed — governed gateway only)
 # ───────────────────────────────────────────────────────────────────────────
+
+_LEGACY_TRANSPORT_REMOVED = (
+    "legacy_stdio_mcp_removed: the standalone legacy MCP entry point bypassed "
+    "the governed gateway and cannot run; use the governed MCP gateway at "
+    "http://127.0.0.1:8794/mcp"
+)
+
+
+def _legacy_transport_refused() -> None:
+    raise RuntimeError(_LEGACY_TRANSPORT_REMOVED)
+
 
 def run_stdio() -> None:
-    """
-    Run Niblit as a stdio MCP server.
+    """Removed: standalone stdio MCP bypassed policy, consent, principal and audit."""
+    _legacy_transport_refused()
 
-    Reads line-delimited JSON from stdin and writes JSON-RPC responses to
-    stdout.  This is the transport used by Claude Desktop when configured
-    with a ``command`` entry in ``claude_desktop_config.json``::
-
-        {
-          "mcpServers": {
-            "niblit": {
-              "command": "python",
-              "args": ["-m", "modules.mcp_server"],
-              "env": {"HF_TOKEN": "...", "SERPEX_API_KEY": "..."}
-            }
-          }
-        }
-    """
-    handler = get_handler()
-
-    # Lazily import and attach NiblitCore
-    try:
-        from niblit_core import NiblitCore  # type: ignore[import]
-        core = NiblitCore()
-        handler.set_core(core)
-        log.info("[MCP/stdio] NiblitCore started")
-    except Exception as exc:
-        log.warning("[MCP/stdio] NiblitCore unavailable: %s", exc)
-
-    log.info("[MCP/stdio] Ready — reading from stdin")
-    for raw_line in sys.stdin:
-        raw_line = raw_line.strip()
-        if not raw_line:
-            continue
-        try:
-            message = json.loads(raw_line)
-        except json.JSONDecodeError as exc:
-            response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
-            sys.stdout.write(json.dumps(response) + "\n")
-            sys.stdout.flush()
-            continue
-
-        response = handler.handle(message)
-        if response is not None:
-            sys.stdout.write(json.dumps(response) + "\n")
-            sys.stdout.flush()
-
-
-# ───────────────────────────────────────────────────────────────────────────
-# Standalone HTTP server (optional, for non-Flask deployments)
-# ───────────────────────────────────────────────────────────────────────────
 
 def run_http_server(host: str = MCP_HOST, port: int = MCP_PORT) -> None:
-    """
-    Run Niblit as a standalone HTTP MCP server using FastAPI + uvicorn.
-
-    Prefer this only for development; use Gunicorn with uvicorn workers in production.
-    """
-    try:
-        from fastapi import FastAPI
-        from fastapi.middleware.cors import CORSMiddleware
-        import uvicorn
-    except ImportError:
-        log.error("[MCP] FastAPI and uvicorn are required for HTTP server mode")
-        return
-
-    standalone_app = FastAPI(title="niblit_mcp_standalone", docs_url=None, redoc_url=None)
-    standalone_app.add_middleware(
-        CORSMiddleware,
-        allow_origins=mcp_cors_origins(),
-        allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization"],
-    )
-    register_fastapi_routes(standalone_app)
-
-    handler = get_handler()
-    try:
-        from niblit_core import NiblitCore  # type: ignore[import]
-        core = NiblitCore()
-        handler.set_core(core)
-    except Exception as exc:
-        log.warning("[MCP/http] NiblitCore unavailable: %s", exc)
-
-    log.info("[MCP] Starting HTTP server on %s:%d", host, port)
-    uvicorn.run(standalone_app, host=host, port=port)
+    """Removed: standalone HTTP MCP bypassed policy, consent, principal and audit."""
+    _legacy_transport_refused()
 
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -1089,5 +1025,5 @@ if __name__ == "__main__":
         format="[%(asctime)s][%(name)s][%(levelname)s] %(message)s",
         stream=sys.stderr,
     )
-    # Default: stdio transport
+    # Standalone stdio/HTTP transports were removed; this entry point refuses.
     run_stdio()

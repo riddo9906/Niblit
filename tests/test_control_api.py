@@ -164,13 +164,16 @@ def test_audit_records_the_operation_and_its_outcome(client):
 def test_services_report_probe_results_not_assumed_health(client):
     payload = client.get("/control/services").json()
     ids = {service["service_id"] for service in payload["services"]}
-    assert ids == {"niblit-core", "niblit-lean-analysis", "niblit-cloud"}
+    # The catalog follows the runtime descriptor, so the whole declared stack is
+    # visible instead of only the three legacy entries.
+    assert {"core", "lean", "cloud", "memory_desk"} <= ids
+    assert len(ids) > 3
     core = next(service for service in payload["services"]
-                if service["service_id"] == "niblit-core")
+                if service["service_id"] == "core")
     assert core["state"] == "ready"
     # Lean/Cloud are not running in this test process; they must not look healthy.
     lean = next(service for service in payload["services"]
-                if service["service_id"] == "niblit-lean-analysis")
+                if service["service_id"] == "lean")
     # The state is whatever the live probe observed; the contract is that it is
     # reported with evidence, never assumed. Lean may legitimately be running.
     assert lean["state"] in {"ready", "degraded", "unavailable", "offline"}

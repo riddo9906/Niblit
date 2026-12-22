@@ -1,6 +1,6 @@
 # Niblit Market Desk
 
-Open `http://127.0.0.1:8767/` or use the current native release's Trading tab.
+Open `http://127.0.0.1:8767/` or use the current native release's Market desk tab (the `/trading` route redirects to `/market`).
 The environment selector now also exposes the connected MT5 desktop adapter.
 See `docs/MT5_DEMO_CONNECTION.md` for observation and non-executing demo preflight.
 `Start-Niblit-Memory.cmd` starts the host desk alongside the connected desktop.
@@ -8,7 +8,7 @@ See `docs/MT5_DEMO_CONNECTION.md` for observation and non-executing demo preflig
 
 The host service reads the private existing sibling `freqtrade/user_data/config.json`
 API credentials. It talks only to fixed loopback port 8080; credentials never reach
-the browser. The native trading tab embeds this same desk. Historical Lean replay
+the browser. The Market desk tab embeds this same desk. Historical Lean replay
 is explicitly separate and remains available below it.
 
 ## Implemented

@@ -6,6 +6,7 @@ Attaches to the current terminal session. Never logs in, switches accounts,
 """
 from collections import deque
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -13,6 +14,78 @@ import threading
 import time
 
 LOCK = threading.RLock()
+
+STOCK_MT5_INSTALL = r"C:\Program Files\MetaTrader 5"
+PORTABLE_MT5_TERMINAL = str(Path(__file__).resolve().parents[1] / "runtime" / "mt5-executor-portable" / "terminal64.exe")
+KNOWN_ACCOUNTS_ENV = "NIBLIT_MT5_KNOWN_ACCOUNTS"
+_TRADE_MODE_LABELS = {0: "demo", 1: "contest", 2: "live"}
+
+
+def require_portable_terminal(path) -> str:
+    """Refuse the stock MetaTrader 5 installation path before any MT5 call."""
+    raw = str(path or "").strip()
+    normal = raw.replace("\\", "/").lower()
+    stock = STOCK_MT5_INSTALL.replace("\\", "/").lower().rstrip("/")
+    if not raw or normal == stock or normal.startswith(stock + "/"):
+        raise PermissionError(
+            f"Refusing MetaTrader terminal path {raw!r}: the stock install under "
+            f"{STOCK_MT5_INSTALL} is forbidden; use the configured portable terminal."
+        )
+    return raw
+
+
+def portable_terminal_path() -> str:
+    raw = (os.getenv("NIBLIT_MT5_TERMINAL") or PORTABLE_MT5_TERMINAL).strip() or PORTABLE_MT5_TERMINAL
+    return require_portable_terminal(raw)
+
+
+def known_mt5_accounts() -> list[dict]:
+    raw = (os.getenv(KNOWN_ACCOUNTS_ENV) or "").strip()
+    if not raw:
+        raise PermissionError(
+            f"MT5 known accounts are not configured; set {KNOWN_ACCOUNTS_ENV} "
+            "to the approved demo/live accounts before connecting."
+        )
+    try:
+        items = json.loads(raw)
+    except ValueError as exc:
+        raise PermissionError(f"{KNOWN_ACCOUNTS_ENV} is not valid JSON") from exc
+    accounts = []
+    if isinstance(items, list):
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            login = str(item.get("login") or "").strip()
+            server = str(item.get("server") or "").strip()
+            mode = str(item.get("environment") or "").strip().lower()
+            if login.isdigit() and server and mode in ("demo", "live"):
+                accounts.append({"login": login, "server": server, "environment": mode})
+    if not accounts:
+        raise PermissionError(
+            f"{KNOWN_ACCOUNTS_ENV} has no valid demo/live account entries; refusing to connect."
+        )
+    return accounts
+
+
+def require_known_mt5_account(account, api=None) -> dict:
+    """Refuse an account number or trade mode that is not a configured demo/live account."""
+    login = str(getattr(account, "login", "") or "").strip()
+    server = str(getattr(account, "server", "") or "").strip()
+    mode_code = getattr(account, "trade_mode", None)
+    mode = _TRADE_MODE_LABELS.get(int(mode_code) if isinstance(mode_code, int) else -1, "unknown")
+    if mode not in ("demo", "live"):
+        raise PermissionError(
+            f"Refusing MT5 trade mode {mode!r}: only known demo and live accounts may connect."
+        )
+    if not login.isdigit() or not server:
+        raise PermissionError("Refusing MT5 account without a valid login and server")
+    for item in known_mt5_accounts():
+        if item["login"] == login and item["server"] == server and item["environment"] == mode:
+            return {**item, "environment": mode}
+    raise PermissionError(
+        f"Refusing unexpected MT5 account {login} on {server} ({mode}): "
+        f"not in {KNOWN_ACCOUNTS_ENV}."
+    )
 
 
 TIMEFRAME_SECONDS = {'M1':60,'M5':300,'M15':900,'M30':1800,'H1':3600,'H4':14400,'D1':86400,'W1':604800}
@@ -69,12 +142,17 @@ class MT5Bridge:
             except ImportError:
                 raise MT5Unavailable('Official MT5 connector is not installed in the host environment')
         api = self._api
-        terminal = os.getenv('NIBLIT_MT5_TERMINAL', r'C:\Program Files\MetaTrader 5\terminal64.exe')
+        terminal = portable_terminal_path()
         if not api.initialize(terminal, timeout=5000):
             raise MT5Unavailable('Cannot attach to the desktop MT5 terminal; open it and sign in')
-        account, info = api.account_info(), api.terminal_info()
-        if account is None or info is None or not info.connected:
+        info = api.terminal_info()
+        if info is None or not info.connected:
             raise MT5Unavailable('MT5 has no connected account; check the terminal connection')
+        require_portable_terminal(getattr(info, 'path', '') or terminal)
+        account = api.account_info()
+        if account is None:
+            raise MT5Unavailable('MT5 has no connected account; check the terminal connection')
+        require_known_mt5_account(account, api)
         return api, account, info
 
     @staticmethod
@@ -88,8 +166,9 @@ class MT5Bridge:
             ('ACCOUNT_TRADE_MODE_REAL', 'live'),
             ('ACCOUNT_TRADE_MODE_CONTEST', 'contest'),
         ) if getattr(api, name, None) is not None and getattr(api, name) == account.trade_mode), 'unknown')
-        terminal_path = str(getattr(terminal, 'path', '') or
-                            os.getenv('NIBLIT_MT5_TERMINAL', 'C:/Program Files/MetaTrader 5/terminal64.exe'))
+        terminal_path = require_portable_terminal(
+            str(getattr(terminal, 'path', '') or
+                (os.getenv('NIBLIT_MT5_TERMINAL') or PORTABLE_MT5_TERMINAL)))
         terminal_key = os.path.normcase(terminal_path) + '|' + os.path.normcase(str(getattr(terminal, 'data_path', '')))
         return {'identity':self.identity(account), 'login':str(account.login),
                 'server':str(account.server), 'broker':str(getattr(account, 'company', '') or account.server),
@@ -283,6 +362,60 @@ class MT5Bridge:
                     'completed_candles':True,'demo_preflight':demo,
                     'order_submission':bool(demo and terminal.trade_allowed and not terminal.tradeapi_disabled and account.trade_allowed)},
                 'notice':'Manual demo orders require a reviewed ticket. Funded-account submissions are blocked.'}
+
+    def trade_readback(self, symbol: str, *, position_ticket: int | None = None) -> dict[str, Any]:
+        """Read broker positions and account identity for a Core trade readback."""
+        sym = str(symbol or "").strip()
+        if not sym:
+            raise ValueError("symbol is required for a trade readback")
+        with LOCK:
+            api, account, terminal = self.connect()
+            identity_before = self.account_record(api, account, terminal)
+            rows = api.positions_get(symbol=sym)
+            if rows is None:
+                raise MT5Unavailable("MT5 could not read positions for readback")
+            positions = [{
+                "ticket": int(getattr(p, "ticket", 0) or 0),
+                "symbol": str(getattr(p, "symbol", "") or ""),
+                "type": int(getattr(p, "type", -1)),
+                "volume": float(getattr(p, "volume", 0.0) or 0.0),
+                "price_open": float(getattr(p, "price_open", 0.0) or 0.0),
+                "price_current": float(getattr(p, "price_current", 0.0) or 0.0),
+                "sl": float(getattr(p, "sl", 0.0) or 0.0),
+                "tp": float(getattr(p, "tp", 0.0) or 0.0),
+                "profit": float(getattr(p, "profit", 0.0) or 0.0),
+                "time": int(getattr(p, "time", 0) or 0),
+                "magic": int(getattr(p, "magic", 0) or 0),
+            } for p in rows]
+            if position_ticket is None:
+                matched = list(positions)
+            else:
+                try:
+                    wanted = int(position_ticket)
+                except (TypeError, ValueError):
+                    wanted = -1
+                matched = [p for p in positions if p["ticket"] == wanted]
+            tick = self.tick(api, sym, account)
+            confirmed_account = api.account_info()
+            confirmed_terminal = api.terminal_info()
+            if (confirmed_account is None or confirmed_terminal is None
+                    or not getattr(confirmed_terminal, "connected", False)
+                    or self.account_record(api, confirmed_account, confirmed_terminal) != identity_before):
+                raise MT5Unavailable("MT5 account changed during readback")
+            return {
+                "ok": bool(matched) if position_ticket is not None else True,
+                "source": "mt5_bridge_positions_readback",
+                "checked_at": time.time(),
+                "account_identity": identity_before["identity"],
+                "environment": identity_before["environment"],
+                "terminal_connected": bool(getattr(confirmed_terminal, "connected", False)),
+                "symbol": sym,
+                "position_ticket": int(position_ticket) if position_ticket is not None else None,
+                "positions": positions,
+                "matched_positions": matched,
+                "matched_count": len(matched),
+                "quote": tick,
+            }
 
     def check_order(self, symbol, side, volume, expected_account):
         with LOCK:

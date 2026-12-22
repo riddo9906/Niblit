@@ -2179,7 +2179,23 @@ Ask me about:
             mem = _gcm(knowledge_db=getattr(self.core, "db", None) if self.core else None)
             import json as _json
             if sub in ("", "status"):
-                return _json.dumps(mem.status(), indent=2, default=str)
+                status = mem.status()
+                try:
+                    from modules.port_security_gate import get_port_security_gate as _gpg
+                    status["port_security"] = _gpg().status()
+                except Exception as exc:
+                    status["port_security"] = {"error": type(exc).__name__}
+                return _json.dumps(status, indent=2, default=str)
+            if sub.startswith("ports"):
+                from modules.port_security_gate import get_port_security_gate as _gpg
+                return _json.dumps(_gpg().status(), indent=2, default=str)
+            if sub.startswith("release"):
+                _parts = sub.split()
+                if len(_parts) < 2:
+                    return "Usage: cyber release <client-ip>"
+                from modules.port_security_gate import get_port_security_gate as _gpg
+                _ip = _parts[1]
+                return ("Released " + _ip) if _gpg().release(_ip) else ("No hold for " + _ip)
             if sub.startswith("threats"):
                 return _json.dumps(mem.get_threat_log(50), indent=2, default=str)
             if sub.startswith("firewall"):
@@ -2194,13 +2210,27 @@ Ask me about:
                     violations or [{"status": "All module files intact"}],
                     indent=2, default=str,
                 )
+            if sub.startswith("rebaseline"):
+                # Operator-only: accept the current modules/ files as the new
+                # integrity baseline after a reviewed change.
+                import shlex
+                parts = shlex.split(sub)
+                if len(parts) < 2 or parts[1].strip().lower() not in {"confirm", "operator", "apply"}:
+                    return "Usage: cyber rebaseline confirm  (operator-only; accepts current module files)"
+                count = mem.integrity_monitor.baseline()
+                return _json.dumps({
+                    "status": "rebased",
+                    "files": count,
+                    "detail": "Integrity baseline updated from current modules/ files.",
+                }, indent=2)
             return (
                 "Cyber membrane commands:\n"
                 "  cyber status     — overall membrane health\n"
                 "  cyber threats    — last 50 threat events\n"
                 "  cyber firewall   — adaptive firewall statistics\n"
                 "  cyber tracker    — run tracker / spy process scan now\n"
-                "  cyber integrity  — run file-integrity check now"
+                "  cyber integrity  — run file-integrity check now\n"
+                "  cyber rebaseline confirm — operator-only integrity baseline reset"
             )
         except Exception as exc:
             return f"[cyber] CyberMembrane not available: {exc}"

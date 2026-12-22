@@ -187,3 +187,8 @@ pygments>=2.17.0
 PyYAML>=6.0.0
 httpx==0.28.1
 jsonschema==4.26.0
+
+# ── Scrapy search engine (niblit_tools/scrapy_search.py) ─────────────────────
+# Optional, credential-free web search backend. The spider reports an empty
+# result set when Scrapy is absent, so this is safe to leave uninstalled.
+scrapy>=2.11.0

@@ -141,10 +141,62 @@ def admission(text):
         return 'file', [('workspace_read', {'path': match.group(1).strip(), 'max_chars': 4000})]
     if re.match(r'^(?:please )?(?:research|search (?:the )?web (?:for|about))\s+', lower):
         query = re.sub(r'^(?:please )?(?:research|search (?:the )?web (?:for|about))\s+', '', text, flags=re.I)
-        return 'research', [('web_search', {'query': query[:500]})]
+        objective = (f"Answer the user's request about {query[:240]}. Rank official, "
+                     f"primary and recent sources first; exclude unrelated pages; "
+                     f"pull the specific facts, dates and figures needed.")[:500]
+        return 'research', [('web_search', {'query': query[:500], 'objective': objective})]
     if re.match(r'^(?:please )?(?:execute|run|delete|write|edit|install|restart|activate|place|buy|sell|close|modify)\b', lower):
         return 'authorization_required', []
     return 'conversation', []
+
+
+def web_search_payload(receipts):
+    """Return the first successful web_search receipt as a dict, or None.
+
+    A malformed or truncated receipt is reported as an empty result with an
+    ``error`` key instead of raising. Callers must never invent hits.
+    """
+    for receipt in receipts or []:
+        if not isinstance(receipt, dict):
+            continue
+        if receipt.get('tool') != 'web_search' or receipt.get('status') != 'success':
+            continue
+        raw = receipt.get('result')
+        if isinstance(raw, dict):
+            return raw
+        if not isinstance(raw, str) or not raw.strip():
+            return {'results': [], 'error': 'unreadable search receipt'}
+        try:
+            value = json.loads(raw)
+        except (ValueError, TypeError):
+            return {'results': [], 'error': 'unreadable search receipt'}
+        if not isinstance(value, dict):
+            return {'results': [], 'error': 'unreadable search receipt'}
+        return value
+    return None
+
+
+def _bounded_result_text(result, limit):
+    """Serialize a tool result without ever cutting JSON in half."""
+    text = json.dumps(result, ensure_ascii=False, default=str)
+    if len(text) <= limit:
+        return text
+    if isinstance(result, dict):
+        trimmed = dict(result)
+        for key in ('results', 'items', 'records', 'findings', 'facts', 'reports'):
+            rows = trimmed.get(key)
+            if isinstance(rows, list):
+                trimmed[key] = rows[:5]
+        for key, value in list(trimmed.items()):
+            if isinstance(value, str) and len(value) > 2000:
+                trimmed[key] = value[:2000]
+            elif isinstance(value, list) and len(value) > 5:
+                trimmed[key] = value[:5]
+        text = json.dumps(trimmed, ensure_ascii=False, default=str)
+        if len(text) <= limit:
+            return text
+    return json.dumps({'truncated': True, 'error': 'tool result too large to include'},
+                      ensure_ascii=False)
 
 
 def execute_readonly(core, plan):
@@ -171,8 +223,10 @@ def execute_readonly(core, plan):
         # Existing capabilities can return an error inside a successful dispatch.
         dispatch_status = outcome.get('status', 'error')
         result = outcome.get('result')
+        plain_error = None
         if outcome.get('status') == 'success' and isinstance(result, dict) and result.get('error'):
-            outcome = {**outcome, 'status': 'error', 'error': 'capability_reported_error'}
+            plain_error = str(result.get('error'))[:500]
+            outcome = {**outcome, 'status': 'error', 'error': plain_error}
         if isinstance(result, dict) and str(result.get('status', '')).startswith(
                 ('[niblit_exec error:', '[router_exec error:', '[niblit_exec: core not available')):
             outcome = {**outcome, 'status': 'error', 'error': 'core_status_unavailable'}
@@ -181,9 +235,11 @@ def execute_readonly(core, plan):
         receipt['permission_decision'] = ('passed_or_not_required' if dispatch_status == 'success' else
                                           'denied' if dispatch_status == 'authorization_required' else 'not_established')
         # Do not emit exceptions/credentials or unlimited data in Chat receipts.
-        receipt['result'] = (json.dumps(result, ensure_ascii=False, default=str)[:64000 if name in {'run_learning','recall_learning','run_paper_replay','read_paper_episode','cancel_paper_replay','read_trading_readiness','observe_trading','recall_trading_observations','run_execution_rehearsal','recall_execution_rehearsal','recall_environment_preparation'} else 5000]
+        # Bound the data by trimming fields, never by slicing serialized JSON
+        # (a mid-string cut makes the receipt unparseable).
+        receipt['result'] = (_bounded_result_text(result, 64000 if name in {'run_learning','recall_learning','run_paper_replay','read_paper_episode','cancel_paper_replay','read_trading_readiness','observe_trading','recall_trading_observations','run_execution_rehearsal','recall_execution_rehearsal','recall_environment_preparation','web_search'} else 5000)
                              if result is not None and receipt['status'] == 'success' else None)
-        receipt['error'] = ('canonical_memory_unavailable' if isinstance(result,dict) and
+        receipt['error'] = (plain_error if plain_error else 'canonical_memory_unavailable' if isinstance(result,dict) and
                             str(result.get('error','')).startswith('canonical_memory_unavailable') else
                             'permission_denied' if dispatch_status=='authorization_required' else
                             'tool_unavailable_or_denied' if outcome.get('error') else None)
@@ -294,6 +350,30 @@ def evidence_reply(intent, facts, receipts):
     if intent in {'file', 'research'} and any(r['status'] != 'success' for r in receipts):
         return 'The read-only request did not complete:\n' + '\n'.join(
             f"{r['tool']}: {r['status']} [{r['id']}]. {r['error'] or 'UNKNOWN'}" for r in receipts)
+    if intent == 'research' and receipts:
+        receipt = receipts[0]
+        if receipt.get('tool') == 'web_search' and receipt.get('status') == 'success':
+            value = web_search_payload([receipt]) or {'results': [], 'error': 'unreadable search receipt'}
+            if value.get('error') == 'unreadable search receipt':
+                return 'Web search returned an unreadable result; no results are reported.'
+            hits = value.get('results') or []
+            lines = []
+            for warning in value.get('warnings') or []:
+                lines.append('Note: ' + str(warning))
+            if not hits:
+                lines.append('Web search returned no results. ' + str(value.get('error') or ''))
+                return '\n'.join(lines).strip()
+            lines.append('Web search results (not independently verified):')
+            for hit in hits[:5]:
+                snippet = ' '.join(str(hit.get('snippet') or '').split())[:300]
+                line = f"- {hit.get('title') or '(no title)'} — {hit.get('url')} (provider: {hit.get('provider') or 'unknown'})"
+                if snippet:
+                    line += ' — ' + snippet
+                lines.append(line)
+            return '\n'.join(lines)
+        if receipt.get('tool') == 'web_search':
+            return 'Web search failed: ' + str(receipt.get('error') or 'UNKNOWN')
+        return None
     if intent in {'identity', 'identity_challenge'}:
         models = ', '.join(facts['available_models']) or 'UNKNOWN'
         prefix = ('You are right to question unsupported claims. ' if intent == 'identity_challenge' else '')
@@ -504,3 +584,40 @@ def safe_model_execution_provenance(value):
                 safe_generation[key] = item
         result["generation"] = safe_generation
     return result
+
+
+# Deterministic chat work-intent trigger. Small and rule-based: a message that
+# starts with a work verb and names a subject asks for one bounded work cycle.
+# Ordinary chat, questions and greetings never match.
+_WORK_REQUEST = re.compile(
+    r"^\s*(?:(?:please|can you|could you|would you|will you|now|"
+    r"go ahead and|help me|i need you to|i want you to|let's|lets)\s+)*"
+    r"(investigate|look into|find out(?:\s+about)?|research|study|examine|"
+    r"analy[sz]e|explore|diagnose|verify|check|review|plan|figure out|"
+    r"work out|map out|inspect|continue)\b[\s:,-]*(.+)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_WORK_PLAIN_GUARD = re.compile(
+    r"\b(?:which|what|who|how)\b.{0,40}\b(?:model|are you|you are|your name|"
+    r"this assistant|yourself)\b", re.IGNORECASE,
+)
+
+
+def work_request(text):
+    """Return one small deterministic work request, or None for plain chat.
+
+    The trigger is rule-based only. It never calls a model and grants no
+    authority; the caller still uses the existing admission, permission and
+    audit path.
+    """
+    raw = str(text or "").strip()
+    if not raw or len(raw) < 6:
+        return None
+    match = _WORK_REQUEST.match(raw)
+    if not match:
+        return None
+    subject = " ".join(match.group(2).split()).strip(" ?!.,:;-")
+    if len(subject) < 3 or _WORK_PLAIN_GUARD.search(raw):
+        return None
+    topic = " ".join(raw.split())[:160]
+    return {"kind": match.group(1).lower(), "subject": subject[:160], "topic": topic}

@@ -110,7 +110,12 @@ class _FakeBridge:
         return dict(self.tick_data)
 
 
-def _armed_live_orders(tmp_path, *, transport=None, policy=None):
+def _armed_live_orders(tmp_path, monkeypatch=None, *, transport=None, policy=None):
+    if monkeypatch is not None:
+        monkeypatch.setenv(
+            "NIBLIT_MT5_KNOWN_ACCOUNTS",
+            json.dumps([{"login": "99001", "server": "Exness-Real", "environment": "live", "broker": "Exness"}]),
+        )
     binding = {
         "identity": "mt5:Exness-Real:99001",
         "environment": "live",
@@ -123,7 +128,7 @@ def _armed_live_orders(tmp_path, *, transport=None, policy=None):
         bridge,
         tmp_path / "live_orders.sqlite3",
         expected_live_binding=binding,
-        policy=policy or LiveRiskPolicy(max_volume=0.02, max_risk_cash_per_trade=25.0, allowed_symbols=("ETHUSDm",)),
+        policy=policy or LiveRiskPolicy(max_volume=0.01, max_risk_cash_per_trade=25.0, allowed_symbols=("ETHUSDm",)),
         execution_transport=transport or (lambda req: SimpleNamespace(retcode=10009, deal=777, order=888, volume=req["volume"], price=req["price"], comment="filled")),
         live_enabled=True,
     )
@@ -174,7 +179,7 @@ def test_clear_kill_switch_returns_409_when_env_enforced(tmp_path, monkeypatch):
 
 
 def test_live_orders_enable_gating_and_order_execution_flow(tmp_path, monkeypatch):
-    orders, binding = _armed_live_orders(tmp_path)
+    orders, binding = _armed_live_orders(tmp_path, monkeypatch)
     client, _ = _make_desk(tmp_path, monkeypatch, live_orders=orders)
     token = _desk_token_from_html(client.get("/").text)
     auth_headers = {"Origin": "http://127.0.0.1:8767", "x-desk-token": token}
@@ -190,6 +195,7 @@ def test_live_orders_enable_gating_and_order_execution_flow(tmp_path, monkeypatc
         "side": "buy",
         "volume": 0.01,
         "stop_loss": 2490.0,
+        "take_profit": 2600.0,
         "account_identity": binding["identity"],
     }
     preview = orders.preview(intent_body)
@@ -282,7 +288,7 @@ def test_live_orders_blocks_disabled_and_non_real_account(tmp_path):
         )
 
 
-def test_live_orders_ambiguous_delivery_no_retry_and_reconcile(tmp_path):
+def test_live_orders_ambiguous_delivery_no_retry_and_reconcile(tmp_path, monkeypatch):
     calls = []
 
     def flaky_transport(req):
@@ -291,7 +297,7 @@ def test_live_orders_ambiguous_delivery_no_retry_and_reconcile(tmp_path):
             raise TimeoutError("broker timeout")
         return SimpleNamespace(retcode=10009, deal=555, order=666, volume=req["volume"], price=req["price"], comment="ok")
 
-    orders, binding = _armed_live_orders(tmp_path, transport=flaky_transport)
+    orders, binding = _armed_live_orders(tmp_path, monkeypatch, transport=flaky_transport)
     preview = orders.preview(
         {
             "symbol": "ETHUSDm",
@@ -299,6 +305,7 @@ def test_live_orders_ambiguous_delivery_no_retry_and_reconcile(tmp_path):
             "side": "buy",
             "volume": 0.01,
             "stop_loss": 2490.0,
+            "take_profit": 2600.0,
             "account_identity": binding["identity"],
         }
     )

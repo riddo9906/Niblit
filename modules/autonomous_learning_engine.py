@@ -5956,6 +5956,51 @@ class AutonomousLearningEngine:
             log.debug("[ALE] LLMArchitect cycle error: %s", exc)
             return f"[LLMArchitect error] {exc}"
 
+    _QUALITY_MIN_ITEMS = 3
+    _QUALITY_MIN_CHARS = 400
+
+    def _research_quality_measure(self):
+        """Measure how usable the research from step 1 is.
+
+        The rest of the cycle may only spend its steps on information that can
+        carry them: enough separate passages, enough text, and no repeats.
+        """
+        raw = [str(item).strip() for item in (self._last_research_results or []) if str(item).strip()]
+        unique = list(dict.fromkeys(raw))
+        usable = [text for text in unique if len(text) >= 60 and len(text.split()) >= 12]
+        total_chars = sum(len(text) for text in usable)
+        ok = len(usable) >= self._QUALITY_MIN_ITEMS and total_chars >= self._QUALITY_MIN_CHARS
+        return {'ok': ok, 'usable': len(usable), 'unique': len(unique),
+                'total_chars': total_chars,
+                'reason': '' if ok else 'step 1 returned too little usable information to learn from'}
+
+    def _autonomous_research_quality_repair(self):
+        """Complete the information before the other steps spend time on it.
+
+        Runs the two research steps that are meant to widen coverage, and stops
+        as soon as the information is usable.
+        """
+        before = self._research_quality_measure()
+        attempted = []
+        for name, step in (('TieredResearch', self._autonomous_tiered_research),
+                           ('ScrapyResearch', self._autonomous_scrapy_research)):
+            if not self.running:
+                break
+            try:
+                step()
+            except Exception as exc:
+                attempted.append(name + ':' + type(exc).__name__)
+                continue
+            after = self._research_quality_measure()
+            if after['ok']:
+                return ('ResearchQualityRepair: completed the information, usable passages '
+                        + str(before['usable']) + ' -> ' + str(after['usable'])
+                        + ', ' + str(after['total_chars']) + ' chars')
+        after = self._research_quality_measure()
+        return ('ResearchQualityRepair: information still thin (usable ' + str(after['usable'])
+                + ', ' + str(after['total_chars']) + ' chars; '
+                + ('; '.join(attempted) if attempted else 'no repair step completed') + ')')
+
     def _run_autonomous_cycle(self):
         """Execute one configured cycle: local evidence, or legacy 32 steps.
 
@@ -6259,6 +6304,28 @@ class AutonomousLearningEngine:
         # for code topics).  Each phase stores its results before the next
         # begins.  Total budget: 300s (phases) + 30s (ingest settle).
         _research_step("PhasedResearch", self._phased_research, timeout=1500)
+
+        # Step 1b: Quality gate. Everything below only runs when step 1 produced
+        # information worth learning from. A thin result gets one repair pass that
+        # completes it; if it is still thin, the cycle ends here and records why.
+        quality = self._research_quality_measure()
+        if not quality['ok']:
+            log.warning('[CYCLE #%d] Step 1 quality gate: %s', cycle, quality['reason'])
+            repair_note = self._run_step_with_timeout('ResearchQualityRepair',
+                                                     self._autonomous_research_quality_repair,
+                                                     timeout=900)
+            results.append(('ResearchQualityRepair', repair_note))
+            quality = self._research_quality_measure()
+        results.append(('ResearchQualityGate', 'usable=' + str(quality['usable'])
+                        + ' chars=' + str(quality['total_chars'])
+                        + ' ok=' + str(quality['ok'])))
+        if not quality['ok']:
+            self.learning_history['cycles_ended_on_quality'] = int(
+                self.learning_history.get('cycles_ended_on_quality', 0)) + 1
+            log.warning('[CYCLE #%d] ended after step 1: %s', cycle, quality['reason'])
+            self._record_cognitive_cycle_contract(
+                cycle, self._current_cycle_topic or 'unknown', results, 'ended_on_quality')
+            return results
 
         # ── Steps 2-7: Core learning loop ─────────────────────────────────
         _step("Ideas",          self._autonomous_idea_generation)

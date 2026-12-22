@@ -19,7 +19,7 @@ Enhancements:
 """
 
 __all__ = [
-    "NiblitBrain", "BrainTrainer", "NiblitCloudBrain",
+    "BrainTrainer", "NiblitCloudBrain",
     "get_niblit_cloud_brain", "set_cloud_brain_url", "hf_query",
     "get_brain_debate_status", "_update_brain_debate_trust",
     "BRAIN_DEBATE_ENABLED", "BRAIN_DEBATE_TRUST_LR",
@@ -602,6 +602,25 @@ def get_niblit_cloud_brain() -> NiblitCloudBrain:
             if _cloud_brain_instance is None:
                 _cloud_brain_instance = NiblitCloudBrain()
     return _cloud_brain_instance
+
+
+def hf_query(prompt: str) -> str:
+    """Optional HuggingFace query used by the legacy orchestrator path.
+
+    Live inference uses the local/Cloud brain.  This helper stays available
+    for callers that still ask for an explicit HuggingFace query and returns
+    a short truthful marker when the optional token is not configured.
+    """
+    try:
+        from modules.hf_brain import HFBrain
+        hf = HFBrain(None)
+        if not getattr(hf, "enabled", False):
+            return "[HF query unavailable: no HF token configured]"
+        return hf.ask_single(prompt) or "[No response]"
+    except Exception as exc:
+        log.debug("hf_query failed: %s", exc)
+        return "[HF query unavailable]"
+
 
 def set_cloud_brain_url(url: str) -> NiblitCloudBrain:
     """Switch the cloud-brain server URL at runtime.

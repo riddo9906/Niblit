@@ -88,6 +88,35 @@ def test_core_streams_cloud_sse(monkeypatch):
     assert "[DONE]" in response.text
 
 
+def test_core_answers_ui_streaming_body_through_port_gate(monkeypatch):
+    import asyncio
+
+    class DelayedCloudClient(FakeCloudClient):
+        async def open_chat_stream(self, payload):
+            # The UI body waits on Cloud before the stream starts; the port
+            # gate must not report a client disconnect during that wait.
+            await asyncio.sleep(0.05)
+            return await super().open_chat_stream(payload)
+
+    client = DelayedCloudClient()
+    patch_cloud_client(monkeypatch, client)
+    with TestClient(server.app) as api:
+        response = api.post(
+            "/v1/inference/chat",
+            json={
+                "model": "qwen2.5-coder-3b",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": True,
+                "temperature": 0.2,
+                "max_tokens": 64,
+            },
+        )
+    assert response.status_code == 200
+    assert "hello" in response.text
+    assert "[DONE]" in response.text
+    assert client.payloads[0]["stream"] is True
+
+
 def test_core_returns_structured_error_before_stream(monkeypatch):
     client = FakeCloudClient(stream_error=True)
     patch_cloud_client(monkeypatch, client)

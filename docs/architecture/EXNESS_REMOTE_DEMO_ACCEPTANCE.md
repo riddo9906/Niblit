@@ -1,5 +1,7 @@
 # Exness demo integration — 7 November 2026
 
+> Historical report (7 November 2026). Current live Core listens on 8801 and UI dev on 5180; the UI has one Market desk tab (`/market`, `/mcs` and `/trading` redirect there), not `/trading`; the current portable MT5 terminal path comes from runtime configuration, not the Program Files path below.
+
 ## A. Implemented changes
 
 Extended the existing VPS gateway, existing Core session authority and existing Market Desk. No second Core or strategy engine was created. New `modules/remote_demo_adapter.py` transports the existing `MT5SessionAdapter`/`DemoOrders` implementation. `deploy/vps-gateway/demo_execution.py` pins SDK-reported demo identity and the terminal data-directory identity. `modules/trading_values.py` removes the lightweight broker translator's dependency on the full Core import. Core/API/Desk changes register `exness_demo`, preserve its exact binding in session scopes, publish receipts/inventory, and retain all XM local-fallback denials. The six strategies and funded risk governor are unchanged.

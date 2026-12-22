@@ -677,6 +677,25 @@ class RuntimeTelemetryManager:
             return self._history[-max(1, min(limit, 200)) :]
 
 
+def resolve_cloud_backend_url(env: Mapping[str, str] | None = None) -> str:
+    """Return the Cloud URL that Core inference actually uses.
+
+    Core clients accept ``NIBLIT_CLOUD_SERVER_URL`` first and fall back to the
+    configured primary port (default 8791). The older ``NIBLIT_CLOUD_URL`` name
+    is also honoured so the status probe reports the same route as the clients.
+    """
+    values = os.environ if env is None else env
+    for key in ("NIBLIT_CLOUD_SERVER_URL", "NIBLIT_CLOUD_URL", "NIBLIT_CLOUD_BASE_URL"):
+        explicit = str(values.get(key) or "").strip()
+        if explicit:
+            return explicit.rstrip("/")
+    try:
+        port = int(str(values.get("NIBLIT_CLOUD_SERVER_PRIMARY_PORT") or "8791"))
+    except ValueError:
+        port = 8791
+    return f"http://127.0.0.1:{port}"
+
+
 def probe_cloud_runtime_identity(backend_url: str, *, timeout: float = 2.0) -> dict[str, Any]:
     """Read Cloud's model identity only from the explicitly allowlisted loopback API.
 

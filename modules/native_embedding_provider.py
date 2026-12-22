@@ -15,7 +15,17 @@ from typing import Any, Sequence
 import httpx
 
 CONTRACT = "niblit.native-embedding/1"
-DEFAULT_MODEL_DIR = "D:/models/onnx/e5-small"
+def _default_model_dir() -> str:
+    explicit = os.getenv("NIBLIT_EMBEDDING_MODEL_DIR", "").strip()
+    if explicit:
+        return explicit
+    gguf = os.getenv("NIBLIT_GGUF_MODEL_DIR", "").strip()
+    if gguf:
+        return str(Path(gguf) / "onnx" / "e5-small")
+    return str(Path(__file__).resolve().parents[1] / "models" / "onnx" / "e5-small")
+
+
+DEFAULT_MODEL_DIR = _default_model_dir()
 DEFAULT_DIMENSIONS = 384
 DEFAULT_MAX_TOKENS = 512
 REMOTE_OPT_IN_ENV = "NIBLIT_EMBEDDINGS_ALLOW_REMOTE"
@@ -51,7 +61,7 @@ class LocalOnnxEmbeddingProvider:
         document_prefix: str = "passage: ",
     ) -> None:
         self.model_dir = Path(
-            model_dir or os.getenv(MODEL_DIR_ENV, "") or DEFAULT_MODEL_DIR
+            model_dir or _default_model_dir()
         )
         self.dimensions = int(dimensions)
         self.max_tokens = int(max_tokens)

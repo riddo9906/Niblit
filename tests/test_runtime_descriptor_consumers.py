@@ -57,6 +57,18 @@ def test_python_reader_matches_the_descriptor():
         reader.service("not_a_niblit_service")
 
 
+def test_mcs_starts_after_core_and_cloud_and_accepts_shared_health_contract():
+    data = _data()
+    contracts = {item["name"]: item for item in data["dependencies"]}
+    assert set(contracts["mcs"]["depends_on"]) == {"core", "cloud"}
+    assert "market_source_unavailable" in contracts["mcs"]["description"]
+    assert "default_model_unavailable" not in contracts["mcs"]["description"]
+    order = data["startup_order"]
+    assert order.index("cloud") < order.index("core") < order.index("mcs")
+    assert order.index("lean") < order.index("core")
+    assert order.index("lean_trading_runtime") < order.index("core")
+
+
 def test_host_prerequisites_are_declared_and_not_services():
     data = _data()
     names = [item["name"] for item in data["host_prerequisites"]]

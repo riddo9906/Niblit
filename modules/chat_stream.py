@@ -59,6 +59,10 @@ def frame(kind: str, **fields: Any) -> str:
 DOES_NOT_STREAM = "model_path_is_not_incremental"
 
 
+class StreamAuditUnavailable(RuntimeError):
+    """The turn trace/audit could not be saved; the reply must not be sent."""
+
+
 def _code(exc: "UpstreamInterrupted") -> str:
     return getattr(exc, "code", "") or "upstream_interrupted"
 
@@ -310,6 +314,8 @@ async def _frames(
     finished = False
     output_chars = 0
     answer_parts: list[str] = []
+    deferred_tokens: list[tuple[int, str]] = []
+    defer_tokens = trace_writer is not None
     watcher: Optional[asyncio.Task] = None
     started = time.monotonic()
     route_info: dict = {}
@@ -328,7 +334,11 @@ async def _frames(
         return frame(kind, **fields)
 
     def _finish(outcome: str, error_code: str = "") -> None:
-        """Write the one trace record for this turn (never breaks the stream)."""
+        """Write the one trace record for this turn; raise when that fails.
+
+        The audit row is mandatory. A failure raises so the caller can end the
+        stream without sending a reply that has no audit row.
+        """
         nonlocal traced
         if traced or trace_writer is None:
             return
@@ -343,8 +353,15 @@ async def _frames(
                 "outcome": outcome,
                 "error_code": error_code,
             })
-        except Exception:
-            return
+        except Exception as exc:
+            raise StreamAuditUnavailable(type(exc).__name__) from exc
+
+    def _flush_deferred() -> list[str]:
+        # Tokens held until the audit row is committed; never sent on failure.
+        held = [_frame("token", delta=delta, index=index)
+                for index, delta in deferred_tokens]
+        deferred_tokens.clear()
+        return held
 
     try:
         yield _frame("status", phase="accepted", model=model or "niblit", streaming=is_streaming_model(model))
@@ -360,17 +377,18 @@ async def _frames(
         if artifact_runner is not None:
             artifact = await asyncio.to_thread(artifact_runner, text, owner=owner)
             if artifact is not None:
-                yield _frame("status", phase="artifact")
-                if isinstance(artifact.get("artifact"), dict):
-                    yield _frame("artifact", artifact=artifact["artifact"])
                 reply = str(artifact.get("reply") or "")
                 if reply:
-                    yield _frame("token", delta=reply, final=True, index=0)
                     frames = 1
                     output_chars += len(reply)
                     answer_parts.append(reply)
                 finished = True
                 _finish("ok")
+                yield _frame("status", phase="artifact")
+                if isinstance(artifact.get("artifact"), dict):
+                    yield _frame("artifact", artifact=artifact["artifact"])
+                if reply:
+                    yield _frame("token", delta=reply, final=True, index=0)
                 yield _frame("usage", frames=frames, output_chars=output_chars)
                 yield _frame("done", streaming=False, frames=frames, artifact=True)
                 return
@@ -460,9 +478,11 @@ async def _frames(
                         if isinstance(parsed, dict) and parsed.get("error"):
                             detail = parsed["error"]
                             message = detail.get("message") if isinstance(detail, dict) else str(detail)
-                            yield _frame("error", code="upstream_error", message=str(message)[:300])
                             finished = True
                             _finish("failed", "upstream_error")
+                            for chunk in _flush_deferred():
+                                yield chunk
+                            yield _frame("error", code="upstream_error", message=str(message)[:300])
                             yield _frame("usage", frames=frames, output_chars=output_chars)
                             yield _frame("done", streaming=False, frames=frames, error=True)
                             return
@@ -474,7 +494,10 @@ async def _frames(
                                 trace_state["model"] = metadata
                         delta = _delta_text(parsed)
                         if delta:
-                            yield _frame("token", delta=delta, index=frames)
+                            if defer_tokens:
+                                deferred_tokens.append((frames, delta))
+                            else:
+                                yield _frame("token", delta=delta, index=frames)
                             frames += 1
                             output_chars += len(delta)
                             answer_parts.append(delta)
@@ -505,9 +528,11 @@ async def _frames(
                     if code == "upstream_timeout"
                     else "The model backend closed the stream before finishing. Retry the turn."
                 )
+                _finish("failed", code)
+                for chunk in _flush_deferred():
+                    yield chunk
                 yield _frame("error", code=code, message=message, retry=True,
                             partial=frames > 0, detail=exc.detail[:200])
-                _finish("failed", code)
                 yield _frame("usage", frames=frames, output_chars=output_chars)
                 yield _frame("done", streaming=False, frames=frames, error=True, retry=True)
                 return
@@ -516,11 +541,13 @@ async def _frames(
                     # Text already reached the client. Switching to another path
                     # here would splice a second answer onto it, so the turn ends
                     # with the same retryable, partial error as a dead backend.
+                    _finish("failed", "upstream_interrupted")
+                    for chunk in _flush_deferred():
+                        yield chunk
                     yield _frame("error", code="upstream_interrupted",
                                 message=("The model backend stopped sending without "
                                          "finishing. Retry the turn."),
                                 retry=True, partial=True, detail=type(exc).__name__)
-                    _finish("failed", "upstream_interrupted")
                     yield _frame("usage", frames=frames, output_chars=output_chars)
                     yield _frame("done", streaming=False, frames=frames, error=True, retry=True)
                     return
@@ -529,8 +556,10 @@ async def _frames(
                 yield _frame("status", phase="stream_unavailable", reason=type(exc).__name__)
                 target = None
             if cancel.is_set():
-                yield _frame("status", phase="cancelled", reason="client_disconnected")
                 _finish("cancelled", "client_disconnected")
+                for chunk in _flush_deferred():
+                    yield chunk
+                yield _frame("status", phase="cancelled", reason="client_disconnected")
                 yield _frame("usage", frames=frames, output_chars=output_chars)
                 yield _frame("done", streaming=False, frames=frames, cancelled=True)
                 return
@@ -544,6 +573,8 @@ async def _frames(
                     return
                 finished = True
                 _finish("ok")
+                for chunk in _flush_deferred():
+                    yield chunk
                 yield _frame("usage", frames=frames, output_chars=output_chars)
                 yield _frame("done", streaming=True, frames=frames, model=target.model,
                             elapsed_ms=round((time.monotonic() - started) * 1000, 1),
@@ -590,8 +621,13 @@ async def _frames(
             # Per-turn delegations belong in the turn's trace, not only in
             # the response payload the client receives.
             trace_state["delegations"] = list(result.get("delegations") or [])
+            trace_state["tool_events"] = list(result.get("tool_trace") or [])
             trace_state["budget_report"] = dict(result.get("budget_report") or {})
             trace_state["persona_version"] = str(result.get("persona_version") or "")
+            if isinstance(result.get("work_cycle"), dict) and result["work_cycle"]:
+                trace_state["work_cycle"] = dict(result["work_cycle"])
+            if isinstance(result.get("tool_budget"), dict) and result["tool_budget"]:
+                trace_state["tool_budget"] = dict(result["tool_budget"])
         if isinstance(result, dict) and result.get("error"):
             # Core names the cause as {code, message}. A bare string is the older
             # shape and still works; neither may be flattened to "chat_error".
@@ -619,23 +655,45 @@ async def _frames(
             yield _frame("usage", frames=frames, output_chars=output_chars)
             yield _frame("done", streaming=False, frames=0, error=True)
             return
-        yield _frame("token", delta=reply, final=True, index=0)
         frames = 1
         output_chars += len(reply)
         answer_parts.append(reply)
         finished = True
         _finish("ok")
+        yield _frame("token", delta=reply, final=True, index=0)
         yield _frame("usage", frames=frames, output_chars=output_chars)
         yield _frame("done", streaming=False, frames=frames, model=result.get("model"),
                     elapsed_ms=round((time.monotonic() - started) * 1000, 1),
-                    niblit_model=metadata)
+                    niblit_model=metadata,
+                    **({"work_cycle": result.get("work_cycle")}
+                       if isinstance(result.get("work_cycle"), dict) and result.get("work_cycle") else {}),
+                    **({"tool_budget": result.get("tool_budget")}
+                       if isinstance(result.get("tool_budget"), dict) and result.get("tool_budget") else {}),
+                    **({"tool_trace": list(result.get("tool_trace") or [])}
+                       if isinstance(result.get("tool_trace"), list) else {}))
+    except StreamAuditUnavailable:
+        # Fail closed: the audit row could not be written, so no reply text is
+        # sent. Buffered tokens stay in memory and are discarded with the turn.
+        deferred_tokens.clear()
+        yield _frame("error", code="chat_audit_unavailable",
+                     message="The reply was not sent because its audit record could not be saved.",
+                     retry=True)
+        yield _frame("usage", frames=0, output_chars=0)
+        yield _frame("done", streaming=False, frames=0, error=True, retry=True)
     except asyncio.CancelledError:
         cancel.set()
-        _finish("cancelled", "client_disconnected")
+        try:
+            _finish("cancelled", "client_disconnected")
+        except StreamAuditUnavailable:
+            pass
         raise
     finally:
         cancel.set()
         # A generator torn down before any terminal frame is a disconnect.
-        _finish("cancelled", "client_disconnected")
+        if not traced:
+            try:
+                _finish("cancelled", "client_disconnected")
+            except StreamAuditUnavailable:
+                pass
         if watcher is not None:
             watcher.cancel()

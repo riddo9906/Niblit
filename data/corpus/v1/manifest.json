@@ -1,0 +1,464 @@
+{
+  "contract": "niblit.corpus.graded/1",
+  "levels": [
+    "preschool",
+    "primary",
+    "secondary",
+    "university"
+  ],
+  "subjects": [
+    "language",
+    "mathematics",
+    "science",
+    "social_studies",
+    "computing",
+    "arts",
+    "health",
+    "general"
+  ],
+  "documents": [
+    {
+      "title": "Water",
+      "path": "D:/NiblitAIOS/corpus-sources/wikipedia/simple__Water.pdf",
+      "sha256": "6edbda9c559545cafbe4a0999451e87543a433431673a4aa31773a309557a8ae",
+      "licence": "cc-by-sa-4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "origin_url": "https://simple.wikipedia.org/wiki/Water",
+      "subject": "science",
+      "level_stated": "primary",
+      "level_measured": "primary",
+      "reading": {
+        "words_per_sentence": 10.505,
+        "letters_per_word": 4.776,
+        "long_word_share": 0.218,
+        "band": "primary"
+      },
+      "sentences_kept": 1689,
+      "chars": 250450,
+      "backend": "pypdf",
+      "level_agrees": true
+    },
+    {
+      "title": "Dog",
+      "path": "D:/NiblitAIOS/corpus-sources/wikipedia/simple__Dog.pdf",
+      "sha256": "1ce6987f12aa9d6f323a2e8aef65d87dbb570c00f078462596ec26084c3b77f6",
+      "licence": "cc-by-sa-4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "origin_url": "https://simple.wikipedia.org/wiki/Dog",
+      "subject": "science",
+      "level_stated": "primary",
+      "level_measured": "preschool",
+      "reading": {
+        "words_per_sentence": 7.119,
+        "letters_per_word": 4.832,
+        "long_word_share": 0.229,
+        "band": "preschool"
+      },
+      "sentences_kept": 83,
+      "chars": 22272,
+      "backend": "pypdf",
+      "level_agrees": false
+    },
+    {
+      "title": "Mathematics",
+      "path": "D:/NiblitAIOS/corpus-sources/wikipedia/simple__Mathematics.pdf",
+      "sha256": "060c3154181ab250a4f1095443d66f6da8f2e03541b6e79199440f579bbe26c0",
+      "licence": "cc-by-sa-4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "origin_url": "https://simple.wikipedia.org/wiki/Mathematics",
+      "subject": "mathematics",
+      "level_stated": "primary",
+      "level_measured": "secondary",
+      "reading": {
+        "words_per_sentence": 14.427,
+        "letters_per_word": 5.725,
+        "long_word_share": 0.37,
+        "band": "secondary"
+      },
+      "sentences_kept": 38,
+      "chars": 9721,
+      "backend": "pypdf",
+      "level_agrees": false
+    },
+    {
+      "title": "South Africa",
+      "path": "D:/NiblitAIOS/corpus-sources/wikipedia/simple__South_Africa.pdf",
+      "sha256": "c21eeb20c84d5527a09880b92ce2f59bc83b63e65dc27e9b481e1475ed9f474b",
+      "licence": "cc-by-sa-4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "origin_url": "https://simple.wikipedia.org/wiki/South_Africa",
+      "subject": "social_studies",
+      "level_stated": "primary",
+      "level_measured": "primary",
+      "reading": {
+        "words_per_sentence": 12.186,
+        "letters_per_word": 5.034,
+        "long_word_share": 0.27,
+        "band": "primary"
+      },
+      "sentences_kept": 179,
+      "chars": 27618,
+      "backend": "pypdf",
+      "level_agrees": true
+    },
+    {
+      "title": "Computer",
+      "path": "D:/NiblitAIOS/corpus-sources/wikipedia/simple__Computer.pdf",
+      "sha256": "c7fb2651c4643753f00836ac70f7d530bcc42adfb260d0259b6710d47ff2d5eb",
+      "licence": "cc-by-sa-4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "origin_url": "https://simple.wikipedia.org/wiki/Computer",
+      "subject": "computing",
+      "level_stated": "primary",
+      "level_measured": "secondary",
+      "reading": {
+        "words_per_sentence": 16.702,
+        "letters_per_word": 4.964,
+        "long_word_share": 0.274,
+        "band": "secondary"
+      },
+      "sentences_kept": 173,
+      "chars": 24165,
+      "backend": "pypdf",
+      "level_agrees": false
+    },
+    {
+      "title": "Photosynthesis",
+      "path": "D:/NiblitAIOS/corpus-sources/wikipedia/en__Photosynthesis.pdf",
+      "sha256": "ab6db4c9c6d6043bf2242e2cd8dcd7048b4307f52f80678704e3fdd577d671a7",
+      "licence": "cc-by-sa-4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "origin_url": "https://en.wikipedia.org/wiki/Photosynthesis",
+      "subject": "science",
+      "level_stated": "secondary",
+      "level_measured": "primary",
+      "reading": {
+        "words_per_sentence": 11.084,
+        "letters_per_word": 5.206,
+        "long_word_share": 0.303,
+        "band": "primary"
+      },
+      "sentences_kept": 388,
+      "chars": 103053,
+      "backend": "pypdf",
+      "level_agrees": false
+    },
+    {
+      "title": "Euclidean geometry",
+      "path": "D:/NiblitAIOS/corpus-sources/wikipedia/en__Euclidean_geometry.pdf",
+      "sha256": "55b1c328d75f8b184010b503c513e3341fa9e337ab995bb4dcc6e200b531d1d5",
+      "licence": "cc-by-sa-4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "origin_url": "https://en.wikipedia.org/wiki/Euclidean_geometry",
+      "subject": "mathematics",
+      "level_stated": "secondary",
+      "level_measured": "secondary",
+      "reading": {
+        "words_per_sentence": 13.466,
+        "letters_per_word": 5.201,
+        "long_word_share": 0.316,
+        "band": "secondary"
+      },
+      "sentences_kept": 241,
+      "chars": 55094,
+      "backend": "pypdf",
+      "level_agrees": true
+    },
+    {
+      "title": "World War II",
+      "path": "D:/NiblitAIOS/corpus-sources/wikipedia/en__World_War_II.pdf",
+      "sha256": "0fe171eb0f564a0f46d595c2b1208002aefe679b6ba6fd26fc960e22bc43c411",
+      "licence": "cc-by-sa-4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "origin_url": "https://en.wikipedia.org/wiki/World_War_II",
+      "subject": "social_studies",
+      "level_stated": "secondary",
+      "level_measured": "preschool",
+      "reading": {
+        "words_per_sentence": 7.32,
+        "letters_per_word": 5.104,
+        "long_word_share": 0.299,
+        "band": "preschool"
+      },
+      "sentences_kept": 531,
+      "chars": 190321,
+      "backend": "pypdf",
+      "level_agrees": false
+    },
+    {
+      "title": "Algorithm",
+      "path": "D:/NiblitAIOS/corpus-sources/wikipedia/en__Algorithm.pdf",
+      "sha256": "d8fbbd120e507a6c7f8bb42301ed71d77fe477afdcbdf96c0dd548cbba6bfaa4",
+      "licence": "cc-by-sa-4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "origin_url": "https://en.wikipedia.org/wiki/Algorithm",
+      "subject": "computing",
+      "level_stated": "secondary",
+      "level_measured": "primary",
+      "reading": {
+        "words_per_sentence": 9.469,
+        "letters_per_word": 5.421,
+        "long_word_share": 0.349,
+        "band": "primary"
+      },
+      "sentences_kept": 273,
+      "chars": 56557,
+      "backend": "pypdf",
+      "level_agrees": false
+    },
+    {
+      "title": "Linear algebra",
+      "path": "D:/NiblitAIOS/corpus-sources/wikipedia/en__Linear_algebra.pdf",
+      "sha256": "77ecdc7d08e4ab655c27ae53bb8b6f57a5fa777ae64958c654246fd44f2d6bab",
+      "licence": "cc-by-sa-4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "origin_url": "https://en.wikipedia.org/wiki/Linear_algebra",
+      "subject": "mathematics",
+      "level_stated": "university",
+      "level_measured": "secondary",
+      "reading": {
+        "words_per_sentence": 16.335,
+        "letters_per_word": 5.037,
+        "long_word_share": 0.289,
+        "band": "secondary"
+      },
+      "sentences_kept": 265,
+      "chars": 51276,
+      "backend": "pypdf",
+      "level_agrees": false
+    },
+    {
+      "title": "Statistical inference",
+      "path": "D:/NiblitAIOS/corpus-sources/wikipedia/en__Statistical_inference.pdf",
+      "sha256": "983f464d84dd5713e4d519d537647d836b1bd9fa263e4c92bf98180ddb0f624e",
+      "licence": "cc-by-sa-4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "origin_url": "https://en.wikipedia.org/wiki/Statistical_inference",
+      "subject": "mathematics",
+      "level_stated": "university",
+      "level_measured": "primary",
+      "reading": {
+        "words_per_sentence": 9.776,
+        "letters_per_word": 5.621,
+        "long_word_share": 0.374,
+        "band": "primary"
+      },
+      "sentences_kept": 159,
+      "chars": 43882,
+      "backend": "pypdf",
+      "level_agrees": false
+    },
+    {
+      "title": "Cell membrane",
+      "path": "D:/NiblitAIOS/corpus-sources/wikipedia/en__Cell_membrane.pdf",
+      "sha256": "752f870199f56d571c99605b3da15d15c50e5747d9464f774fa4ac96a4ed0134",
+      "licence": "cc-by-sa-4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "origin_url": "https://en.wikipedia.org/wiki/Cell_membrane",
+      "subject": "science",
+      "level_stated": "university",
+      "level_measured": "secondary",
+      "reading": {
+        "words_per_sentence": 14.182,
+        "letters_per_word": 5.277,
+        "long_word_share": 0.337,
+        "band": "secondary"
+      },
+      "sentences_kept": 251,
+      "chars": 55982,
+      "backend": "pypdf",
+      "level_agrees": false
+    },
+    {
+      "title": "Public health",
+      "path": "D:/NiblitAIOS/corpus-sources/wikipedia/en__Public_health.pdf",
+      "sha256": "60834079e5b6c02d6389a889bb3ba130eca49c3cd1d77aacb4e44b1d9d15beb8",
+      "licence": "cc-by-sa-4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "origin_url": "https://en.wikipedia.org/wiki/Public_health",
+      "subject": "health",
+      "level_stated": "university",
+      "level_measured": "primary",
+      "reading": {
+        "words_per_sentence": 10.702,
+        "letters_per_word": 5.299,
+        "long_word_share": 0.306,
+        "band": "primary"
+      },
+      "sentences_kept": 409,
+      "chars": 127522,
+      "backend": "pypdf",
+      "level_agrees": false
+    },
+    {
+      "title": "The Tale of Peter Rabbit",
+      "path": "D:/NiblitAIOS/corpus-sources/gutenberg/pg14838.txt",
+      "sha256": "2bf0e04297038fd97697dfac2b8a2db14f2b80c2012727f7ac0f28cf0b146544",
+      "licence": "public-domain",
+      "licence_url": "https://www.gutenberg.org/policy/license.html",
+      "origin_url": "https://www.gutenberg.org/ebooks/14838",
+      "subject": "language",
+      "level_stated": "preschool",
+      "level_measured": "university",
+      "reading": {
+        "words_per_sentence": 21.233,
+        "letters_per_word": 4.838,
+        "long_word_share": 0.265,
+        "band": "university"
+      },
+      "sentences_kept": 134,
+      "chars": 25848,
+      "backend": "text",
+      "level_agrees": false
+    },
+    {
+      "title": "Aesop's Fables",
+      "path": "D:/NiblitAIOS/corpus-sources/gutenberg/pg21.txt",
+      "sha256": "48f2d310226e175250988747ba4c81ff832a218b83c141b38c6dc047a25c1958",
+      "licence": "public-domain",
+      "licence_url": "https://www.gutenberg.org/policy/license.html",
+      "origin_url": "https://www.gutenberg.org/ebooks/21",
+      "subject": "language",
+      "level_stated": "primary",
+      "level_measured": "university",
+      "reading": {
+        "words_per_sentence": 29.952,
+        "letters_per_word": 4.232,
+        "long_word_share": 0.165,
+        "band": "university"
+      },
+      "sentences_kept": 1404,
+      "chars": 269850,
+      "backend": "text",
+      "level_agrees": false
+    },
+    {
+      "title": "Alice's Adventures in Wonderland",
+      "path": "D:/NiblitAIOS/corpus-sources/gutenberg/pg11.txt",
+      "sha256": "01b38ea4c710a84bc18d0bd41271a5a1a92b94e97b2812f4dece97d4a694725e",
+      "licence": "public-domain",
+      "licence_url": "https://www.gutenberg.org/policy/license.html",
+      "origin_url": "https://www.gutenberg.org/ebooks/11",
+      "subject": "language",
+      "level_stated": "secondary",
+      "level_measured": "university",
+      "reading": {
+        "words_per_sentence": 27.834,
+        "letters_per_word": 4.049,
+        "long_word_share": 0.132,
+        "band": "university"
+      },
+      "sentences_kept": 855,
+      "chars": 167712,
+      "backend": "text",
+      "level_agrees": false
+    }
+  ],
+  "files": [
+    {
+      "path": "data/corpus/v1/preschool__language.jsonl",
+      "level": "preschool",
+      "subject": "language",
+      "examples": 134,
+      "sha256": "b1d98b410d20bcfe19caf08385863eb1380a8e63a23fdd7e3ab2565bde569152"
+    },
+    {
+      "path": "data/corpus/v1/primary__computing.jsonl",
+      "level": "primary",
+      "subject": "computing",
+      "examples": 173,
+      "sha256": "16dc43ee10756216ac37e5cef65aaf710977e41c4e0a8ae72ae000599afe2352"
+    },
+    {
+      "path": "data/corpus/v1/primary__language.jsonl",
+      "level": "primary",
+      "subject": "language",
+      "examples": 1404,
+      "sha256": "6ed2645774c8ea4391adb5cbff805fb5f37d9783dca31ceffe1692335a2ffba2"
+    },
+    {
+      "path": "data/corpus/v1/primary__mathematics.jsonl",
+      "level": "primary",
+      "subject": "mathematics",
+      "examples": 38,
+      "sha256": "d38c37b365b1b49b46c49eabb143aaecc3e86adf466582423b07bee40fc9391d"
+    },
+    {
+      "path": "data/corpus/v1/primary__science.jsonl",
+      "level": "primary",
+      "subject": "science",
+      "examples": 1772,
+      "sha256": "26178b53add413ad6ada40d00ac4ab5451c4d8b1d1d4d2d476c855846b2b4b33"
+    },
+    {
+      "path": "data/corpus/v1/primary__social_studies.jsonl",
+      "level": "primary",
+      "subject": "social_studies",
+      "examples": 179,
+      "sha256": "40ec72c78ddeabe41918c6e825e7cfe5b37ef81ae16247b0e3f72a9475a10dfe"
+    },
+    {
+      "path": "data/corpus/v1/secondary__computing.jsonl",
+      "level": "secondary",
+      "subject": "computing",
+      "examples": 273,
+      "sha256": "47d2b86428c4de78ba2376f46cfa78c40ddb958048b5ef5a1d935de04bf61f30"
+    },
+    {
+      "path": "data/corpus/v1/secondary__language.jsonl",
+      "level": "secondary",
+      "subject": "language",
+      "examples": 855,
+      "sha256": "749a99cb1f0b879886b9ec9f79ceee8d1981d92243ad0b49b7110d6ea11c3611"
+    },
+    {
+      "path": "data/corpus/v1/secondary__mathematics.jsonl",
+      "level": "secondary",
+      "subject": "mathematics",
+      "examples": 241,
+      "sha256": "689a64fc88b7605e5145bc589eed2df163ed07b64cdc5203da2cf0c5b4a87c56"
+    },
+    {
+      "path": "data/corpus/v1/secondary__science.jsonl",
+      "level": "secondary",
+      "subject": "science",
+      "examples": 388,
+      "sha256": "142760180d4bedf6802ec9dd8db89d60d9a3072a3ca78576eb644da17722c725"
+    },
+    {
+      "path": "data/corpus/v1/secondary__social_studies.jsonl",
+      "level": "secondary",
+      "subject": "social_studies",
+      "examples": 531,
+      "sha256": "52645d50614c31a857c825e2ca84c79c8098ad135754103d8666803dfaa9d83a"
+    },
+    {
+      "path": "data/corpus/v1/university__health.jsonl",
+      "level": "university",
+      "subject": "health",
+      "examples": 409,
+      "sha256": "13ad2248c2f4219374babcdb0f0d0026e2fb833f4d0d3dcd4f4a3e08e0448ea0"
+    },
+    {
+      "path": "data/corpus/v1/university__mathematics.jsonl",
+      "level": "university",
+      "subject": "mathematics",
+      "examples": 424,
+      "sha256": "0afed83414f0ae2f4a6335079661c7cd968c11d6201dacbbeb619f78d166678b"
+    },
+    {
+      "path": "data/corpus/v1/university__science.jsonl",
+      "level": "university",
+      "subject": "science",
+      "examples": 251,
+      "sha256": "0106738c84b4b9af9900a0bd92ae7a5e4f84fb1c63b1a3ffe5edcb761f8c6e07"
+    }
+  ],
+  "excluded": [],
+  "totals": {
+    "documents": 16,
+    "examples": 7072,
+    "excluded": 0
+  },
+  "reading_measure": "counts of words, sentence length and word length; a shelf marker, not a validated readability score and not a measure of understanding"
+}

@@ -228,3 +228,36 @@ def test_task_engine_passes_persisted_workspace_and_hydrated_governance(gateway)
     assert seen[0][2]["workspace_id"] == "research"
     assert seen[0][2]["governance"]["side_effect_level"] == "read_only"
     assert completed["steps"][0]["workspace_id"] == "research"
+
+
+def test_expire_stale_planned_task_is_safe_and_audited(gateway):
+    import pytest
+
+    engine = TaskEngine(gateway)
+    task = engine.create("stale planned task", _steps("read.one"))
+    with gateway.db() as db:
+        db.execute("UPDATE agent_tasks SET created=?, updated=? WHERE id=?",
+                   (1796148060.1, 1796148060.3, task["id"]))
+    expired = engine.expire(task["id"])
+    assert expired["state"] == "CANCELLED"
+    assert "expired" in (expired["error"] or "")
+    events = engine.events(task["id"])
+    assert any(event["kind"] == "task.expired" for event in events)
+
+    with pytest.raises(ValueError):
+        engine.expire(task["id"])
+
+
+def test_planned_task_can_be_cancelled_and_expire_rejects_authorized(gateway):
+    import pytest
+
+    engine = TaskEngine(gateway)
+    planned = engine.create("cancel planned", _steps("read.one"))
+    cancelled = engine.cancel(planned["id"], reason="cancelled stale plan")
+    assert cancelled["state"] == "CANCELLED"
+    assert cancelled["error"] == "cancelled stale plan"
+
+    authorized = engine.create("authorized task", _steps("read.one"))
+    engine.authorize(authorized["id"])
+    with pytest.raises(ValueError, match="expire only applies to a PLANNED task"):
+        engine.expire(authorized["id"])

@@ -1,5 +1,7 @@
 # Active delivery scope — 29 October 2026
 
+> Historical tracker (29 October 2026). Current live Core is on 8801; port 5000 below describes that date.
+
 Keep these user requests together across continuation turns. Do not interpret a
 status question or added requirement as cancellation of the remaining work.
 

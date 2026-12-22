@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://niblit.local/contracts/niblit.model-list/1",
+  "title": "Niblit executable model list contract",
+  "description": "One model list for Core. Canonical route GET /v1/inference/models; GET /api/models is a thin alias to the same handler and builder. data[].id contains only executable model identifiers.",
+  "type": "object",
+  "required": ["schema", "object", "data"],
+  "properties": {
+    "schema": { "const": "niblit.model-list/1" },
+    "object": { "const": "list" },
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "object": { "type": "string" },
+          "owned_by": { "type": "string" },
+          "availability": { "type": "string" },
+          "source": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    },
+    "local_cloud_available": { "type": "boolean" }
+  },
+  "additionalProperties": true
+}

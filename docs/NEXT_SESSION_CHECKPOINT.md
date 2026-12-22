@@ -8,7 +8,7 @@ quoted Python install command, ddgs hidden import. npm run build:plan is read-on
 Three Node build-path tests plus syntax and 20 build-input checks pass. No actual
 compilation or working-exe replacement; see BUILD_CONTRACT_AUDIT.md.
 
-Cloud local-AI source audit: CLOUD_LOCAL_AI_AUDIT.md. Existing Ollama11434 adapter,
+Cloud local-AI source audit: CLOUD_LOCAL_AI_AUDIT.md. Default Ollama11435 adapter,
 actual /api/tags discovery and separate provider registry confirmed. Primary
 /v1/chat/completions still uses ModelManager→on-disk GGUFEngine, not that registry.
 No Docker Model Runner12434-specific app configuration found. Reuse/complete the

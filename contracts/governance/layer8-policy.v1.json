@@ -12,6 +12,12 @@
   "role_scope_extensions": {
     "niblit.operator": [
       "niblit.trading.paper"
+    ],
+    "niblit.engineering_operator": [
+      "niblit.collab"
+    ],
+    "niblit.external_agent": [
+      "niblit.collab"
     ]
   },
   "tool_classification": {
@@ -28,7 +34,15 @@
       "mcp_desktop_commander_kill_process": "tool.unclassified",
       "mcp_desktop_commander_move_file": "tool.unclassified",
       "mcp_filesystem_move_file": "tool.unclassified",
-      "mcp_filesystem_copy_file": "tool.unclassified"
+      "mcp_filesystem_copy_file": "tool.unclassified",
+      "collab_list_rooms": "collab.list_rooms",
+      "collab_read_messages": "collab.read_messages",
+      "collab_wait_messages": "collab.wait_messages",
+      "collab_post_message": "collab.post_message",
+      "collab_join_room": "collab.join_room",
+      "collab_leave_room": "collab.leave_room",
+      "workspace_read": "workspace.read",
+      "memory_map": "memory.search"
     }
   },
   "actions": {
@@ -94,6 +108,41 @@
       "effect": "paper_only",
       "required_scope": "niblit.trading.paper",
       "ttl_s": 5
+    },
+    "collab.list_rooms": {
+      "effect": "allow",
+      "required_scope": "niblit.collab",
+      "ttl_s": 15
+    },
+    "collab.read_messages": {
+      "effect": "allow",
+      "required_scope": "niblit.collab",
+      "ttl_s": 15
+    },
+    "collab.wait_messages": {
+      "effect": "allow",
+      "required_scope": "niblit.collab",
+      "ttl_s": 15
+    },
+    "collab.post_message": {
+      "effect": "allow",
+      "required_scope": "niblit.collab",
+      "ttl_s": 15
+    },
+    "collab.join_room": {
+      "effect": "allow",
+      "required_scope": "niblit.collab",
+      "ttl_s": 15
+    },
+    "collab.leave_room": {
+      "effect": "allow",
+      "required_scope": "niblit.collab",
+      "ttl_s": 15
+    },
+    "workspace.read": {
+      "effect": "allow",
+      "required_scope": "niblit.read",
+      "ttl_s": 30
     }
   },
   "principal_denials": {

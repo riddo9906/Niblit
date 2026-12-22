@@ -769,7 +769,8 @@ def test_mcp_gateway_publishes_the_declared_tools(signing):
     expected = {entry["tool_name"] for entry in load_exposure()}
     assert set(names) == expected
     assert len([name for name in names if name.startswith("niblit_")]) >= 18
-    assert len([name for name in names if name.startswith("desktop_")]) == 4
+    # 14 MCP desktop tools + 10 read-only Desktop Commander gateway tools.
+    assert len([name for name in names if name.startswith("desktop_")]) == 24
     assert "niblit_analyse_market" in names
 
 
@@ -960,6 +961,35 @@ def test_warmup_records_stages_and_state(monkeypatch):
     assert {"core_ms", "governed_loop_ms", "reconciled_ms"} <= set(info["stages"])
     assert info["total_ms"] >= 0
     assert facade.warmup_state()["state"] == "ready"
+
+
+def test_server_import_does_not_start_external_warmup_by_default(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    root = __import__("pathlib").Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env.pop("NIBLIT_EXTERNAL_WARMUP", None)
+    env["NIBLIT_DATA_DIR"] = str(tmp_path)
+    env["NIBLIT_EXTERNAL_RETENTION"] = "0"
+    code = (
+        "import json, sys, threading, server; "
+        "print(json.dumps({'started': bool(server._EXTERNAL_WARMUP_STARTED), "
+        "'threads': [t.name for t in threading.enumerate() "
+        "if t.name == 'niblit-external-warmup'], "
+        "'heavy': [m for m in ('modules.vector_store', 'modules.trading_brain', "
+        "'sentence_transformers') if m in sys.modules]}))"
+    )
+    result = subprocess.run([sys.executable, "-c", code], cwd=str(root), env=env,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr[-500:]
+    payload = json.loads([
+        row for row in result.stdout.splitlines() if row.startswith("{")
+    ][-1])
+    assert payload["started"] is False
+    assert payload["threads"] == []
+    assert payload["heavy"] == []
 
 
 def test_warmup_failure_is_recorded_not_raised(monkeypatch):

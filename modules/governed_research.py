@@ -204,9 +204,17 @@ WEB_SEARCH_SCHEMA = {
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
+                "objective": {
+                    "type": "string",
+                    "description": (
+                        "Goal for this search turn; say which documents should "
+                        "rank first, which should be excluded, and what specific "
+                        "facts or figures to pull from them."
+                    ),
+                },
                 "max_results": {"type": "integer"},
             },
-            "required": ["query"],
+            "required": ["query", "objective"],
         },
     },
 }

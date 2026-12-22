@@ -429,6 +429,22 @@ class CoreTradingSessions:
                               verification='observed' if row['verified'] is not None else 'configured')
                          for row in accounts]}
 
+    def mt5_account_observation(self):
+        """Read the real adapter account projection; return None if unavailable."""
+        adapter = self.adapters.get('mt5')
+        projection = getattr(adapter, 'account_projection', None)
+        if not callable(projection):
+            return None
+        try:
+            observed = projection()
+        except Exception:
+            return None
+        if not isinstance(observed, dict) or not observed.get('available'):
+            return None
+        keys = ('mode', 'connected', 'available', 'equity', 'balance', 'currency',
+                'trade_allowed', 'source', 'observed_at', 'error')
+        return {key: observed.get(key) for key in keys if key in observed}
+
     def status(self):
         active_mt5 = self.refresh_mt5_account()
         with self.gateway.db() as db:
@@ -442,8 +458,12 @@ class CoreTradingSessions:
                                     (account,)).fetchone()
         for row in rows:row['spec']=json.loads(row['spec'])
         for event in events:event['payload']=json.loads(event['payload'])
+        mt5_accounts = None
+        if self.remote_gateway is None and getattr(self.adapters.get('mt5'), 'bridge', None) is not None:
+            mt5_accounts = self.mt5_account_status(active_mt5)
+            mt5_accounts['observation'] = self.mt5_account_observation()
         return dict(sessions=rows,events=events,orders=orders,
-            mt5_accounts=self.mt5_account_status(active_mt5) if self.remote_gateway is None and getattr(self.adapters.get('mt5'),'bridge',None) is not None else None,
+            mt5_accounts=mt5_accounts,
             observers=[{'adapter':key[0],'symbol':key[1],'error':bot.error,'assessment':getattr(bot,'manager',None),
                         'running':bool(bot.worker and bot.worker.is_alive())} for key,bot in self.bots.items()],
             admission={key:self.admission.status(key) for key in ('inference','broker')},
@@ -956,6 +976,26 @@ def configured_demo_profile():
     return (os.getenv('NIBLIT_MT5_DEMO_PROFILE') or os.getenv('NIBLIT_EXNESS_DEMO_PROFILE') or '').strip()
 
 
+def parse_configured_mt5_accounts(raw):
+    """Parse configured MT5 account metadata; the broker label is optional."""
+    configured = json.loads(raw or '[]')
+    if not isinstance(configured, list):raise ValueError('Invalid configured MT5 account metadata')
+    accounts = []
+    for item in configured:
+        if not isinstance(item, dict):raise ValueError('Invalid configured MT5 account metadata')
+        login = str(item.get('login', '')).strip()
+        server = str(item.get('server', '')).strip()
+        mode = item.get('environment')
+        if not login.isdigit() or not server or mode not in ('demo','live'):
+            raise ValueError('Invalid configured MT5 account metadata')
+        accounts.append({
+            'identity':hashlib.sha256(f'{server}:{login}'.encode()).hexdigest()[:16],
+            'login':login, 'server':server,
+            'broker':str(item.get('broker') or server), 'environment':mode,
+        })
+    return accounts
+
+
 def install_core_trading(core):
     """Register the existing worker with Core; boot never activates execution."""
     with _install_lock:
@@ -993,17 +1033,8 @@ def install_core_trading(core):
             from modules.remote_demo_adapter import RemoteDemoAdapter
             adapters['exness_demo']=RemoteDemoAdapter(demo_profile)
         service=CoreTradingSessions(runtime,adapters,journal=desk.path.parent/'demo-learning.sqlite3')
-        configured = json.loads(os.getenv('NIBLIT_MT5_KNOWN_ACCOUNTS', '[]'))
-        service.configured_mt5_accounts = []
-        for item in configured:
-            login, server = str(item['login']), str(item['server'])
-            mode = item['environment']
-            if not login.isdigit() or not server or mode not in ('demo','live'):
-                raise ValueError('Invalid configured MT5 account metadata')
-            service.configured_mt5_accounts.append({
-                'identity':hashlib.sha256(f'{server}:{login}'.encode()).hexdigest()[:16],
-                'login':login, 'server':server, 'broker':str(item['broker']), 'environment':mode,
-            })
+        service.configured_mt5_accounts = parse_configured_mt5_accounts(
+            os.getenv('NIBLIT_MT5_KNOWN_ACCOUNTS', '[]'))
         core.core_trading_sessions=service
         service.start_remote_observer()
         observers = json.loads(os.getenv('NIBLIT_CORE_TRADING_OBSERVE', '[]'))

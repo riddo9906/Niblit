@@ -51,7 +51,9 @@ def test_desktop_binding_fails_closed_without_a_bound_core(core):
 
 
 def test_desktop_binding_is_loopback_only(core):
-    client = TestClient(core.app, raise_server_exceptions=False)
-    response = client.get("/desktop/binding")
-    # The TestClient host is not loopback, so the route must refuse it.
+    remote = TestClient(core.app, client=("203.0.113.5", 45000), raise_server_exceptions=False)
+    response = remote.get("/desktop/binding")
     assert response.status_code == 403
+    assert response.json()["error"] == "loopback_required"
+    local = TestClient(core.app, client=("127.0.0.1", 45000), raise_server_exceptions=False)
+    assert local.get("/desktop/binding").status_code == 200

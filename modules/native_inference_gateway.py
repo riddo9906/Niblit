@@ -504,11 +504,19 @@ class NativeInferenceGateway:
         refused instead of served. A short/absent hash is legacy data and is
         left to activation-time validation.
         """
-        if binding.kind == "mock" or os.getenv("NIBLIT_NATIVE_VERIFY_CHECKSUM", "1") == "0":
+        if binding.kind == "mock":
             return
         expected = str(binding.model_hash or "").strip().lower()
         if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
-            return
+            # Fail closed: a non-mock profile must pin a full SHA-256 digest.
+            # The legacy NIBLIT_NATIVE_VERIFY_CHECKSUM=0 bypass is removed.
+            raise InferenceError(
+                "model_checksum_missing",
+                "The active profile has no valid 64-hex model_hash; serving is refused.",
+                status_code=409,
+                correlation_id=cid,
+                detail={"profile_id": binding.profile_id, "model_path": str(binding.model_path or "")},
+            )
         path = Path(binding.model_path) if binding.model_path else None
         if path is None or not path.is_file():
             raise InferenceError(
@@ -524,7 +532,7 @@ class NativeInferenceGateway:
                 "model_file_unreadable", f"Cannot stat {path.name}: {type(exc).__name__}.",
                 status_code=409, correlation_id=cid,
             ) from exc
-        key = (str(path), int(stat.st_size), int(stat.st_mtime_ns), expected)
+        key = (str(path), int(stat.st_ino), int(stat.st_size), int(stat.st_mtime_ns), expected)
         cached = self._verified.get(key)
         if cached is None:
             try:

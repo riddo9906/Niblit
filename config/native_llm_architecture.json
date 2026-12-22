@@ -35,7 +35,7 @@
     "verify_gguf_structure": false,
     "reject_truncated_body": false,
     "gguf_structure_header_bytes": 24,
-    "ollama_base_url": "http://127.0.0.1:11434"
+    "ollama_base_url": "http://127.0.0.1:11435"
   },
   "training": {
     "contract": "niblit.native-training/1",

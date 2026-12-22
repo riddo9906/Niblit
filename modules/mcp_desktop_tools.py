@@ -52,11 +52,14 @@ a second, explicit check for the external surface.
 from __future__ import annotations
 
 import argparse
+import datetime
+import difflib
 import hashlib
 import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -84,6 +87,14 @@ MAX_LIST_ENTRIES = 500
 MAX_OUTPUT_CHARS = 40_000
 MAX_COMMAND_SECONDS = 120
 MAX_ARGV = 32
+MAX_APPLY_ITEMS = 25
+MAX_SEARCH_FILES = 1000
+MAX_SEARCH_MATCHES = 500
+MAX_SEARCH_RESULT_CHARS = 40_000
+MAX_MULTI_FILES = 20
+MAX_PREVIEW_CHARS = 12_000
+BACKUP_ROOT_ENV = "NIBLIT_BUFFY_BACKUP_ROOT"
+MAX_BACKUP_BYTES = 2_097_152
 LIVE_LEASE_REQUIRED_ENV = "NIBLIT_MCP_DESKTOP_REQUIRE_LIVE_LEASE"
 
 LIVE_LEASE_GATED_ACTIONS = frozenset(ndc_live_proxy.MUTATING_LEASE_ACTIONS) - {
@@ -127,6 +138,14 @@ COMMAND_PROFILES: Dict[str, Dict[str, Any]] = {
     "rg": {
         "executable": "rg", "argv": [], "requires_argv": True,
         "description": "ripgrep search; arguments are required."},
+    "workspace_command": {
+        "executable": "powershell",
+        "argv": ["-NoProfile", "-NonInteractive", "-Command"],
+        "requires_argv": True, "max_argv": 1, "max_argument_chars": 2000,
+        "default_timeout_seconds": 60, "max_output_chars": 20000,
+        "description": ("Run one terminal command in the workspace jail. "
+                        "Always requires a one-time operator approval; the process "
+                        "runs in the selected workspace root with no profile and no prompt.")},
 }
 
 # Arguments a profile must never receive. Each of these either executes a helper
@@ -161,8 +180,28 @@ TOOL_POLICY: Dict[str, Dict[str, Any]] = {
                          "side_effect_level": "NONE"},
     "desktop_read_file": {"read_only": True, "approval_required": False,
                           "side_effect_level": "NONE"},
+    "desktop_search_content": {"read_only": True, "approval_required": False,
+                             "side_effect_level": "NONE"},
+    "desktop_read_multiple_files": {"read_only": True, "approval_required": False,
+                                    "side_effect_level": "NONE"},
+    "desktop_file_metadata": {"read_only": True, "approval_required": False,
+                              "side_effect_level": "NONE"},
     "desktop_write_file": {"read_only": False, "approval_required": True,
                            "side_effect_level": "WORKSPACE_MUTATION"},
+    "desktop_edit_file": {"read_only": False, "approval_required": True,
+                          "side_effect_level": "WORKSPACE_MUTATION"},
+    "desktop_create_directory": {"read_only": False, "approval_required": True,
+                                "side_effect_level": "WORKSPACE_MUTATION"},
+    "desktop_delete_file": {"read_only": False, "approval_required": True,
+                            "side_effect_level": "WORKSPACE_MUTATION"},
+    "desktop_restore_backup": {"read_only": False, "approval_required": True,
+                               "side_effect_level": "WORKSPACE_MUTATION"},
+    "desktop_apply_changes": {"read_only": False, "approval_required": True,
+                              "side_effect_level": "WORKSPACE_MUTATION"},
+    "desktop_move_file": {"read_only": False, "approval_required": True,
+                          "side_effect_level": "WORKSPACE_MUTATION"},
+    "desktop_copy_file": {"read_only": False, "approval_required": True,
+                          "side_effect_level": "WORKSPACE_MUTATION"},
     "desktop_run_bounded_command": {"read_only": False, "approval_required": True,
                                     "side_effect_level": "PROCESS_EXEC"},
     "desktop_live_control": {"read_only": False, "approval_required": True,
@@ -213,7 +252,7 @@ DEFAULT_ROOT_PATHS = (
 
 def default_roots() -> List[Path]:
     if os.name == "nt":
-        base = Path("D:/NiblitAIOS")
+        base = Path(os.getenv("NIBLIT_MCP_DESKTOP_BASE") or Path(__file__).resolve().parents[3])
         roots = [base / relative for relative in DEFAULT_ROOT_PATHS]
         from modules.workspace_selection import ROOTS as WORKSPACE_ROOTS
         roots.append(Path(WORKSPACE_ROOTS["niblit-workspace"]).resolve())
@@ -396,6 +435,13 @@ def mint_approval(tool: str, *, binding: Optional[Dict[str, Any]] = None,
     name = str(tool or "").strip()
     if name not in {
         "desktop_write_file",
+        "desktop_edit_file",
+        "desktop_create_directory",
+        "desktop_delete_file",
+        "desktop_restore_backup",
+        "desktop_apply_changes",
+        "desktop_move_file",
+        "desktop_copy_file",
         "desktop_run_bounded_command",
         "desktop_live_control",
         "desktop_live_overlay",
@@ -480,6 +526,62 @@ def _approval_required() -> bool:
     return raw not in {"0", "false", "no", "off"}
 
 
+def _issue_pending_approval(tool: str, target: Path,
+                            binding: Mapping[str, Any],
+                            preview: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """Mint one Core pending approval bound to this exact principal/action."""
+    from modules.core_tool_runtime import current_command_scope
+    from modules.approval_authority import ApprovalAuthorityError, issue_approval
+
+    actor_id = str(current_command_scope().get("actor_id") or "").strip()
+    if not actor_id:
+        raise DesktopPolicyError("approval_principal_unavailable",
+                                 "Core principal context is required")
+    try:
+        return issue_approval(
+            principal_id=actor_id, tool_name=tool,
+            workspace_root=str(binding["workspace_root"]),
+            action=binding["action"], ttl_seconds=DEFAULT_APPROVAL_TTL,
+            preview=dict(preview) if isinstance(preview, Mapping) else None,
+        )
+    except ApprovalAuthorityError as exc:
+        raise DesktopPolicyError(exc.code, exc.detail) from exc
+    except Exception as exc:
+        raise DesktopPolicyError("approval_authority_unavailable",
+                                 type(exc).__name__) from exc
+
+
+def _approval_required_result(tool: str, target: Path,
+                              issued: Mapping[str, Any],
+                              *, audit_recorded: bool) -> Dict[str, Any]:
+    return {
+        "ok": False, "status": "approval_required", "reason_code": "approval_required",
+        "error": ("operator approval required; approve this request in Niblit and "
+                  "retry the same call with approval_id"),
+        "approval_id": str(issued.get("approval_id") or ""),
+        "action_digest": str(issued.get("action_digest") or ""),
+        "approval_expires_at": issued.get("expires_at"),
+        "target_path": str(target),
+        **_policy(tool, audit_recorded=audit_recorded),
+    }
+
+
+def _request_or_consume_approval(tool: str, target: Path, approval_id: str,
+                                 binding: Mapping[str, Any], *,
+                                 preview: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """Issue a pending Core approval when absent; otherwise consume it."""
+    if not _approval_required():
+        return None
+    if not _test_approval_mode() and not str(approval_id or "").strip():
+        issued = _issue_pending_approval(tool, target, binding, preview=preview)
+        recorded = _audit(tool, "approval_requested", str(target),
+                          f"action_digest={issued.get('action_digest', '')}")
+        return _approval_required_result(tool, target, issued,
+                                         audit_recorded=recorded)
+    consume_approval(approval_id, tool, binding)
+    return None
+
+
 def _audit(tool: str, outcome: str, path: str = "", detail: str = "",
            actor: str = "mcp") -> bool:
     """Record the decision in Core's canonical capability/audit registry."""
@@ -547,8 +649,75 @@ def _escaping_path(value: Any, workdir: Path) -> Optional[Path]:
     return resolved
 
 
+# Server-side deny patterns for the one free-text profile (workspace_command).
+# These are a safety floor, not a substitute for the operator's yes: every
+# command is bound to an exact one-time approval digest before it runs.
+_WORKSPACE_COMMAND_DENY = (
+    r"\bremove-item\b", r"\bdel\s+/", r"\berase\s+/", r"\brmdir\s+/s\b",
+    r"\brm\s+-[a-z]*[rf]", r"\bformat(?:\.com)?\b", r"\bshutdown\b",
+    r"\brestart-computer\b", r"\bstop-computer\b",
+    r"\breg\s+(?:delete|add|import)\b", r"\bbcdedit\b", r"\bcipher\s+/w\b",
+    r"\btakeown\b", r"\bicacls\b", r"\bnet\s+(?:user|localgroup|stop)\b",
+    r"\bsc\s+(?:delete|stop|config)\b", r"\btaskkill\b", r"\bstop-process\b",
+    r"\bgit\s+(?:reset|clean|checkout|push|stash)\b",
+    r"\b(?:invoke-expression|iex)\b", r"\bdownloadstring\b", r"\bdownloadfile\b",
+    r"\b(?:invoke-webrequest|invoke-restmethod|start-bitstransfer|curl|wget)\b",
+    r"\bset-executionpolicy\b", r"\bnew-localuser\b", r"\badd-localgroupmember\b",
+    r"\bdiskpart\b", r"\bschtasks\b",
+    r"\b(?:new|stop|restart|start|set|remove)-service\b",
+    r"\bset-itemproperty\b", r"\bremove-itemproperty\b",
+    r"(?:^|[\s'\"=/\\])\.env\b", r"\bsecrets[\\/]", r"\bcredential",
+    r"\bapi[_-]?key\b", r"\bid_rsa\b", r"\.pem\b", r"\.key\b",
+    r"\bpassword\b", r"\bpasswd\b", r"\btoken\b",
+    r"gguf-api-key", r"consent\.secret", r"jwt\.secret", r"niblit-env",
+)
+_WORKSPACE_COMMAND_DENY_RE = tuple(re.compile(pattern, re.IGNORECASE)
+                                   for pattern in _WORKSPACE_COMMAND_DENY)
+_WINDOWS_ABS_PATH_RE = re.compile(r"(?<![\w])([A-Za-z]:[\\/][^\s'\"|;&<>]*)")
+
+
+def _validate_workspace_command(args: List[str], workdir: Path) -> None:
+    """Vet the single command string of the workspace_command profile."""
+    if len(args) != 1:
+        raise DesktopPolicyError("argument_invalid",
+                                 "workspace_command takes exactly one command string")
+    text = str(args[0] or "")
+    if not text.strip() or len(text) > 2000:
+        raise DesktopPolicyError("argument_invalid",
+                                 "the command must be 1 to 2000 characters")
+    if any(mark in text for mark in ("\x00", "\r", "\n")):
+        raise DesktopPolicyError("argument_invalid",
+                                 "the command may not contain control characters")
+    for pattern in _WORKSPACE_COMMAND_DENY_RE:
+        match = pattern.search(text)
+        if match:
+            raise DesktopPolicyError(
+                "command_denied",
+                f"the command contains a denied operation or secret path: {match.group(0).strip()[:40]}")
+    if re.search(r"(^|[\\/\s'\"])\.\.([\\/\s'\"]|$)", text):
+        raise DesktopPolicyError("command_outside_jail",
+                                 "the command may not traverse outside the workspace")
+    if re.search(r"\\\\[A-Za-z0-9_.-]+\\", text):
+        raise DesktopPolicyError("command_outside_jail",
+                                 "UNC paths are not permitted")
+    allowed_roots = roots()
+    for match in _WINDOWS_ABS_PATH_RE.finditer(text):
+        candidate = match.group(1).rstrip(".,;)")
+        try:
+            path = Path(os.path.realpath(candidate))
+        except OSError:
+            raise DesktopPolicyError("command_outside_jail",
+                                     "an absolute path in the command is invalid") from None
+        if not any(_inside(path, root) for root in allowed_roots):
+            raise DesktopPolicyError("command_outside_jail",
+                                     "an absolute path in the command is outside the jail")
+
+
 def _validate_arguments(name: str, args: List[str], workdir: Path) -> None:
     """Refuse arguments that could escape the jail or run a helper program."""
+    if name == "workspace_command":
+        _validate_workspace_command(args, workdir)
+        return
     denied = DENIED_ARGUMENTS.get(name, ())
     path_flags = PATH_VALUED_FLAGS.get(name, ())
     operands = name in OPERAND_PROFILES
@@ -652,6 +821,311 @@ def desktop_read_file(path: str, max_bytes: int = 262_144, *,
                 **_policy("desktop_read_file", audit_recorded=recorded)}
 
 
+# ── change previews ──────────────────────────────────────────────────────────
+def _unified_diff(old_text: str, new_text: str, path_label: str) -> str:
+    produced = "\n".join(difflib.unified_diff(
+        str(old_text or "").splitlines(), str(new_text or "").splitlines(),
+        fromfile=f"a/{path_label}", tofile=f"b/{path_label}", lineterm=""))
+    return produced or "(no line changes)"
+
+
+def _preview_text(summary: str, diff: str = "") -> Dict[str, Any]:
+    diff_text = str(diff or "")
+    truncated = len(diff_text) > MAX_PREVIEW_CHARS
+    if truncated:
+        diff_text = diff_text[:MAX_PREVIEW_CHARS] + "\n... (preview truncated)"
+    return {"summary": str(summary)[:400], "diff": diff_text, "truncated": truncated}
+
+
+def _read_text_for_preview(target: Path) -> str:
+    try:
+        with open(target, "rb") as handle:
+            raw = handle.read(MAX_WRITE_BYTES)
+    except OSError:
+        return ""
+    if b"\x00" in raw:
+        return "(binary file)"
+    return raw.decode("utf-8", "replace")
+
+
+# ── backups ──────────────────────────────────────────────────────────────────
+def backup_root() -> Path:
+    configured = (os.getenv(BACKUP_ROOT_ENV) or "").strip()
+    if configured:
+        path = Path(os.path.expandvars(os.path.expanduser(configured)))
+    elif os.name == "nt":
+        path = Path(__file__).resolve().parents[3] / "runtime-state" / "buffy-backups"
+    else:
+        path = Path(__file__).resolve().parents[1] / "runtime-state" / "buffy-backups"
+    return Path(os.path.realpath(str(path)))
+
+
+def _atomic_write_bytes(target: Path, data: bytes, *, prefix: str = ".mcp-write-") -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix=prefix, dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
+def _backup_existing_file(target: Path, *, tool: str,
+                          workspace_root: str) -> Optional[Dict[str, Any]]:
+    if not target.is_file():
+        return None
+    data = target.read_bytes()
+    if len(data) > MAX_BACKUP_BYTES:
+        raise DesktopPolicyError(
+            "file_too_large_to_backup",
+            f"existing file exceeds {MAX_BACKUP_BYTES} bytes; refusing to change it without a backup")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    date_dir = backup_root() / now.strftime("%Y%m%d")
+    date_dir.mkdir(parents=True, exist_ok=True)
+    backup_id = now.strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(4)
+    backup_path = date_dir / f"{backup_id}.bak"
+    _atomic_write_bytes(backup_path, data, prefix=".buffy-backup-")
+    digest = hashlib.sha256(data).hexdigest()
+    manifest = {
+        "contract": "niblit.buffy-backup/1",
+        "backup_id": backup_id,
+        "original_path": str(target),
+        "sha256": digest,
+        "bytes": len(data),
+        "created_at": time.time(),
+        "tool": tool,
+        "workspace_root": workspace_root,
+    }
+    manifest_path = date_dir / f"{backup_id}.json"
+    _atomic_write_bytes(
+        manifest_path,
+        json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8"),
+        prefix=".buffy-manifest-")
+    return {"backup_id": backup_id, "backup_path": str(backup_path),
+            "sha256": digest, "bytes": len(data)}
+
+
+def _load_backup(backup_id: Any) -> Dict[str, Any]:
+    identifier = str(backup_id or "").strip()
+    allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+    if (len(identifier) < 4 or len(identifier) > 80
+            or any(ch not in allowed for ch in identifier)):
+        raise DesktopPolicyError("backup_id_invalid",
+                                 "backup_id must be a recorded Buffy backup identifier")
+    root = backup_root()
+    if not root.is_dir():
+        raise DesktopPolicyError("backup_not_found", "no Buffy backup folder exists yet")
+    manifest_path = None
+    for date_dir in sorted(root.iterdir()):
+        if date_dir.is_dir():
+            candidate = date_dir / f"{identifier}.json"
+            if candidate.is_file():
+                manifest_path = candidate
+                break
+    if manifest_path is None:
+        raise DesktopPolicyError("backup_not_found", f"backup {identifier!r} does not exist")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise DesktopPolicyError("backup_manifest_invalid",
+                                 "backup manifest is unreadable") from exc
+    if not isinstance(manifest, dict) or manifest.get("backup_id") != identifier:
+        raise DesktopPolicyError("backup_manifest_invalid",
+                                 "backup manifest does not match the requested id")
+    backup_path = manifest_path.with_suffix(".bak")
+    if not backup_path.is_file() or not _inside(
+            Path(os.path.realpath(str(backup_path))), root):
+        raise DesktopPolicyError("backup_not_found", "backup data file is missing")
+    data = backup_path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != str(manifest.get("sha256") or ""):
+        raise DesktopPolicyError("backup_checksum_mismatch",
+                                 "backup data does not match its manifest")
+    manifest["_backup_path"] = str(backup_path)
+    manifest["_data"] = data
+    return manifest
+
+
+# ── read-only helper tools ───────────────────────────────────────────────────
+def desktop_file_metadata(path: str, *, workspace_id: str = "",
+                          root_id: str = "") -> Dict[str, Any]:
+    tool = "desktop_file_metadata"
+    try:
+        target = resolve(path, workspace_id, root_id)
+        if not target.exists():
+            raise DesktopPolicyError("not_found", f"{target} does not exist")
+        stat = target.stat()
+        kind = "directory" if target.is_dir() else ("file" if target.is_file() else "other")
+        digest = None
+        digest_note = None
+        if kind == "file":
+            if stat.st_size <= MAX_READ_BYTES:
+                digest = hashlib.sha256(target.read_bytes()).hexdigest()
+            else:
+                digest_note = "file_too_large_for_sha256"
+        recorded = _audit(tool, "allowed", str(target))
+        result: Dict[str, Any] = {
+            "ok": True, "contract": CONTRACT,
+            **_policy(tool, audit_recorded=recorded),
+            "path": str(target), "kind": kind, "size": stat.st_size,
+            "modified": stat.st_mtime, "created": stat.st_ctime,
+            "sha256": digest,
+        }
+        if digest_note:
+            result["sha256_note"] = digest_note
+        return result
+    except DesktopPolicyError as exc:
+        recorded = _audit(tool, "refused", str(path), exc.code)
+        return exc.as_result(tool, audit_recorded=recorded)
+    except OSError as exc:
+        recorded = _audit(tool, "error", str(path), str(exc))
+        return {"ok": False, "status": "error", "reason_code": "metadata_failed",
+                "error": f"{type(exc).__name__}: {exc}"[:300],
+                **_policy(tool, audit_recorded=recorded)}
+
+
+def desktop_read_multiple_files(paths: List[str], max_bytes_per_file: int = 65_536, *,
+                                workspace_id: str = "", root_id: str = "") -> Dict[str, Any]:
+    tool = "desktop_read_multiple_files"
+    try:
+        items = [str(item) for item in (paths or [])]
+        if not items:
+            raise DesktopPolicyError("paths_required", "paths must contain at least one path")
+        if len(items) > MAX_MULTI_FILES:
+            raise DesktopPolicyError("too_many_files",
+                                     f"at most {MAX_MULTI_FILES} files per call")
+        settings, _, _, _ = _workspace_configuration(workspace_id, root_id)
+        cap = max(1, min(int(max_bytes_per_file or 65_536), MAX_READ_BYTES,
+                         settings["limits"]["max_read_bytes"]))
+        resolved: List[Path] = []
+        for raw in items:
+            target = resolve(raw, workspace_id, root_id)
+            if not target.is_file():
+                raise DesktopPolicyError("not_a_file", f"{target} is not a regular file")
+            resolved.append(target)
+        files: List[Dict[str, Any]] = []
+        for target in resolved:
+            with open(target, "rb") as handle:
+                raw = handle.read(cap + 1)
+            truncated = len(raw) > cap
+            raw = raw[:cap]
+            if b"\x00" in raw:
+                raise DesktopPolicyError("binary_refused",
+                                         f"{target} is binary and is not returned")
+            text = raw.decode("utf-8", "replace")
+            char_truncated = len(text) > MAX_READ_CHARS
+            files.append({"path": str(target), "content": text[:MAX_READ_CHARS],
+                          "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+                          "truncated": truncated or char_truncated})
+        recorded = _audit(tool, "allowed", str(resolved[0]), f"files={len(files)}")
+        return {"ok": True, "contract": CONTRACT,
+                **_policy(tool, audit_recorded=recorded),
+                "files": files, "count": len(files),
+                "jail_roots": [str(root) for root in roots()]}
+    except DesktopPolicyError as exc:
+        recorded = _audit(tool, "refused", "", exc.code)
+        return exc.as_result(tool, audit_recorded=recorded)
+    except OSError as exc:
+        recorded = _audit(tool, "error", "", str(exc))
+        return {"ok": False, "status": "error", "reason_code": "read_failed",
+                "error": f"{type(exc).__name__}: {exc}"[:300],
+                **_policy(tool, audit_recorded=recorded)}
+
+
+def desktop_search_content(path: str, query: str, *, max_files: int = 200,
+                           max_matches: int = 100, max_result_chars: int = 20_000,
+                           case_sensitive: bool = False,
+                           workspace_id: str = "", root_id: str = "") -> Dict[str, Any]:
+    tool = "desktop_search_content"
+    try:
+        needle = str(query if query is not None else "")
+        if not needle.strip():
+            raise DesktopPolicyError("query_required", "query must not be empty")
+        if len(needle) > 500:
+            raise DesktopPolicyError("query_too_long", "query must be at most 500 characters")
+        target = resolve(path, workspace_id, root_id)
+        if not target.exists():
+            raise DesktopPolicyError("not_found", f"{target} does not exist")
+        allowed_roots = roots()
+        files_cap = max(1, min(int(max_files or 200), MAX_SEARCH_FILES))
+        matches_cap = max(1, min(int(max_matches or 100), MAX_SEARCH_MATCHES))
+        chars_cap = max(1, min(int(max_result_chars or 20_000), MAX_SEARCH_RESULT_CHARS))
+        needle_cmp = needle if case_sensitive else needle.casefold()
+
+        def _candidates():
+            if target.is_file():
+                yield target
+                return
+            for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
+                dirnames[:] = sorted(d for d in dirnames
+                                     if not dc._sensitive(Path(dirpath) / d))
+                for filename in sorted(filenames):
+                    yield Path(dirpath) / filename
+
+        matches: List[Dict[str, Any]] = []
+        files_scanned = 0
+        used_chars = 0
+        truncated = False
+        for candidate in _candidates():
+            if files_scanned >= files_cap:
+                truncated = True
+                break
+            try:
+                resolved_candidate = Path(os.path.realpath(str(candidate)))
+                if not any(_inside(resolved_candidate, root) for root in allowed_roots):
+                    continue
+                if dc._sensitive(resolved_candidate):
+                    continue
+                if not resolved_candidate.is_file():
+                    continue
+                if resolved_candidate.stat().st_size > MAX_READ_BYTES:
+                    continue
+                raw = resolved_candidate.read_bytes()
+            except OSError:
+                continue
+            if b"\x00" in raw:
+                continue
+            files_scanned += 1
+            text = raw.decode("utf-8", "replace")
+            for line_number, line in enumerate(text.splitlines(), start=1):
+                haystack = line if case_sensitive else line.casefold()
+                if needle_cmp not in haystack:
+                    continue
+                snippet = line.strip()[:240]
+                cost = len(str(resolved_candidate)) + len(snippet) + 32
+                if len(matches) >= matches_cap or used_chars + cost > chars_cap:
+                    truncated = True
+                    break
+                matches.append({"path": str(resolved_candidate), "line": line_number,
+                                "text": snippet})
+                used_chars += cost
+            if truncated:
+                break
+        recorded = _audit(
+            tool, "allowed", str(target),
+            f"files_scanned={files_scanned}; matches={len(matches)}; truncated={truncated}")
+        return {"ok": True, "contract": CONTRACT,
+                **_policy(tool, audit_recorded=recorded),
+                "path": str(target), "query": needle, "matches": matches,
+                "match_count": len(matches), "files_scanned": files_scanned,
+                "truncated": truncated,
+                "limits": {"max_files": files_cap, "max_matches": matches_cap,
+                           "max_result_chars": chars_cap}}
+    except DesktopPolicyError as exc:
+        recorded = _audit(tool, "refused", str(path), exc.code)
+        return exc.as_result(tool, audit_recorded=recorded)
+    except OSError as exc:
+        recorded = _audit(tool, "error", str(path), str(exc))
+        return {"ok": False, "status": "error", "reason_code": "search_failed",
+                "error": f"{type(exc).__name__}: {exc}"[:300],
+                **_policy(tool, audit_recorded=recorded)}
+
+
 # ── approval-gated mutations ────────────────────────────────────────────────
 def _require_clean_existing_target(target: Path, workspace_id: str = "", root_id: str = "") -> None:
     settings, _, selection, _ = _workspace_configuration(workspace_id, root_id)
@@ -713,44 +1187,56 @@ def desktop_write_file(path: str, content: str, *, mode: str = "create",
         if not create_dirs and not target.parent.is_dir():
             raise DesktopPolicyError("parent_missing", f"{target.parent} does not exist")
         _, _, selection, _ = _workspace_configuration(workspace_id, root_id)
+        workspace_root = str(Path(selection["root_path"]).resolve())
+        new_text = payload.decode("utf-8", "replace")
+        if mode == "create":
+            preview = _preview_text(
+                f"New file: {target} ({len(payload)} bytes)",
+                _unified_diff("", new_text, str(target)))
+        elif mode == "overwrite":
+            preview = _preview_text(
+                f"Overwrite: {target} ({target.stat().st_size if target.exists() else 0} -> {len(payload)} bytes)",
+                _unified_diff(_read_text_for_preview(target), new_text, str(target)))
+        else:
+            existing_text = _read_text_for_preview(target) if target.exists() else ""
+            preview = _preview_text(
+                f"Append: {target} (+{len(payload)} bytes)",
+                _unified_diff(existing_text, existing_text + new_text, str(target)))
         approval_binding = {
-            "workspace_root": str(Path(selection["root_path"]).resolve()),
+            "workspace_root": workspace_root,
             "action": {
                 "target_path": str(target), "mode": mode,
                 "content_sha256": hashlib.sha256(payload).hexdigest(),
                 "create_dirs": bool(create_dirs),
             },
         }
-        if _approval_required():
-            consume_approval(approval_id, "desktop_write_file", approval_binding)
+        pending = _request_or_consume_approval(
+            "desktop_write_file", target, approval_id, approval_binding, preview=preview)
+        if pending is not None:
+            return pending
         audit_admitted = _require_audit(
             "desktop_write_file", str(target),
             f"mode={mode}; content_sha256={hashlib.sha256(payload).hexdigest()}",
         )
+        backup = (_backup_existing_file(target, tool="desktop_write_file",
+                                        workspace_root=workspace_root)
+                  if target.exists() else None)
         if create_dirs:
             target.parent.mkdir(parents=True, exist_ok=True)
         if mode == "append":
             with open(target, "ab") as handle:
                 handle.write(payload)
         else:
-            fd, tmp_name = tempfile.mkstemp(prefix=".mcp-write-", dir=str(target.parent))
-            try:
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(payload)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(tmp_name, target)
-            finally:
-                if os.path.exists(tmp_name):
-                    try:
-                        os.unlink(tmp_name)
-                    except OSError:
-                        pass
-        recorded = _audit("desktop_write_file", "allowed", str(target), mode) or audit_admitted
+            _atomic_write_bytes(target, payload, prefix=".mcp-write-")
+        backup_path = backup["backup_path"] if backup else None
+        recorded = _audit("desktop_write_file", "allowed", str(target),
+                          f"{mode}; backup_path={backup_path or ''}") or audit_admitted
         return {"ok": True, "contract": CONTRACT,
                 **_policy("desktop_write_file", audit_recorded=recorded),
                 "path": str(target), "bytes": len(payload), "mode": mode,
-                "sha256": hashlib.sha256(payload).hexdigest()}
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "backup_id": backup["backup_id"] if backup else None,
+                "backup_path": backup_path}
     except DesktopPolicyError as exc:
         recorded = _audit("desktop_write_file", "refused", str(path), exc.code) or audit_admitted
         return exc.as_result("desktop_write_file", audit_recorded=recorded)
@@ -759,6 +1245,585 @@ def desktop_write_file(path: str, content: str, *, mode: str = "create",
         return {"ok": False, "status": "error", "reason_code": "write_failed",
                 "error": f"{type(exc).__name__}: {exc}"[:300],
                 **_policy("desktop_write_file", audit_recorded=recorded)}
+
+
+def desktop_edit_file(path: str, old_string: str, new_string: str, *,
+                      replace_all: bool = False, approval_id: str = "",
+                      workspace_id: str = "", root_id: str = "") -> Dict[str, Any]:
+    tool = "desktop_edit_file"
+    audit_admitted = False
+    try:
+        target = resolve(path, workspace_id, root_id)
+        if not target.is_file():
+            raise DesktopPolicyError("not_a_file", f"{target} is not a regular file")
+        old_text = str(old_string if old_string is not None else "")
+        new_text = str(new_string if new_string is not None else "")
+        if not old_text:
+            raise DesktopPolicyError("edit_string_required", "old_string must not be empty")
+        old_bytes = old_text.encode("utf-8")
+        new_bytes = new_text.encode("utf-8")
+        if len(old_bytes) > MAX_WRITE_BYTES or len(new_bytes) > MAX_WRITE_BYTES:
+            raise DesktopPolicyError("write_too_large",
+                                     f"edit strings exceed {MAX_WRITE_BYTES} bytes")
+        raw = target.read_bytes()
+        if len(raw) > MAX_WRITE_BYTES:
+            raise DesktopPolicyError("write_too_large",
+                                     f"file exceeds {MAX_WRITE_BYTES} bytes")
+        if b"\x00" in raw:
+            raise DesktopPolicyError("binary_refused", "binary files are not edited by this tool")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise DesktopPolicyError("not_utf8", "file is not valid UTF-8") from exc
+        occurrences = text.count(old_text)
+        if occurrences == 0:
+            raise DesktopPolicyError("edit_target_not_found",
+                                     "old_string was not found in the target file")
+        if occurrences > 1 and not replace_all:
+            raise DesktopPolicyError(
+                "edit_target_ambiguous",
+                "old_string occurs more than once; pass replace_all or more context")
+        updated = (text.replace(old_text, new_text) if replace_all
+                   else text.replace(old_text, new_text, 1))
+        payload = updated.encode("utf-8")
+        if len(payload) > MAX_WRITE_BYTES:
+            raise DesktopPolicyError("write_too_large",
+                                     f"result exceeds {MAX_WRITE_BYTES} bytes")
+        _, _, selection, _ = _workspace_configuration(workspace_id, root_id)
+        workspace_root = str(Path(selection["root_path"]).resolve())
+        preview = _preview_text(f"Edit: {target}",
+                                _unified_diff(text, updated, str(target)))
+        approval_binding = {
+            "workspace_root": workspace_root,
+            "action": {
+                "target_path": str(target),
+                "old_string_sha256": hashlib.sha256(old_bytes).hexdigest(),
+                "new_string_sha256": hashlib.sha256(new_bytes).hexdigest(),
+                "replace_all": bool(replace_all),
+                "result_sha256": hashlib.sha256(payload).hexdigest(),
+            },
+        }
+        pending = _request_or_consume_approval(tool, target, approval_id,
+                                               approval_binding, preview=preview)
+        if pending is not None:
+            return pending
+        audit_admitted = _require_audit(
+            tool, str(target),
+            f"old_sha256={approval_binding['action']['old_string_sha256']}; "
+            f"new_sha256={approval_binding['action']['new_string_sha256']}",
+        )
+        backup = _backup_existing_file(target, tool=tool, workspace_root=workspace_root)
+        _atomic_write_bytes(target, payload, prefix=".mcp-edit-")
+        backup_path = backup["backup_path"] if backup else None
+        recorded = _audit(tool, "allowed", str(target),
+                          f"replacements={occurrences if replace_all else 1}; "
+                          f"backup_path={backup_path or ''}") or audit_admitted
+        return {"ok": True, "contract": CONTRACT,
+                **_policy(tool, audit_recorded=recorded),
+                "path": str(target), "bytes": len(payload),
+                "replacements": occurrences if replace_all else 1,
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "backup_id": backup["backup_id"] if backup else None,
+                "backup_path": backup_path}
+    except DesktopPolicyError as exc:
+        recorded = _audit(tool, "refused", str(path), exc.code) or audit_admitted
+        return exc.as_result(tool, audit_recorded=recorded)
+    except OSError as exc:
+        recorded = _audit(tool, "error", str(path), str(exc)) or audit_admitted
+        return {"ok": False, "status": "error", "reason_code": "edit_failed",
+                "error": f"{type(exc).__name__}: {exc}"[:300],
+                **_policy(tool, audit_recorded=recorded)}
+
+
+def desktop_create_directory(path: str, *, approval_id: str = "",
+                             workspace_id: str = "", root_id: str = "") -> Dict[str, Any]:
+    tool = "desktop_create_directory"
+    audit_admitted = False
+    try:
+        target = resolve(path, workspace_id, root_id)
+        for root in roots():
+            if target == root:
+                raise DesktopPolicyError("protected_root", "the jail root cannot be replaced")
+        if target.exists():
+            if target.is_dir():
+                raise DesktopPolicyError("already_exists", f"{target} already exists")
+            raise DesktopPolicyError("not_a_directory",
+                                     f"{target} exists and is not a directory")
+        _, _, selection, _ = _workspace_configuration(workspace_id, root_id)
+        approval_binding = {
+            "workspace_root": str(Path(selection["root_path"]).resolve()),
+            "action": {"target_path": str(target), "operation": "create_directory"},
+        }
+        pending = _request_or_consume_approval(tool, target, approval_id, approval_binding)
+        if pending is not None:
+            return pending
+        audit_admitted = _require_audit(tool, str(target), "operation=create_directory")
+        target.mkdir(parents=True, exist_ok=False)
+        recorded = _audit(tool, "allowed", str(target), "create_directory") or audit_admitted
+        return {"ok": True, "contract": CONTRACT,
+                **_policy(tool, audit_recorded=recorded),
+                "path": str(target), "created": True}
+    except DesktopPolicyError as exc:
+        recorded = _audit(tool, "refused", str(path), exc.code) or audit_admitted
+        return exc.as_result(tool, audit_recorded=recorded)
+    except OSError as exc:
+        recorded = _audit(tool, "error", str(path), str(exc)) or audit_admitted
+        return {"ok": False, "status": "error", "reason_code": "create_directory_failed",
+                "error": f"{type(exc).__name__}: {exc}"[:300],
+                **_policy(tool, audit_recorded=recorded)}
+
+
+def desktop_delete_file(path: str, *, approval_id: str = "",
+                        workspace_id: str = "", root_id: str = "") -> Dict[str, Any]:
+    tool = "desktop_delete_file"
+    audit_admitted = False
+    try:
+        target = resolve(path, workspace_id, root_id)
+        for root in roots():
+            if target == root or _inside(root, target):
+                raise DesktopPolicyError("protected_root",
+                                         "the jail root and its parents cannot be deleted")
+        if not target.exists():
+            raise DesktopPolicyError("not_found", f"{target} does not exist")
+        if target.is_dir():
+            if any(True for _ in os.scandir(target)):
+                raise DesktopPolicyError("directory_not_empty",
+                                         "only an empty directory can be deleted")
+            kind = "empty_directory"
+        elif target.is_file():
+            kind = "file"
+        else:
+            raise DesktopPolicyError("unsupported_file_type",
+                                     f"{target} is not a regular file or directory")
+        _, _, selection, _ = _workspace_configuration(workspace_id, root_id)
+        workspace_root = str(Path(selection["root_path"]).resolve())
+        if kind == "empty_directory":
+            preview = _preview_text(f"Delete empty directory: {target}")
+        else:
+            preview = _preview_text(
+                f"Delete file: {target} ({target.stat().st_size} bytes)",
+                _unified_diff(_read_text_for_preview(target), "", str(target)))
+        approval_binding = {
+            "workspace_root": workspace_root,
+            "action": {"target_path": str(target), "operation": "delete", "kind": kind},
+        }
+        pending = _request_or_consume_approval(tool, target, approval_id,
+                                               approval_binding, preview=preview)
+        if pending is not None:
+            return pending
+        audit_admitted = _require_audit(tool, str(target), f"operation=delete; kind={kind}")
+        backup = (_backup_existing_file(target, tool=tool, workspace_root=workspace_root)
+                  if kind == "file" else None)
+        if kind == "empty_directory":
+            target.rmdir()
+        else:
+            target.unlink()
+        backup_path = backup["backup_path"] if backup else None
+        recorded = _audit(tool, "allowed", str(target),
+                          f"delete:{kind}; backup_path={backup_path or ''}") or audit_admitted
+        return {"ok": True, "contract": CONTRACT,
+                **_policy(tool, audit_recorded=recorded),
+                "path": str(target), "deleted": True, "kind": kind,
+                "backup_id": backup["backup_id"] if backup else None,
+                "backup_path": backup_path}
+    except DesktopPolicyError as exc:
+        recorded = _audit(tool, "refused", str(path), exc.code) or audit_admitted
+        return exc.as_result(tool, audit_recorded=recorded)
+    except OSError as exc:
+        recorded = _audit(tool, "error", str(path), str(exc)) or audit_admitted
+        return {"ok": False, "status": "error", "reason_code": "delete_failed",
+                "error": f"{type(exc).__name__}: {exc}"[:300],
+                **_policy(tool, audit_recorded=recorded)}
+
+
+def desktop_restore_backup(backup_id: str, *, approval_id: str = "",
+                           workspace_id: str = "", root_id: str = "") -> Dict[str, Any]:
+    tool = "desktop_restore_backup"
+    audit_admitted = False
+    try:
+        manifest = _load_backup(backup_id)
+        original_path = str(manifest.get("original_path") or "")
+        target = resolve(original_path, workspace_id, root_id)
+        if target.exists() and target.is_dir():
+            raise DesktopPolicyError("target_is_directory", f"{target} is a directory")
+        if not target.parent.is_dir():
+            raise DesktopPolicyError("parent_missing", f"{target.parent} does not exist")
+        data = manifest["_data"]
+        backup_path_text = str(manifest["_backup_path"])
+        backup_sha = str(manifest.get("sha256") or "")
+        current_text = _read_text_for_preview(target) if target.exists() else ""
+        old_text = data[:MAX_WRITE_BYTES].decode("utf-8", "replace")
+        summary = (f"Restore backup {manifest['backup_id']} to {target} "
+                   f"({len(data)} bytes, sha256 {backup_sha[:12]})")
+        preview = _preview_text(summary, _unified_diff(current_text, old_text, str(target)))
+        _, _, selection, _ = _workspace_configuration(workspace_id, root_id)
+        workspace_root = str(Path(selection["root_path"]).resolve())
+        approval_binding = {
+            "workspace_root": workspace_root,
+            "action": {"target_path": str(target), "operation": "restore_backup",
+                       "backup_id": manifest["backup_id"], "backup_sha256": backup_sha},
+        }
+        pending = _request_or_consume_approval(tool, target, approval_id,
+                                               approval_binding, preview=preview)
+        if pending is not None:
+            return pending
+        audit_admitted = _require_audit(
+            tool, str(target),
+            f"operation=restore_backup; backup_id={manifest['backup_id']}; "
+            f"backup_path={backup_path_text}; backup_sha256={backup_sha}")
+        previous = _backup_existing_file(target, tool=tool, workspace_root=workspace_root)
+        _atomic_write_bytes(target, data, prefix=".mcp-restore-")
+        previous_path = previous["backup_path"] if previous else None
+        recorded = _audit(
+            tool, "allowed", str(target),
+            f"restored_from={backup_path_text}; backup_path={previous_path or ''}") or audit_admitted
+        return {"ok": True, "contract": CONTRACT,
+                **_policy(tool, audit_recorded=recorded),
+                "backup_id": manifest["backup_id"], "backup_path": backup_path_text,
+                "restored_to": str(target), "bytes": len(data), "sha256": backup_sha,
+                "previous_backup_id": previous["backup_id"] if previous else None,
+                "previous_backup_path": previous_path}
+    except DesktopPolicyError as exc:
+        recorded = _audit(tool, "refused", str(backup_id), exc.code) or audit_admitted
+        return exc.as_result(tool, audit_recorded=recorded)
+    except OSError as exc:
+        recorded = _audit(tool, "error", str(backup_id), str(exc)) or audit_admitted
+        return {"ok": False, "status": "error", "reason_code": "restore_failed",
+                "error": f"{type(exc).__name__}: {exc}"[:300],
+                **_policy(tool, audit_recorded=recorded)}
+
+
+def _apply_item_plan(item: Any, index: int, workspace_id: str,
+                     root_id: str) -> Dict[str, Any]:
+    if not isinstance(item, Mapping):
+        raise DesktopPolicyError("change_item_invalid",
+                                 f"change item {index} must be an object")
+    action = str(item.get("action") or
+                 ("edit" if "old_string" in item else "write")).strip().lower()
+    if action not in {"write", "edit"}:
+        raise DesktopPolicyError("change_action_invalid",
+                                 f"change item {index} action must be write or edit")
+    target = resolve(item.get("path"), workspace_id, root_id)
+    existed = target.exists()
+    if target.is_dir():
+        raise DesktopPolicyError("is_directory", f"{target} is a directory")
+    original_bytes: Optional[bytes] = None
+    original_text = ""
+    decoded = ""
+    if existed:
+        original_bytes = target.read_bytes()
+        if len(original_bytes) > MAX_WRITE_BYTES:
+            raise DesktopPolicyError("write_too_large",
+                                     f"{target} exceeds {MAX_WRITE_BYTES} bytes")
+        if b"\x00" in original_bytes:
+            raise DesktopPolicyError("binary_refused",
+                                     f"{target} is binary and is not edited by this tool")
+        original_text = original_bytes.decode("utf-8", "replace")
+    plan: Dict[str, Any] = {"index": index, "action": action, "target": target,
+                            "existed": existed, "original_bytes": original_bytes}
+    if action == "write":
+        content = item.get("content")
+        payload = str(content if content is not None else "").encode("utf-8")
+        if len(payload) > MAX_WRITE_BYTES:
+            raise DesktopPolicyError("write_too_large",
+                                     f"content exceeds {MAX_WRITE_BYTES} bytes")
+        mode = str(item.get("mode") or "create").strip().lower()
+        if mode not in {"create", "overwrite", "append"}:
+            raise DesktopPolicyError("invalid_mode", "mode must be create, overwrite or append")
+        create_dirs = bool(item.get("create_dirs"))
+        if existed and mode == "create":
+            raise DesktopPolicyError("already_exists", f"{target} already exists")
+        if existed and mode in {"overwrite", "append"}:
+            _require_clean_existing_target(target, workspace_id, root_id)
+        if not create_dirs and not target.parent.is_dir():
+            raise DesktopPolicyError("parent_missing", f"{target.parent} does not exist")
+        result_bytes = ((original_bytes or b"") + payload) if mode == "append" else payload
+        if len(result_bytes) > MAX_WRITE_BYTES:
+            raise DesktopPolicyError("write_too_large",
+                                     f"result exceeds {MAX_WRITE_BYTES} bytes")
+        content_sha = hashlib.sha256(payload).hexdigest()
+        result_sha = hashlib.sha256(result_bytes).hexdigest()
+        plan.update({
+            "mode": mode, "create_dirs": create_dirs, "result_bytes": result_bytes,
+            "result_sha256": result_sha,
+            "binding": {"action": "write", "target_path": str(target), "mode": mode,
+                        "content_sha256": content_sha, "create_dirs": create_dirs,
+                        "result_sha256": result_sha},
+        })
+        new_text = ((original_text + payload.decode("utf-8", "replace"))
+                    if mode == "append" else payload.decode("utf-8", "replace"))
+        label = "New file" if not existed else ("Append" if mode == "append" else "Overwrite")
+        plan["preview"] = _preview_text(
+            f"{label}: {target} ({len(result_bytes)} bytes)",
+            _unified_diff(original_text if existed else "", new_text, str(target)))
+        return plan
+    if not existed:
+        raise DesktopPolicyError("not_a_file", f"{target} does not exist")
+    old_text = str(item.get("old_string") if item.get("old_string") is not None else "")
+    new_text = str(item.get("new_string") if item.get("new_string") is not None else "")
+    if not old_text:
+        raise DesktopPolicyError("edit_string_required", "old_string must not be empty")
+    if (len(old_text.encode("utf-8")) > MAX_WRITE_BYTES
+            or len(new_text.encode("utf-8")) > MAX_WRITE_BYTES):
+        raise DesktopPolicyError("write_too_large",
+                                 f"edit strings exceed {MAX_WRITE_BYTES} bytes")
+    try:
+        decoded = original_bytes.decode("utf-8") if original_bytes is not None else ""
+    except UnicodeDecodeError as exc:
+        raise DesktopPolicyError("not_utf8", "file is not valid UTF-8") from exc
+    replace_all = bool(item.get("replace_all"))
+    occurrences = decoded.count(old_text)
+    if occurrences == 0:
+        raise DesktopPolicyError("edit_target_not_found",
+                                 "old_string was not found in the target file")
+    if occurrences > 1 and not replace_all:
+        raise DesktopPolicyError(
+            "edit_target_ambiguous",
+            "old_string occurs more than once; pass replace_all or more context")
+    updated = (decoded.replace(old_text, new_text) if replace_all
+               else decoded.replace(old_text, new_text, 1))
+    result_bytes = updated.encode("utf-8")
+    if len(result_bytes) > MAX_WRITE_BYTES:
+        raise DesktopPolicyError("write_too_large",
+                                 f"result exceeds {MAX_WRITE_BYTES} bytes")
+    result_sha = hashlib.sha256(result_bytes).hexdigest()
+    plan.update({
+        "result_bytes": result_bytes, "result_sha256": result_sha,
+        "binding": {"action": "edit", "target_path": str(target),
+                    "old_string_sha256": hashlib.sha256(old_text.encode("utf-8")).hexdigest(),
+                    "new_string_sha256": hashlib.sha256(new_text.encode("utf-8")).hexdigest(),
+                    "replace_all": replace_all, "result_sha256": result_sha},
+    })
+    plan["preview"] = _preview_text(f"Edit: {target}",
+                                    _unified_diff(decoded, updated, str(target)))
+    return plan
+
+
+def desktop_apply_changes(changes: List[Mapping[str, Any]], *, approval_id: str = "",
+                          workspace_id: str = "", root_id: str = "") -> Dict[str, Any]:
+    tool = "desktop_apply_changes"
+    audit_admitted = False
+    failed_path = ""
+    try:
+        if not isinstance(changes, list) or not changes:
+            raise DesktopPolicyError("changes_required", "changes must be a non-empty list")
+        if len(changes) > MAX_APPLY_ITEMS:
+            raise DesktopPolicyError("too_many_changes",
+                                     f"at most {MAX_APPLY_ITEMS} changes per call")
+        plans: List[Dict[str, Any]] = []
+        seen_targets = set()
+        for index, item in enumerate(changes):
+            try:
+                plan = _apply_item_plan(item, index, workspace_id, root_id)
+                target_key = os.path.normcase(str(plan["target"]))
+                if target_key in seen_targets:
+                    raise DesktopPolicyError(
+                        "duplicate_target",
+                        f"target appears more than once: {plan['target']}")
+            except DesktopPolicyError as exc:
+                if isinstance(item, Mapping):
+                    failed_path = str(item.get("path") or "")
+                exc.failed_item_index = index
+                raise
+            seen_targets.add(target_key)
+            plans.append(plan)
+        _, _, selection, _ = _workspace_configuration(workspace_id, root_id)
+        workspace_root = str(Path(selection["root_path"]).resolve())
+        binding_items = [plan["binding"] for plan in plans]
+        approval_binding = {
+            "workspace_root": workspace_root,
+            "action": {"operation": "apply_changes", "count": len(plans),
+                       "items": binding_items},
+        }
+        summary = f"Apply {len(plans)} file change(s): " + ", ".join(
+            f"{plan['action']} {plan['target']}" for plan in plans)
+        diff_parts = [
+            f"### Item {plan['index'] + 1}: {plan['action']} {plan['target']}\n"
+            f"{plan['preview']['diff']}" for plan in plans
+        ]
+        preview = _preview_text(summary, "\n\n".join(diff_parts))
+        pending = _request_or_consume_approval(
+            tool, plans[0]["target"], approval_id, approval_binding, preview=preview)
+        if pending is not None:
+            return pending
+        items_sha = hashlib.sha256(
+            json.dumps(binding_items, sort_keys=True, separators=(",", ":"))
+            .encode("utf-8")).hexdigest()
+        audit_admitted = _require_audit(
+            tool, str(plans[0]["target"]),
+            f"operation=apply_changes; count={len(plans)}; items_sha256={items_sha}")
+        backups: List[Dict[str, Any]] = []
+        for plan in plans:
+            backup = _backup_existing_file(plan["target"], tool=tool,
+                                           workspace_root=workspace_root)
+            plan["backup"] = backup
+            if backup:
+                backups.append({"index": plan["index"], "path": str(plan["target"]),
+                                "backup_id": backup["backup_id"],
+                                "backup_path": backup["backup_path"]})
+        applied: List[Dict[str, Any]] = []
+        current_index = 0
+        try:
+            for plan in plans:
+                current_index = plan["index"]
+                target = plan["target"]
+                if plan["action"] == "write" and plan.get("create_dirs"):
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write_bytes(target, plan["result_bytes"], prefix=".mcp-apply-")
+                backup = plan.get("backup")
+                applied.append({
+                    "path": str(target), "action": plan["action"],
+                    "bytes": len(plan["result_bytes"]),
+                    "sha256": plan["result_sha256"],
+                    "backup_id": backup["backup_id"] if backup else None,
+                    "backup_path": backup["backup_path"] if backup else None,
+                })
+        except OSError as exc:
+            for rollback_plan in plans:
+                if rollback_plan["index"] > current_index:
+                    break
+                target = rollback_plan["target"]
+                try:
+                    if rollback_plan["existed"] and rollback_plan.get("original_bytes") is not None:
+                        _atomic_write_bytes(target, rollback_plan["original_bytes"],
+                                            prefix=".mcp-apply-rollback-")
+                    elif not rollback_plan["existed"] and target.is_file():
+                        target.unlink()
+                except OSError:
+                    pass
+            recorded = _audit(
+                tool, "error", str(plans[current_index]["target"]),
+                f"item={current_index}; apply_failed={type(exc).__name__}") or audit_admitted
+            return {"ok": False, "status": "error", "reason_code": "apply_failed",
+                    "failed_item_index": current_index,
+                    "failed_item_path": str(plans[current_index]["target"]),
+                    "error": (f"item {current_index} ({plans[current_index]['target']}): "
+                              f"{type(exc).__name__}: {exc}")[:300],
+                    **_policy(tool, audit_recorded=recorded)}
+        backup_paths = [item["backup_path"] for item in backups]
+        recorded = _audit(
+            tool, "allowed", str(plans[0]["target"]),
+            f"operation=apply_changes; count={len(plans)}; "
+            f"backup_paths={','.join(backup_paths)}") or audit_admitted
+        return {"ok": True, "contract": CONTRACT,
+                **_policy(tool, audit_recorded=recorded),
+                "applied": applied, "count": len(applied),
+                "backup_paths": backup_paths}
+    except DesktopPolicyError as exc:
+        index = getattr(exc, "failed_item_index", None)
+        detail = (f"item={index}; " if index is not None else "") + exc.code
+        recorded = _audit(tool, "refused", failed_path, detail) or audit_admitted
+        result = exc.as_result(tool, audit_recorded=recorded)
+        if index is not None:
+            result["failed_item_index"] = index
+            result["failed_item_path"] = failed_path
+            result["error"] = f"item {index} ({failed_path}): {exc.detail}"
+        return result
+    except OSError as exc:
+        recorded = _audit(tool, "error", failed_path, str(exc)) or audit_admitted
+        return {"ok": False, "status": "error", "reason_code": "apply_failed",
+                "error": f"{type(exc).__name__}: {exc}"[:300],
+                **_policy(tool, audit_recorded=recorded)}
+
+
+def _transfer_file(tool: str, path: str, destination: str, *, overwrite: bool,
+                   create_dirs: bool, approval_id: str, workspace_id: str,
+                   root_id: str, move: bool) -> Dict[str, Any]:
+    audit_admitted = False
+    try:
+        source = resolve(path, workspace_id, root_id)
+        if not source.is_file():
+            raise DesktopPolicyError("not_a_file", f"{source} is not a regular file")
+        target = resolve(destination, workspace_id, root_id)
+        if target == source:
+            raise DesktopPolicyError("same_path", "source and destination are the same path")
+        if target.exists():
+            if target.is_dir():
+                raise DesktopPolicyError("target_is_directory", f"{target} is a directory")
+            if not overwrite:
+                raise DesktopPolicyError(
+                    "target_exists",
+                    "destination already exists; pass overwrite=true to replace it (the target is backed up)")
+        if not create_dirs and not target.parent.is_dir():
+            raise DesktopPolicyError("parent_missing", f"{target.parent} does not exist")
+        data = source.read_bytes()
+        if len(data) > MAX_WRITE_BYTES:
+            raise DesktopPolicyError("file_too_large",
+                                     f"source exceeds {MAX_WRITE_BYTES} bytes")
+        source_sha = hashlib.sha256(data).hexdigest()
+        target_sha = hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else ""
+        source_text = data.decode("utf-8", "replace")
+        current_target_text = _read_text_for_preview(target) if target.is_file() else ""
+        verb = "Move" if move else "Copy"
+        summary = (f"{verb} file: {source} -> {target}"
+                   + (" (overwrite existing target)" if target.exists() else ""))
+        preview = _preview_text(
+            summary,
+            _unified_diff(current_target_text, source_text, str(target)) if target.is_file() else "")
+        _, _, selection, _ = _workspace_configuration(workspace_id, root_id)
+        workspace_root = str(Path(selection["root_path"]).resolve())
+        approval_binding = {
+            "workspace_root": workspace_root,
+            "action": {"operation": "move" if move else "copy",
+                       "source_path": str(source), "target_path": str(target),
+                       "overwrite": bool(overwrite), "create_dirs": bool(create_dirs),
+                       "source_sha256": source_sha, "target_sha256": target_sha},
+        }
+        pending = _request_or_consume_approval(tool, source, approval_id,
+                                               approval_binding, preview=preview)
+        if pending is not None:
+            return pending
+        audit_admitted = _require_audit(
+            tool, str(source),
+            f"operation={'move' if move else 'copy'}; target={target}; "
+            f"source_sha256={source_sha}")
+        target_backup = (_backup_existing_file(target, tool=tool, workspace_root=workspace_root)
+                         if target.is_file() else None)
+        source_backup = (_backup_existing_file(source, tool=tool, workspace_root=workspace_root)
+                         if move else None)
+        if create_dirs:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_bytes(target, data, prefix=".mcp-transfer-")
+        if move:
+            source.unlink()
+        backup_paths = [item["backup_path"] for item in (target_backup, source_backup) if item]
+        recorded = _audit(
+            tool, "allowed", str(source),
+            f"operation={'move' if move else 'copy'}; target={target}; "
+            f"backup_paths={','.join(backup_paths)}") or audit_admitted
+        return {"ok": True, "contract": CONTRACT,
+                **_policy(tool, audit_recorded=recorded),
+                "source_path": str(source), "target_path": str(target),
+                "moved": bool(move), "copied": not move,
+                "bytes": len(data), "sha256": source_sha,
+                "backup_id": target_backup["backup_id"] if target_backup else None,
+                "backup_path": target_backup["backup_path"] if target_backup else None,
+                "source_backup_id": source_backup["backup_id"] if source_backup else None,
+                "source_backup_path": source_backup["backup_path"] if source_backup else None}
+    except DesktopPolicyError as exc:
+        recorded = _audit(tool, "refused", str(path), exc.code) or audit_admitted
+        return exc.as_result(tool, audit_recorded=recorded)
+    except OSError as exc:
+        recorded = _audit(tool, "error", str(path), str(exc)) or audit_admitted
+        return {"ok": False, "status": "error", "reason_code": "transfer_failed",
+                "error": f"{type(exc).__name__}: {exc}"[:300],
+                **_policy(tool, audit_recorded=recorded)}
+
+
+def desktop_move_file(path: str, destination: str, *, overwrite: bool = False,
+                      create_dirs: bool = False, approval_id: str = "",
+                      workspace_id: str = "", root_id: str = "") -> Dict[str, Any]:
+    return _transfer_file("desktop_move_file", path, destination, overwrite=overwrite,
+                          create_dirs=create_dirs, approval_id=approval_id,
+                          workspace_id=workspace_id, root_id=root_id, move=True)
+
+
+def desktop_copy_file(path: str, destination: str, *, overwrite: bool = False,
+                      create_dirs: bool = False, approval_id: str = "",
+                      workspace_id: str = "", root_id: str = "") -> Dict[str, Any]:
+    return _transfer_file("desktop_copy_file", path, destination, overwrite=overwrite,
+                          create_dirs=create_dirs, approval_id=approval_id,
+                          workspace_id=workspace_id, root_id=root_id, move=False)
 
 
 def _safe_environment() -> Dict[str, str]:
@@ -772,7 +1837,7 @@ def _safe_environment() -> Dict[str, str]:
 
 
 def desktop_run_bounded_command(command_id: str, argv: Optional[List[str]] = None, *,
-                                cwd: str = "", timeout_seconds: int = 30,
+                                cwd: str = "", timeout_seconds: Optional[int] = None,
                                 approval_id: str = "", workspace_id: str = "",
                                 root_id: str = "") -> Dict[str, Any]:
     """Run one server-defined command profile; the caller never names the program."""
@@ -780,6 +1845,11 @@ def desktop_run_bounded_command(command_id: str, argv: Optional[List[str]] = Non
     tool = "desktop_run_bounded_command"
     audit_admitted = False
     try:
+        if not workspace_id:
+            # Governed calls carry the Core-selected workspace in the command
+            # scope. Honour it so the cwd matches the approval card and PDP.
+            from modules.core_tool_runtime import current_command_scope
+            workspace_id = str(current_command_scope().get("workspace_id") or "").strip()
         settings, _, default_selection, _ = _workspace_configuration(workspace_id, root_id)
         limits = settings["limits"]
         name = str(command_id or "").strip()
@@ -799,6 +1869,10 @@ def desktop_run_bounded_command(command_id: str, argv: Optional[List[str]] = Non
         for item in args:
             if "\x00" in item or "\n" in item or "\r" in item:
                 raise DesktopPolicyError("argument_invalid", "arguments may not contain control characters")
+        max_arg_chars = int(profile.get("max_argument_chars") or 0)
+        if max_arg_chars and any(len(item) > max_arg_chars for item in args):
+            raise DesktopPolicyError("argument_too_long",
+                                     f"an argument exceeds {max_arg_chars} characters")
         if cwd:
             workdir = resolve(cwd, workspace_id, root_id)
         else:
@@ -810,7 +1884,9 @@ def desktop_run_bounded_command(command_id: str, argv: Optional[List[str]] = Non
         # The cwd jail is not enough on its own: operands, path-valued flags and
         # helper-executing flags are vetted before the profile is launched.
         _validate_arguments(name, args, workdir)
-        timeout = max(1, min(int(timeout_seconds or 30), MAX_COMMAND_SECONDS,
+        requested_timeout = (int(timeout_seconds) if timeout_seconds is not None
+                             else int(profile.get("default_timeout_seconds") or 30))
+        timeout = max(1, min(requested_timeout, MAX_COMMAND_SECONDS,
                              limits["max_command_timeout_seconds"]))
         executable_name = str(profile["executable"])
         executable = shutil.which(executable_name)
@@ -818,7 +1894,8 @@ def desktop_run_bounded_command(command_id: str, argv: Optional[List[str]] = Non
             raise DesktopPolicyError("executable_unavailable",
                                      f"{executable_name} is not on PATH")
         full_argv = [*profile["argv"], *args]
-        output_cap = min(MAX_OUTPUT_CHARS, limits["max_command_output_chars"])
+        output_cap = min(int(profile.get("max_output_chars") or MAX_OUTPUT_CHARS),
+                         MAX_OUTPUT_CHARS, limits["max_command_output_chars"])
         approval_binding = {
             "workspace_root": str(Path(default_selection["root_path"]).resolve()),
             "action": {
@@ -827,7 +1904,13 @@ def desktop_run_bounded_command(command_id: str, argv: Optional[List[str]] = Non
             },
         }
         if _approval_required():
-            consume_approval(approval_id, tool, approval_binding)
+            # Core's Layer 8 PDP consumes the approval for governed calls and
+            # passes its id in the command scope. A direct MCP call supplies
+            # approval_id itself and is consumed here. Never double-consume.
+            from modules.core_tool_runtime import current_command_scope
+            scope_approval = str(current_command_scope().get("approval_id") or "").strip()
+            if not scope_approval:
+                consume_approval(approval_id, tool, approval_binding)
         audit_admitted = _require_audit(
             tool, str(workdir),
             f"command_id={name}; argv_sha256={hashlib.sha256(json.dumps(full_argv, separators=(',', ':')).encode('utf-8')).hexdigest()}",
@@ -866,6 +1949,46 @@ def desktop_run_bounded_command(command_id: str, argv: Optional[List[str]] = Non
         return {"ok": False, "status": "error", "reason_code": "command_failed",
                 "error": f"{type(exc).__name__}: {exc}"[:300],
                 **_policy(tool, audit_recorded=recorded)}
+
+
+def command_approval_display(arguments: Dict[str, Any], *,
+                             workspace_id: str = "chat",
+                             root_id: str = "") -> Dict[str, Any]:
+    """Describe the exact command a pending run_bounded_command approval would run.
+
+    Used by the approval card so the operator sees the full command, the working
+    folder and the timeout that the one-time approval binds.
+    """
+    arguments = arguments if isinstance(arguments, dict) else {}
+    name = str(arguments.get("command_id") or "").strip()
+    profile = COMMAND_PROFILES.get(name)
+    argv = [str(item) for item in (arguments.get("argv") or [])]
+    try:
+        settings, _, default_selection, _ = _workspace_configuration(workspace_id, root_id)
+    except Exception:
+        settings = {"limits": {}}
+        default_selection = {"root_path": str(Path.cwd())}
+    limits = settings.get("limits", {}) or {}
+    try:
+        if arguments.get("cwd"):
+            workdir = resolve(str(arguments["cwd"]), workspace_id, root_id)
+        else:
+            workdir = Path(default_selection["root_path"]).resolve()
+    except Exception:
+        workdir = Path(str(default_selection.get("root_path") or "")).resolve()
+    if profile is None:
+        return {"command_id": name, "command": " ".join([name, *argv]).strip(),
+                "cwd": str(workdir), "timeout_seconds": 0}
+    line = [str(profile["executable"]), *profile["argv"], *argv]
+    command = (subprocess.list2cmdline(line) if os.name == "nt" else " ".join(line))
+    requested = arguments.get("timeout_seconds")
+    try:
+        requested = int(requested) if requested is not None else int(profile.get("default_timeout_seconds") or 30)
+    except (TypeError, ValueError):
+        requested = int(profile.get("default_timeout_seconds") or 30)
+    cap = min(MAX_COMMAND_SECONDS, int(limits.get("max_command_timeout_seconds") or MAX_COMMAND_SECONDS))
+    return {"command_id": name, "command": command, "cwd": str(workdir),
+            "timeout_seconds": max(1, min(requested, cap))}
 
 
 def _live_lease_required() -> bool:
@@ -1048,7 +2171,8 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
     },
     "desktop_write_file": {
         "description": ("Create, overwrite or append a text file inside the MCP desktop jail. "
-                        "Requires a one-time operator approval_id."),
+                        "Omit approval_id to request a one-time operator approval; after the "
+                        "operator approves, retry the same call with approval_id."),
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string"},
             "content": {"type": "string"},
@@ -1057,7 +2181,130 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "approval_id": {"type": "string"},
             "workspace_id": {"type": "string", "maxLength": 64},
             "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
-        }, "required": ["path", "content", "approval_id"], "additionalProperties": False},
+        }, "required": ["path", "content"], "additionalProperties": False},
+    },
+    "desktop_edit_file": {
+        "description": ("Bounded find/replace edit of a UTF-8 text file inside the MCP desktop "
+                        "jail. Omit approval_id to request a one-time operator approval."),
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"},
+            "old_string": {"type": "string"},
+            "new_string": {"type": "string"},
+            "replace_all": {"type": "boolean"},
+            "approval_id": {"type": "string"},
+            "workspace_id": {"type": "string", "maxLength": 64},
+            "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
+        }, "required": ["path", "old_string", "new_string"], "additionalProperties": False},
+    },
+    "desktop_create_directory": {
+        "description": ("Create a directory (and missing parents) inside the MCP desktop jail. "
+                        "Omit approval_id to request a one-time operator approval."),
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"},
+            "approval_id": {"type": "string"},
+            "workspace_id": {"type": "string", "maxLength": 64},
+            "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
+        }, "required": ["path"], "additionalProperties": False},
+    },
+    "desktop_delete_file": {
+        "description": ("Delete a file or empty directory inside the MCP desktop jail. "
+                        "Omit approval_id to request a one-time operator approval."),
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"},
+            "approval_id": {"type": "string"},
+            "workspace_id": {"type": "string", "maxLength": 64},
+            "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
+        }, "required": ["path"], "additionalProperties": False},
+    },
+    "desktop_search_content": {
+        "description": ("Read-only: bounded text search inside the MCP desktop jail. "
+                        "Limits files scanned, matches and result size; secrets and binary files are skipped."),
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"},
+            "query": {"type": "string", "minLength": 1, "maxLength": 500},
+            "max_files": {"type": "integer", "minimum": 1, "maximum": MAX_SEARCH_FILES},
+            "max_matches": {"type": "integer", "minimum": 1, "maximum": MAX_SEARCH_MATCHES},
+            "max_result_chars": {"type": "integer", "minimum": 1, "maximum": MAX_SEARCH_RESULT_CHARS},
+            "case_sensitive": {"type": "boolean"},
+            "workspace_id": {"type": "string", "maxLength": 64},
+            "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
+        }, "required": ["path", "query"], "additionalProperties": False},
+    },
+    "desktop_read_multiple_files": {
+        "description": ("Read-only: bounded UTF-8 read of up to " + str(MAX_MULTI_FILES) +
+                        " files inside the MCP desktop jail. Secrets and binary files are refused."),
+        "parameters": {"type": "object", "properties": {
+            "paths": {"type": "array", "items": {"type": "string"},
+                      "minItems": 1, "maxItems": MAX_MULTI_FILES},
+            "max_bytes_per_file": {"type": "integer", "minimum": 1, "maximum": MAX_READ_BYTES},
+            "workspace_id": {"type": "string", "maxLength": 64},
+            "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
+        }, "required": ["paths"], "additionalProperties": False},
+    },
+    "desktop_file_metadata": {
+        "description": ("Read-only: size, timestamps, kind and bounded SHA-256 metadata for a file "
+                        "or directory inside the MCP desktop jail."),
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"},
+            "workspace_id": {"type": "string", "maxLength": 64},
+            "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
+        }, "required": ["path"], "additionalProperties": False},
+    },
+    "desktop_restore_backup": {
+        "description": ("Restore a recorded Buffy backup to its original path inside the MCP desktop jail. "
+                        "Omit approval_id to request a one-time operator approval; the current target is backed up first."),
+        "parameters": {"type": "object", "properties": {
+            "backup_id": {"type": "string", "minLength": 4, "maxLength": 80},
+            "approval_id": {"type": "string"},
+            "workspace_id": {"type": "string", "maxLength": 64},
+            "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
+        }, "required": ["backup_id"], "additionalProperties": False},
+    },
+    "desktop_apply_changes": {
+        "description": ("Apply several write and edit items across files in one all-or-nothing, "
+                        "approval-gated request. The approval binds every target path and content or edit digest."),
+        "parameters": {"type": "object", "properties": {
+            "changes": {"type": "array", "minItems": 1, "maxItems": MAX_APPLY_ITEMS,
+                        "items": {"type": "object", "properties": {
+                            "action": {"type": "string", "enum": ["write", "edit"]},
+                            "path": {"type": "string"},
+                            "content": {"type": "string"},
+                            "mode": {"type": "string", "enum": ["create", "overwrite", "append"]},
+                            "create_dirs": {"type": "boolean"},
+                            "old_string": {"type": "string"},
+                            "new_string": {"type": "string"},
+                            "replace_all": {"type": "boolean"},
+                        }, "required": ["path"], "additionalProperties": False}},
+            "approval_id": {"type": "string"},
+            "workspace_id": {"type": "string", "maxLength": 64},
+            "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
+        }, "required": ["changes"], "additionalProperties": False},
+    },
+    "desktop_move_file": {
+        "description": ("Move a file to a new path inside the MCP desktop jail. The destination is refused "
+                        "if it exists unless overwrite=true, and an existing target is backed up first."),
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"},
+            "destination": {"type": "string"},
+            "overwrite": {"type": "boolean"},
+            "create_dirs": {"type": "boolean"},
+            "approval_id": {"type": "string"},
+            "workspace_id": {"type": "string", "maxLength": 64},
+            "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
+        }, "required": ["path", "destination"], "additionalProperties": False},
+    },
+    "desktop_copy_file": {
+        "description": ("Copy a file to a new path inside the MCP desktop jail. The destination is refused "
+                        "if it exists unless overwrite=true, and an existing target is backed up first."),
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"},
+            "destination": {"type": "string"},
+            "overwrite": {"type": "boolean"},
+            "create_dirs": {"type": "boolean"},
+            "approval_id": {"type": "string"},
+            "workspace_id": {"type": "string", "maxLength": 64},
+            "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
+        }, "required": ["path", "destination"], "additionalProperties": False},
     },
     "desktop_run_bounded_command": {
         "description": ("Run one server-defined command profile ("
@@ -1066,7 +2313,9 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
                         "output. The executable and base arguments are chosen by the server; "
                         "the caller passes only command_id and optional extra argv; arguments "
                         "that could leave the jail or run a helper program are refused. "
-                        "Requires a one-time operator approval_id."),
+                        "The workspace_command profile runs one PowerShell command "
+                        "string inside the jail and always needs a one-time operator "
+                        "approval, bound to the exact command, cwd and timeout."),
         "parameters": {"type": "object", "properties": {
             "command_id": {"type": "string", "enum": sorted(COMMAND_PROFILES)},
             "argv": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_ARGV},
@@ -1075,7 +2324,7 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "approval_id": {"type": "string"},
             "workspace_id": {"type": "string", "maxLength": 64},
             "root_id": {"type": "string", "enum": ["niblit-core", "niblit-cloud", "niblit-lean", "niblit-gemini"]},
-        }, "required": ["command_id", "approval_id"], "additionalProperties": False},
+        }, "required": ["command_id"], "additionalProperties": False},
     },
     "desktop_live_control": {
         "description": ("Dispatch a lease-gated live desktop input or window action "
@@ -1137,7 +2386,12 @@ def status() -> Dict[str, Any]:
                                  for name, profile in COMMAND_PROFILES.items()},
             "limits": {"read_bytes": MAX_READ_BYTES, "write_bytes": MAX_WRITE_BYTES,
                        "command_seconds": MAX_COMMAND_SECONDS,
-                       "output_chars": MAX_OUTPUT_CHARS},
+                       "output_chars": MAX_OUTPUT_CHARS,
+                       "apply_items": MAX_APPLY_ITEMS,
+                       "search_files": MAX_SEARCH_FILES,
+                       "search_matches": MAX_SEARCH_MATCHES,
+                       "multi_files": MAX_MULTI_FILES},
+            "backup_root": str(backup_root()),
             "denied_arguments": {name: list(flags)
                                  for name, flags in DENIED_ARGUMENTS.items()},
             "path_valued_flags": {name: list(flags)
@@ -1153,6 +2407,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         "tool",
         choices=[
             "desktop_write_file",
+            "desktop_edit_file",
+            "desktop_create_directory",
+            "desktop_delete_file",
+            "desktop_restore_backup",
+            "desktop_apply_changes",
+            "desktop_move_file",
+            "desktop_copy_file",
             "desktop_run_bounded_command",
             "desktop_live_control",
             "desktop_live_overlay",

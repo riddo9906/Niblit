@@ -1,10 +1,19 @@
 # Niblit evidence memory
 
-The desktop uses the existing `modules.memory_laboratory` gateway. The original
-KnowledgeDB remains the compatibility store for Core and its learning engines.
+The desktop uses the existing `modules.memory_laboratory` gateway. The memory
+desk ledger on 8772 (`runtime/memory-framework/ledger.sqlite3`) is the one
+memory store. `modules.memory_api.MemoryStoreAPI` is the one write/read/search/
+cascade-delete contract with provenance (`source`, `request_id`, `model`,
+timestamps). Legacy `niblit_memory.json`, `niblit_fused.sqlite` and
+`niblit_data.sqlite` are compatibility migration snapshots; cascade delete
+removes matching copies there and reports counts. `llm_chat_history.sqlite` is
+the UI transcript only and is marked `ui_transcript_only`.
+
 A durable SQLite outbox copies readable knowledge into versioned Qdrant
 collections using the pinned, local `intfloat/multilingual-e5-small` model.
 No OpenAI embedding or inference calls are required for indexing or search.
+The 17 December 2026 migration backed up all stores and queued 6,774 missing
+legacy rows into the ledger outbox without deleting legacy rows.
 
 ## Data flow and guarantees
 
@@ -140,9 +149,12 @@ the only copy of the original evidence.
 
 ## Browser control desk
 
-Open **http://127.0.0.1:8766/** or `Start-Memory-Desk.cmd`. The normal Niblit
+Open **http://127.0.0.1:8772/** or `Start-Memory-Desk.cmd`. The normal Niblit
 launcher also starts this local service. It runs on the host, alongside the
-Docker services, without mounting or publishing the Docker socket.
+Docker services, without mounting or publishing the Docker socket. Memory
+routes `/api/memory/write`, `/api/memory/read/{id}`, `/api/memory/search` and
+`/api/memory/delete` use the one memory API; deletes cascade and report removed
+copies and remaining orphans.
 
 - **Overview:** actual Core/worker connectivity, Qdrant version, import progress,
   source-backed recall, retry and consistent backup controls.

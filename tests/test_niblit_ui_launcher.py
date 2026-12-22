@@ -527,7 +527,7 @@ class TestPortResolution:
     def test_default_cloud_url(self, monkeypatch):
         monkeypatch.delenv("NIBLIT_CLOUD_SERVER_URL", raising=False)
         monkeypatch.delenv("NIBLIT_CLOUD_SERVER_PRIMARY_PORT", raising=False)
-        assert _cloud_url() == "http://127.0.0.1:8000"
+        assert _cloud_url() == "http://127.0.0.1:8791"
 
     def test_env_cloud_url(self, monkeypatch):
         monkeypatch.setenv("NIBLIT_CLOUD_SERVER_URL", "http://127.0.0.1:8000/")
@@ -699,7 +699,7 @@ class TestLaunchPrimaryUi:
             result.terminate()
             result.terminate()  # second call must not raise
 
-    def test_cloud_url_uses_port_8000(self):
+    def test_cloud_url_uses_port_8791(self):
         """Cloud readiness must use the configured Cloud origin, not Core's port."""
         with patch("modules.niblit_ui_launcher._wait_for_http_ready", return_value=True), \
              patch("modules.niblit_ui_launcher._wait_for_cloud_ready", return_value={"ready": True}) as mock_cloud, \
@@ -707,7 +707,7 @@ class TestLaunchPrimaryUi:
             launch_primary_ui(core=None)
             mock_cloud.assert_called_once()
             cloud_url = mock_cloud.call_args.args[0]
-            assert cloud_url == "http://127.0.0.1:8000"
+            assert cloud_url == "http://127.0.0.1:8791"
             assert "5000" not in cloud_url
             assert "8080" not in cloud_url
 

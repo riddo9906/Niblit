@@ -643,7 +643,7 @@ class RepositorySupervisor:
         # a second copy would be a duplicate execution authority and a second
         # writer for the paper account.
         if manifest.name == "niblit-cloud-server":
-            url = os.getenv("NIBLIT_CLOUD_SERVER_URL", "http://127.0.0.1:8000").rstrip("/")
+            url = os.getenv("NIBLIT_CLOUD_SERVER_URL", "http://127.0.0.1:8791").rstrip("/")
         elif manifest.name == "niblit-lean-algos":
             url = f"http://127.0.0.1:{int(os.getenv('NIBLIT_TRADING_API_PORT', '8100'))}"
         else:

@@ -1,5 +1,7 @@
 # DAE-1/P2 runtime acceptance
 
+> Historical acceptance record. Current live Core is on 8801, UI dev on 5180, and the UI has one Market desk tab (`/market`); ports 5000/5173 and `/trading` below describe that acceptance run.
+
 ## Release and live topology
 
 Phase 2 operational acceptance is in progress. The final Windows sign-in cycle is pending.

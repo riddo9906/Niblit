@@ -114,9 +114,9 @@ class NiblitHF:
         # ─────── IMPROVEMENTS INITIALIZATION ───────
         self._init_improvements()
 
-        # Validate token
+        # Validate token (optional provider: absent token is a normal local setup)
         if not self.token:
-            log.warning("[HF] HF_TOKEN environment variable not set")
+            log.debug("[HF] HF_TOKEN environment variable not set; optional provider disabled")
         else:
             log.info("[HF] HF token loaded successfully")
 

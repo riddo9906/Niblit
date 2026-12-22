@@ -175,7 +175,7 @@ def _loop_with_research(search_fn=None):
     loop = LlmToolLoop(executor=FakeExecutor())
     loop.register_capability(
         "web_search",
-        search_fn or (lambda query, max_results=5:
+        search_fn or (lambda query, objective=None, max_results=5:
                       {"query": query, "results": [], "count": 0}),
         WEB_SEARCH_SCHEMA)
     loop.register_capability("web_fetch", gf, WEB_FETCH_SCHEMA)
@@ -184,9 +184,11 @@ def _loop_with_research(search_fn=None):
 
 def test_research_tool_dispatched_with_observation():
     calls = []
+    objectives = []
 
-    def search_fn(query, max_results=5):
+    def search_fn(query, objective=None, max_results=5):
         calls.append(query)
+        objectives.append(objective)
         return {"query": query, "results": [
             {"title": "TaskGroup", "url": "https://docs.python.org/tg",
              "domain": "docs.python.org", "provider": "fake"}], "count": 1}
@@ -195,7 +197,8 @@ def test_research_tool_dispatched_with_observation():
                  "tool_calls": [{"id": "call_ws", "type": "function",
                                  "function": {"name": "web_search",
                                               "arguments": json.dumps(
-                                                  {"query": "asyncio TaskGroup failure"})}}]}}]}
+                                                  {"query": "asyncio TaskGroup failure",
+                                                   "objective": "official docs first"})}}]}}]}
     final_resp = {"choices": [{"message": {"role": "assistant", "content": "done"}}]}
     loop = _loop_with_research(search_fn)
     loop.single_pass_native = True
@@ -209,6 +212,7 @@ def test_research_tool_dispatched_with_observation():
 
     out = loop.chat([{"role": "user", "content": "research it"}])
     assert calls == ["asyncio TaskGroup failure"]
+    assert objectives == ["official docs first"]
     assert out["trace"][0]["status"] == "success"
     obs = [m for m in loop.requests[1]["messages"] if m["role"] == "tool"][0]
     assert "docs.python.org" in obs["content"]

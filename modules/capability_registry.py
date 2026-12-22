@@ -35,6 +35,9 @@ log = logging.getLogger("Niblit.CapabilityRegistry")
 CONTRACT = "niblit.capability-registry/1"
 SCHEMA_VERSION = 1
 _MANIFEST_DIR = Path(__file__).resolve().parents[1] / "config" / "mcp_servers"
+_AUDIT_COMMIT_DEFAULT = 0.25
+_AUDIT_QUEUE_MAX = 1000
+_AUDIT_BATCH_MAX = 64
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS registry_meta (
@@ -157,6 +160,15 @@ def _now() -> float:
     return time.time()
 
 
+def _audit_commit_interval() -> float:
+    """Debounce interval for the buffered audit writer (memory commit pattern)."""
+    try:
+        return max(0.05, min(60.0, float(
+            os.environ.get("NIBLIT_AUDIT_COMMIT_INTERVAL", str(_AUDIT_COMMIT_DEFAULT)))))
+    except (TypeError, ValueError):
+        return _AUDIT_COMMIT_DEFAULT
+
+
 def _iso(ts: float | None = None) -> str | None:
     if ts is None:
         return None
@@ -179,6 +191,10 @@ class CapabilityRegistry:
         self._connections: dict[str, Any] = {}
         self._tool_cache: dict[str, list[dict[str, Any]]] = {}
         self._published: dict[str, list[str]] = {}
+        self._audit_condition = threading.Condition()
+        self._audit_queue: list[tuple[str, str, str, str, float]] = []
+        self._audit_thread: threading.Thread | None = None
+        self._audit_writing = 0
         self._init_db()
 
     # ── persistence ───────────────────────────────────────────────────────
@@ -195,20 +211,99 @@ class CapabilityRegistry:
                 ("schema_version", str(SCHEMA_VERSION)),
             )
 
-    def _audit(self, event: str, subject: str, outcome: str, detail: str = "") -> None:
+    def _audit(self, event: str, subject: str, outcome: str, detail: str = "",
+               *, recorded_at: float | None = None) -> None:
         with self._connect() as connection:
             connection.execute(
                 "INSERT INTO audit_events(event, subject, outcome, detail, recorded_at) VALUES(?,?,?,?,?)",
-                (event, subject, outcome, detail[:2000], _now()),
+                (event, subject, outcome, detail[:2000],
+                 _now() if recorded_at is None else float(recorded_at)),
             )
 
-    def record_audit(self, event: str, subject: str, outcome: str, detail: str = "") -> None:
+    def record_audit(self, event: str, subject: str, outcome: str, detail: str = "",
+                     *, recorded_at: float | None = None) -> None:
         """Public audit write for other Core boundaries (R27 external connectors).
 
         Uses the same append-only ``audit_events`` table as every other registry
         decision, so an external call is auditable beside a Chat tool call.
         """
-        self._audit(event, subject, outcome, detail)
+        self._audit(event, subject, outcome, detail, recorded_at=recorded_at)
+
+    def queue_audit(self, event: str, subject: str, outcome: str, detail: str = "",
+                    *, recorded_at: float | None = None) -> None:
+        """Queue one audit row for the background buffered writer.
+
+        The reply path only appends to this in-memory queue; rows are written
+        to the same ``audit_events`` table in batches on the commit interval.
+        """
+        row = (str(event), str(subject), str(outcome), str(detail)[:2000],
+               float(recorded_at if recorded_at is not None else _now()))
+        with self._audit_condition:
+            if len(self._audit_queue) >= _AUDIT_QUEUE_MAX:
+                self._audit_queue.pop(0)
+                log.warning("Audit queue full; dropped oldest pending row")
+            self._audit_queue.append(row)
+            if self._audit_thread is None or not self._audit_thread.is_alive():
+                self._audit_thread = threading.Thread(
+                    target=self._audit_worker_loop, daemon=True,
+                    name="NiblitGovernanceAuditWriter")
+                self._audit_thread.start()
+            self._audit_condition.notify_all()
+
+    def _audit_many(self, rows: list[tuple[str, str, str, str, float]]) -> None:
+        if not rows:
+            return
+        connection = None
+        try:
+            connection = self._connect()
+            with connection:
+                connection.executemany(
+                    "INSERT INTO audit_events(event, subject, outcome, detail, recorded_at) "
+                    "VALUES(?,?,?,?,?)",
+                    rows,
+                )
+        except Exception as exc:  # an audit outage must never break a chat reply
+            log.warning("Buffered audit write failed (%d rows): %s",
+                        len(rows), type(exc).__name__)
+        finally:
+            if connection is not None:
+                connection.close()
+
+    def _drain_audit_queue(self) -> None:
+        with self._audit_condition:
+            if not self._audit_queue:
+                return
+            batch = self._audit_queue[:]
+            del self._audit_queue[:]
+            self._audit_writing += 1
+        try:
+            self._audit_many(batch)
+        finally:
+            with self._audit_condition:
+                self._audit_writing -= 1
+                self._audit_condition.notify_all()
+
+    def _audit_worker_loop(self) -> None:
+        while True:
+            with self._audit_condition:
+                while not self._audit_queue:
+                    self._audit_condition.wait(timeout=0.5)
+                deadline = time.monotonic() + _audit_commit_interval()
+                while self._audit_queue and len(self._audit_queue) < _AUDIT_BATCH_MAX:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._audit_condition.wait(timeout=min(remaining, 0.25))
+            self._drain_audit_queue()
+
+    def flush_audit(self, timeout: float = 2.0) -> None:
+        """Write pending audit rows now (tests and shutdown paths)."""
+        self._drain_audit_queue()
+        deadline = time.monotonic() + max(0.05, float(timeout))
+        with self._audit_condition:
+            while self._audit_writing and time.monotonic() < deadline:
+                self._audit_condition.wait(
+                    timeout=min(0.05, max(0.0, deadline - time.monotonic())))
 
     # ── external exposure (R27) ───────────────────────────────────────────
     def sync_external_exposure(self, records: Iterable[dict[str, Any]]) -> int:
@@ -826,6 +921,53 @@ class CapabilityRegistry:
         }
 
 
+def audit_chat_turn(turn: Any) -> None:
+    """Synchronously write one governance audit row for a finished chat turn.
+
+    The INSERT commits to the canonical Core store (``audit_events``) before
+    the reply is released. Raises on failure so the caller fails the turn closed.
+    """
+    if not isinstance(turn, dict):
+        raise TypeError("chat audit turn must be a mapping")
+    route = turn.get("route") if isinstance(turn.get("route"), dict) else {}
+    model = turn.get("model") if isinstance(turn.get("model"), dict) else {}
+    request_id = str(turn.get("correlation_id") or turn.get("trace_id") or "")
+    outcome = str(turn.get("outcome") or "ok")
+    ts = float(turn.get("ts") or _now())
+    detail_record = {
+        "request_id": request_id,
+        "trace_id": str(turn.get("trace_id") or ""),
+        "route": str(route.get("route") or ""),
+        "model": str(model.get("model_id") or model.get("model") or ""),
+        "outcome": outcome,
+        "time": _iso(ts),
+    }
+    work_cycle = turn.get("work_cycle") if isinstance(turn.get("work_cycle"), dict) else {}
+    if work_cycle:
+        detail_record["work_cycle"] = {
+            key: work_cycle.get(key) for key in
+            ("cycle_id", "cycle_ids", "request_id", "task_id", "task_status",
+             "cycles_run", "status", "steps_used", "stop_reason",
+             "last_stop_reason", "summary", "next_step")
+            if work_cycle.get(key) is not None
+        }
+    tool_events = turn.get("tool_events") if isinstance(turn.get("tool_events"), list) else []
+    if tool_events:
+        detail_record["tool_calls"] = [
+            {key: event.get(key) for key in
+             ("tool", "status", "duration_ms", "result_chars", "error")
+             if event.get(key) is not None}
+            for event in tool_events[:8] if isinstance(event, dict)
+        ]
+    assembler = turn.get("assembler") if isinstance(turn.get("assembler"), dict) else {}
+    budget = assembler.get("budget_report") if isinstance(assembler.get("budget_report"), dict) else {}
+    if isinstance(budget.get("tool_budget"), dict):
+        detail_record["tool_budget"] = budget["tool_budget"]
+    detail = json.dumps(detail_record, sort_keys=True, separators=(",", ":"), default=str)
+    get_capability_registry().record_audit(
+        "core.chat.turn", request_id, outcome, detail, recorded_at=ts)
+
+
 _registry: CapabilityRegistry | None = None
 _registry_lock = threading.RLock()
 
@@ -845,5 +987,5 @@ def reset_capability_registry() -> None:
         _registry = None
 
 
-__all__ = ["CONTRACT", "CapabilityRegistry", "get_capability_registry",
+__all__ = ["CONTRACT", "CapabilityRegistry", "audit_chat_turn", "get_capability_registry",
            "reset_capability_registry", "registry_path"]

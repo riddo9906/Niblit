@@ -386,6 +386,14 @@ function Repair-ManagedServiceIdentity([string]$Name) {
     foreach ($form in $launcherForms) {
         if ($command.StartsWith(('"' + $form + '"'), [StringComparison]::OrdinalIgnoreCase)) { $launcherMatched = $true; break }
     }
+    if (-not $launcherMatched) {
+        # A bare 'python' declaration is resolved by PATH at launch time, so
+        # compare executable names rather than demanding the bare token.
+        $firstToken = $command.TrimStart('"').Split('"')[0]
+        if ([IO.Path]::GetFileNameWithoutExtension($firstToken) -ieq [IO.Path]::GetFileNameWithoutExtension($launcher)) {
+            $launcherMatched = $true
+        }
+    }
     if (-not $launcherMatched) { throw "Cannot reconcile '$Name': listener command does not start with its declared Python interpreter." }
     if ($svc.PSObject.Properties.Name -contains 'module' -and $svc.module) {
         foreach ($token in @('-m', 'uvicorn', [string]$svc.module, '--host', [string]$svc.host, '--port', [string]$svc.port)) {

@@ -27,30 +27,71 @@ router = APIRouter(prefix="/telemetry", tags=["telemetry"])
 SERVICE_ALIASES = {"niblit.core": "core", "niblit-lean-analysis": "lean",
                    "niblit-cloud": "cloud", "niblit.lean.analysis": "lean"}
 
+# A capture file can be hundreds of MB in older deployments. The inspector
+# reads only a bounded window from the end of each file so every request is
+# fast and memory stays small.
+DEFAULT_TAIL_BYTES = 8 * 1024 * 1024
+DEFAULT_TAIL_LINES = 20_000
+
+
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value >= minimum else default
+
+
+def tail_limits() -> tuple[int, int]:
+    """Maximum bytes and lines read from the end of each capture file."""
+    return (_env_int("NIBLIT_TRACE_TAIL_BYTES", DEFAULT_TAIL_BYTES),
+            _env_int("NIBLIT_TRACE_TAIL_LINES", DEFAULT_TAIL_LINES))
+
 
 def capture_dir() -> Path | None:
     path = telemetry.capture_path()
     return Path(path).parent if path else None
 
 
+def _read_tail_lines(path: Path, max_bytes: int, max_lines: int) -> list[str]:
+    """Read at most ``max_bytes`` from the end of ``path`` without loading it all."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            start = max(0, size - max_bytes)
+            prefix_byte = b""
+            if start > 0:
+                handle.seek(start - 1)
+                prefix_byte = handle.read(1)
+            handle.seek(start)
+            data = handle.read(size - start)
+    except OSError:
+        return []
+    lines = data.splitlines()
+    if start > 0 and prefix_byte != b"\n" and lines:
+        lines = lines[1:]  # the first line may start before the byte window
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
+    return [line.strip().decode("utf-8", errors="replace")
+            for line in lines if line.strip()]
+
+
 def _iter_spans() -> Iterable[dict[str, Any]]:
     directory = capture_dir()
     if directory is None or not directory.is_dir():
         return []
+    max_bytes, max_lines = tail_limits()
     spans: list[dict[str, Any]] = []
     for file in sorted(directory.glob("*.jsonl")):
-        try:
-            with open(file, encoding="utf-8") as handle:
-                for line in handle:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        spans.append(json.loads(line))
-                    except ValueError:
-                        continue
-        except OSError:
-            continue
+        for line in _read_tail_lines(file, max_bytes, max_lines):
+            try:
+                spans.append(json.loads(line))
+            except ValueError:
+                continue
     return spans
 
 

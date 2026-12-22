@@ -73,15 +73,21 @@ try:
     from qdrant_client import QdrantClient  # type: ignore[import]
     from qdrant_client.models import (  # type: ignore[import]
         Distance,
-        NamedSparseVector,
-        NamedVector,
         SparseVector,
         VectorParams,
     )
+    try:
+        from qdrant_client.models import NamedSparseVector, NamedVector  # type: ignore[import]
+    except ImportError:
+        # Newer qdrant-client releases keep only the plain dict wire shape.
+        NamedSparseVector = None  # type: ignore[assignment]
+        NamedVector = None  # type: ignore[assignment]
     _QDRANT_AVAILABLE = True
 except ImportError:
     _QDRANT_AVAILABLE = False
     QdrantClient = None  # type: ignore[assignment,misc]
+    NamedSparseVector = None  # type: ignore[assignment]
+    NamedVector = None  # type: ignore[assignment]
     log.debug("qdrant-client not installed — HybridQdrantManager running in stub mode")
 
 # ── Optional fastembed import (used by qdrant-client for local embeddings) ────
@@ -501,12 +507,20 @@ class HybridQdrantManager:
         if client is None:
             return False
 
+        vector = meta["vector"]
+        if isinstance(vector, (list, tuple)):
+            dense = [m for m in models if not _MODEL_REGISTRY[m].get("sparse")]
+            if len(dense) != 1:
+                log.warning("[HybridQdrantManager] insert: vector shape/name mismatch (%s)", routed.collection)
+                return False
+            vector = {_MODEL_REGISTRY[dense[0]]["vector_name"]: list(vector)}
+
         try:
             client.upsert(
                 collection_name=routed.collection,
                 points=[{
                     "id": routed.id,
-                    "vector": meta["vector"],
+                    "vector": vector,
                     "payload": routed.payload,
                 }],
             )
@@ -577,15 +591,15 @@ class HybridQdrantManager:
                 continue
             if spec.get("sparse"):
                 # Sparse vector: list of (index, value) pairs or a SparseVector
-                if _QDRANT_AVAILABLE and isinstance(vector, dict):
+                if _QDRANT_AVAILABLE and NamedSparseVector is not None and isinstance(vector, dict):
                     vectors[spec["vector_name"]] = NamedSparseVector(
                         name=spec["vector_name"], vector=vector
                     )
                 else:
                     vectors[spec["vector_name"]] = vector
             else:
-                # Dense vector: wrap in NamedVector for explicit named-vector upserts
-                if _QDRANT_AVAILABLE and isinstance(vector, list):
+                # Dense vector: wrap in NamedVector when this client version provides it.
+                if _QDRANT_AVAILABLE and NamedVector is not None and isinstance(vector, list):
                     vectors[spec["vector_name"]] = NamedVector(
                         name=spec["vector_name"], vector=vector
                     )

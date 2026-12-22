@@ -24,7 +24,7 @@ Schema `niblit-environment/1`:
     "memory": {"kind": "file", "path": "C:/approved-existing-data/memory.json"},
     "ledger": {"kind": "sqlite", "path": "C:/approved-existing-data/ledger.sqlite3"},
     "runtime_state": {"kind": "directory", "path": "D:/NiblitAIOS/runtime/example/state", "disposable": true},
-    "cloud": {"kind": "service", "path": "http://127.0.0.1:8000"}
+    "cloud": {"kind": "service", "path": "http://127.0.0.1:8791"}
   }
 }
 ```

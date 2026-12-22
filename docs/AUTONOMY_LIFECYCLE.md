@@ -1,5 +1,7 @@
 # Learning worker ownership and stop semantics
 
+> Historical repair record (29 October 2026). Current live Core is on 8801; port 5000 below describes that date.
+
 Source repair: 29 October 2026. This is not yet packaged into the frozen desktop
 release. Core port 5000 was unavailable during this continuation; no live desktop
 cycle was started, and no paid inference or trading setting was enabled.

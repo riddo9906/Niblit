@@ -51,6 +51,9 @@ def readable_history_content(content: str) -> str:
 
 log = logging.getLogger("LLMChatMemory")
 
+# This database is the UI transcript only. It is never the memory store.
+STORE_ROLE = "ui_transcript_only"
+
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -95,6 +98,7 @@ class LLMChatMemory:
 
     # `model` records the id the provider reported for that answer. Rows written
     # before this column existed migrate to '' ("no model"), never to a guess.
+    # `source` records where the answer came from (for example the chat path).
     _CREATE_SQL = """
         CREATE TABLE IF NOT EXISTS chat_history (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -102,7 +106,8 @@ class LLMChatMemory:
             content    TEXT    NOT NULL,
             ts         REAL    NOT NULL,
             session_id TEXT    DEFAULT '',
-            model      TEXT    NOT NULL DEFAULT ''
+            model      TEXT    NOT NULL DEFAULT '',
+            source     TEXT    NOT NULL DEFAULT ''
         );
     """
 
@@ -115,6 +120,13 @@ class LLMChatMemory:
         );
     """
 
+    _CREATE_META_SQL = """
+        CREATE TABLE IF NOT EXISTS store_meta (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+    """
+
     def __init__(self, db_path: str = "") -> None:
         self._db_path = db_path or _DEFAULT_DB_PATH
         self._lock = threading.Lock()
@@ -124,11 +136,22 @@ class LLMChatMemory:
             with self._connect() as conn:
                 conn.execute(self._CREATE_SQL)
                 conn.execute(self._CREATE_MARKERS_SQL)
+                conn.execute(self._CREATE_META_SQL)
+                conn.execute(
+                    "INSERT OR REPLACE INTO store_meta(key,value) VALUES('role',?)",
+                    (STORE_ROLE,),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO store_meta(key,value) VALUES('is_memory_store','false')"
+                )
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(chat_history)")}
                 if "model" not in columns:
                     # Old database: add the column in place. Existing rows keep ''.
                     conn.execute("ALTER TABLE chat_history ADD COLUMN model TEXT NOT NULL DEFAULT ''")
                     log.info("[LLMChatMemory] Migrated chat_history with the model column")
+                if "source" not in columns:
+                    conn.execute("ALTER TABLE chat_history ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+                    log.info("[LLMChatMemory] Migrated chat_history with the source column")
         except Exception as exc:
             log.warning("[LLMChatMemory] DB init failed: %s", exc)
 
@@ -148,13 +171,14 @@ class LLMChatMemory:
 
     # ── public API ────────────────────────────────────────────────────────────
 
-    def add(self, role: str, content: str, model: str = "") -> None:
+    def add(self, role: str, content: str, model: str = "", source: str = "") -> None:
         """Persist a single chat message.
 
         Args:
             role:    ``"user"`` or ``"assistant"`` (also accepts ``"system"``).
             content: The message text.
             model:   The model id the provider reported, or ``""`` when none did.
+            source:  Where this message came from, or ``""`` when unknown.
         """
         if not content or not content.strip():
             return
@@ -163,29 +187,33 @@ class LLMChatMemory:
             try:
                 with self._connect() as conn:
                     conn.execute(
-                        "INSERT INTO chat_history (role, content, ts, session_id, model) "
-                        "VALUES (?, ?, ?, ?, ?)",
-                        (role, content.strip(), time.time(), self._session_id, (model or "").strip()),
+                        "INSERT INTO chat_history (role, content, ts, session_id, model, source) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (role, content.strip(), time.time(), self._session_id, (model or "").strip(), (source or "").strip()),
                     )
             except Exception as exc:
                 log.debug("[LLMChatMemory] add failed: %s", exc)
 
-    def add_exchange(self, user: str, assistant: str, model: str = "") -> bool:
+    def add_exchange(self, user: str, assistant: str, model: str = "", source: str = "") -> bool:
         """Commit a completed turn atomically; never persist half an exchange.
 
-        *model* is the id the provider reported for this answer. The user row
-        stores ``""``: a question has no answering model.
+        *model* is the id the provider reported for this answer. *source* is
+        where the answer came from. The user row stores ``""`` for both: a
+        question has no answering model or answer source.
         """
         if not user or not user.strip() or not assistant or not assistant.strip():
             return False
         answer_model = (model or "").strip()
+        answer_source = (source or "").strip()
         with self._lock:
             try:
                 with self._connect() as conn:
                     conn.executemany(
-                        "INSERT INTO chat_history (role, content, ts, session_id, model) "
-                        "VALUES (?, ?, ?, ?, ?)",
-                        [(role, text.strip(), time.time(), self._session_id, answer_model if role == "assistant" else "")
+                        "INSERT INTO chat_history (role, content, ts, session_id, model, source) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        [(role, text.strip(), time.time(), self._session_id,
+                          answer_model if role == "assistant" else "",
+                          answer_source if role == "assistant" else "")
                          for role, text in (("user", user), ("assistant", assistant))],
                     )
                 return True
@@ -237,13 +265,13 @@ class LLMChatMemory:
             try:
                 with self._connect() as conn:
                     rows = conn.execute(
-                        "SELECT role, content, model FROM chat_history "
+                        "SELECT role, content, model, source FROM chat_history "
                         "ORDER BY id DESC LIMIT ?",
                         (limit,),
                     ).fetchall()
                 return [
                     {"role": row[0], "content": readable_history_content(row[1]),
-                     "model": row[2] or ""}
+                     "model": row[2] or "", "source": row[3] or ""}
                     for row in reversed(rows)
                 ]
             except Exception as exc:
@@ -343,6 +371,8 @@ class LLMChatMemory:
             "session_id": self._session_id,
             "paused": self._paused,
             "db_path": self._db_path,
+            "role": STORE_ROLE,
+            "is_memory_store": False,
         }
 
 

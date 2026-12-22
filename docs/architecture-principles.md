@@ -1,5 +1,7 @@
 # Niblit Architecture Principles (Phase Ω.8)
 
+Updated 17 December 2026 to match the Core authority baseline.
+
 ## Ecosystem Overview
 
 The Niblit ecosystem consists of three repositories with distinct authority
@@ -7,9 +9,9 @@ boundaries:
 
 | Repository | Authority Role |
 |---|---|
-| **riddo9906/Niblit** | Canonical Governance + Orchestration Authority |
-| **riddo9906/Niblit-cloud-server** | Canonical Runtime Portability Authority |
-| **riddo9906/niblit-lean-algos** | Canonical Execution Cognition Authority |
+| **riddo9906/Niblit** | Identity, policy, approval, memory and execution-lease authority; local runtime descriptor |
+| **riddo9906/Niblit-cloud-server** | Model inference runtime (llama.cpp/GGUF), derivative vectors and broker adapter under Core approval and lease |
+| **riddo9906/niblit-lean-algos** | Deterministic market analysis and paper execution runtime |
 
 Authority boundaries are strict: no repository may redefine semantics owned
 by another.
@@ -44,19 +46,19 @@ Niblit owns and exports the following canonical semantics via
 
 **What Niblit must NOT own:**
 
-- runtime portability or execution profiles → cloud-server authority
-- execution cognition, strategy logic, or replay trace writing → lean-algos authority
+- model inference runtime or GGUF serving → Cloud runtime (Core calls it on 8791; the local inference contract stays on Core 8801)
+- broker orders → Cloud MT5 adapter executes only after Core approval and lease
+- deterministic feature math and paper execution accounting → lean-algos runtime
 - active distributed networking → deferred beyond Ω.8
 
 ### Niblit-cloud-server
 
 Owns and exports:
 
-- runtime profiles and portability semantics across deployment environments
-- sidecar/runtime communication protocol (UNIX socket, TCP, HTTP)
-- governance-aware runtime execution and health probes
-- portability diagnostics and anti-drift runtime tooling
-- runtime telemetry normalization for inference/model layers
+- model inference runtime, GGUF identity and managed llama-server supervision
+- derivative vector memory indexes with Core provenance
+- broker adapter execution after Core approval consumption and lease grant
+- runtime health probes and inference telemetry
 
 Consumes from Niblit: schema-v2, runtime modes, event constants,
 compatibility metadata.
@@ -65,11 +67,10 @@ compatibility metadata.
 
 Owns and exports:
 
-- execution cognition and governed strategy execution
-- replay-compatible governance decision traces
-- TradeGovernanceGate and execution routing logic
-- execution telemetry and realized-outcome reconciliation
-- advisor vote parsing and debate/consensus logic
+- deterministic indicators, features and analysis rules
+- paper/replay strategy execution and accounting
+- analysis decision traces and realized-outcome reconciliation
+- advisor vote parsing and consensus logic (no broker execution authority)
 
 Consumes from Niblit: schema-v2 canonical field definitions, runtime mode
 names, canonical events, advisor protocol structure, compatibility contract.

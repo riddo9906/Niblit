@@ -147,6 +147,85 @@ def test_expired_approval_is_marked_expired(approval_db):
         consume(entry["approval_id"], now=entry["expires_at"] + 1)
     assert expired.value.code == "approval_expired"
 
+def test_issue_and_decision_roll_back_when_audit_is_unavailable(approval_db, monkeypatch):
+    value = binding()
+    def fail_issued(action, outcome, *args, **kwargs):
+        if outcome == "issued":
+            raise OSError("audit store unavailable")
+        return True
+    monkeypatch.setattr(authority, "_record_core_audit", fail_issued)
+    with pytest.raises(authority.ApprovalAuthorityError) as issued_error:
+        authority.issue_approval(
+            principal_id=value["principal_id"], tool_name=value["tool_name"],
+            workspace_root=value["workspace_root"], action=value["action"], ttl_seconds=120,
+        )
+    assert issued_error.value.code == "audit_unavailable"
+    assert authority.approval_history("desktop_write_file") == []
+
+    monkeypatch.setattr(authority, "_record_core_audit", lambda *a, **k: True)
+    entry = issue(approved=False)
+    def fail_approved(action, outcome, *args, **kwargs):
+        if outcome == "approved":
+            raise OSError("audit store unavailable")
+        return True
+    monkeypatch.setattr(authority, "_record_core_audit", fail_approved)
+    with pytest.raises(authority.ApprovalAuthorityError) as approve_error:
+        authority.approve_approval(
+            approval_id=entry["approval_id"], principal_id=value["principal_id"],
+            tool_name=value["tool_name"], workspace_root=value["workspace_root"],
+            action=value["action"], approved_by="human.operator",
+            approver_role="niblit.operator", channel="desktop",
+        )
+    assert approve_error.value.code == "audit_unavailable"
+    assert authority.pending_approvals()[0]["status"] == "pending"
+
+
+def test_consume_rolls_back_when_audit_is_unavailable_and_can_retry(approval_db, monkeypatch):
+    entry = issue()
+    def fail_consumed(action, outcome, *args, **kwargs):
+        if outcome == "consumed":
+            raise OSError("audit store unavailable")
+        return True
+    monkeypatch.setattr(authority, "_record_core_audit", fail_consumed)
+    with pytest.raises(authority.ApprovalAuthorityError) as consume_error:
+        consume(entry["approval_id"])
+    assert consume_error.value.code == "audit_unavailable"
+    assert authority.approval_record(entry["approval_id"])["status"] == "approved"
+
+    monkeypatch.setattr(authority, "_record_core_audit", lambda *a, **k: True)
+    assert consume(entry["approval_id"])["consumed"] is True
+
+
+def test_approval_lifecycle_writes_canonical_audit_rows(tmp_path, monkeypatch):
+    import sqlite3
+    from modules.capability_registry import get_capability_registry, reset_capability_registry
+
+    monkeypatch.setenv("NIBLIT_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(authority, "_database_path", lambda: tmp_path / "core-approvals.sqlite3")
+    reset_capability_registry()
+    try:
+        entry = issue()
+        consume(entry["approval_id"])
+        connection = sqlite3.connect(str(tmp_path / "capability_registry.db"))
+        try:
+            rows = connection.execute(
+                "SELECT subject, outcome FROM audit_events "
+                "WHERE event='core.approval.lifecycle' ORDER BY id"
+            ).fetchall()
+        finally:
+            connection.close()
+        assert rows == [
+            ("approval.issue", "admission"),
+            ("approval.issue", "issued"),
+            ("approval.decide", "admission"),
+            ("approval.decide", "approved"),
+            ("approval.consume", "admission"),
+            ("approval.consume", "consumed"),
+        ]
+    finally:
+        reset_capability_registry()
+
+
 def test_pending_approval_queue_is_read_only_when_store_is_absent(tmp_path, monkeypatch):
     target = tmp_path / "not-created" / "approvals.sqlite3"
     monkeypatch.setattr(authority, "_database_path", lambda: target)

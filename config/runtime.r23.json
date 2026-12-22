@@ -1,705 +1,912 @@
 {
-    "revision": "r23.8",
-    "description": "Niblit persistent runtime. Cloud runs the official llama.cpp server backend; Core targets the same Cloud origin. Consumed by scripts/niblit-runtime.ps1.",
-    "state_directory": "D:/NiblitAIOS/runtime-state",
-    "logs_directory": "D:/NiblitAIOS/r22-logs",
-    "startup_order": [
-        "memory_desk",
-        "core",
+  "revision": "r23.8",
+  "description": "Niblit persistent runtime. Cloud runs the official llama.cpp server backend; Core targets the same Cloud origin. Consumed by scripts/niblit-runtime.ps1.",
+  "state_directory": "D:/NiblitAIOS/runtime-state",
+  "logs_directory": "D:/NiblitAIOS/r22-logs",
+  "startup_order": [
+    "memory_desk",
+    "cloud",
+    "lean",
+    "lean_trading_runtime",
+    "core",
+    "mt5_adapter",
+    "desktop_commander",
+    "local_model_mcp",
+    "mcs",
+    "mcp_gateway",
+    "unity_mcp",
+    "unity_webhook",
+    "mcp_gateway_gemini",
+    "buffy_mcp",
+    "gordon_mcp",
+    "mobile_gateway",
+    "client_portal",
+    "ui_dev"
+  ],
+  "reserved_ports": [
+    {
+      "port": 8799,
+      "status": "unused",
+      "reason": "No Niblit service uses this port. modules/remote_activation_preflight.py asserts that no listener exists. Do not assign it without a reviewed change."
+    }
+  ],
+  "cloud": {
+    "directory": "D:/NiblitAIOS/repositories/niblit-cloud-server",
+    "python": "D:/NiblitAIOS/runtime/cloud/venv/Scripts/python.exe",
+    "port": 8791,
+    "health_url": "http://127.0.0.1:8791/health",
+    "ready_timeout_seconds": 300,
+    "secrets": {
+      "NIBLIT_TRADING_SERVICE_TOKEN": "trading-service.token",
+      "NIBLIT_TRADING_API_TOKEN": "trading-service.token",
+      "NIBLIT_CLOUD_EXECUTOR_TOKEN": "cloud-executor.token",
+      "NIBLIT_PGVECTOR_DSN": "pgvector.dsn"
+    },
+    "required_env_files": [
+      "NIBLIT_LLAMA_SERVER_BIN",
+      "NIBLIT_LLAMA_RUNTIME_MANIFEST"
+    ],
+    "env": {
+      "NIBLIT_DEPLOYMENT_PROFILE": "native-windows-vulkan",
+      "NIBLIT_CLOUD_INFERENCE_BACKEND": "llama_server",
+      "NIBLIT_LLAMA_SERVER_BIN": "D:/NiblitAIOS/toolchains/llama.cpp/build/bin/Release/llama-server.exe",
+      "NIBLIT_LLAMA_RUNTIME_MANIFEST": "D:/NiblitAIOS/repositories/niblit-cloud-server/config/llama-runtime.windows.json",
+      "NIBLIT_GGUF_MODEL_DIR": "D:/models",
+      "NIBLIT_MODEL_MANIFEST_DIR": "D:/NiblitAIOS/runtime/cloud/manifests",
+      "NIBLIT_MODEL_MANIFEST_REQUIRED": "1",
+      "NIBLIT_LLAMA_SERVER_NGL": "-1",
+      "NIBLIT_LLAMA_SERVER_READY_TIMEOUT": "300",
+      "NIBLIT_LLAMA_SERVER_TIMEOUT": "180",
+      "NIBLIT_CLOUD_BIND_HOST": "127.0.0.1",
+      "NIBLIT_PORT": "8791",
+      "NIBLIT_LIVE_MT5_DATA_PATH": "C:/Users/Riyaad/AppData/Roaming/MetaQuotes/Terminal/d0e8209f77c8cf37ad8bf550e51ff075",
+      "NIBLIT_EXECUTOR_MT5_TERMINAL_PATH": "D:/NiblitAIOS/mt5-executor-portable/terminal64.exe",
+      "NIBLIT_EXECUTOR_MT5_DATA_PATH": "C:/Users/Riyaad/AppData/Roaming/MetaQuotes/Terminal/FAD1C02208363277A512D6C60F57F11E",
+      "NIBLIT_EXECUTOR_MT5_EXPECTED_LOGIN": "486129611",
+      "NIBLIT_EXECUTOR_MT5_EXPECTED_SERVER": "Exness-MT5Trial10",
+      "NIBLIT_LIVE_MT5_EXPECTED_LOGIN": "201150968",
+      "NIBLIT_LIVE_MT5_EXPECTED_SERVER": "Headway-Real",
+      "NIBLIT_TRADE_LIVE_SWITCH_FILE": "D:/NiblitAIOS/runtime/trading-desk/trade-live-switch.json",
+      "NIBLIT_DEFAULT_MODEL_ID": "qwen2.5-coder-3b"
+    },
+    "module": "app.main:app",
+    "host": "127.0.0.1"
+  },
+  "lean": {
+    "description": "Deterministic quantitative analysis service (niblit.lean-analysis/1). Computes features and rule signals; never touches a broker. Source of record is the C: niblit-lean-algos repository, the only copy.",
+    "directory": "D:/NiblitAIOS/repositories/niblit-lean-algos",
+    "entrypoint": "niblit_lean_algos.analysis.api:app",
+    "python": "python",
+    "module": "niblit_lean_algos.analysis.api:app",
+    "host": "127.0.0.1",
+    "port": 8792,
+    "health_url": "http://127.0.0.1:8792/healthz",
+    "ready_timeout_seconds": 60,
+    "env": {
+      "NIBLIT_LEAN_SERVICE_TOKEN": ""
+    }
+  },
+  "lean_trading_runtime": {
+    "description": "Paper trading runtime (niblit-lean-algos main.py). Owns the 8100 API and the paper account; never places live orders. Supervised here so one process owns it and Core attaches instead of spawning a duplicate. NIBLIT_PAPER_STATE_FILE is mandatory: without it the runtime falls back to the repository's legacy paper_state.json, which it refuses by design (B14).",
+    "directory": "D:/NiblitAIOS/repositories/niblit-lean-algos",
+    "entrypoint": "main.py",
+    "python": "python",
+    "host": "127.0.0.1",
+    "port": 8100,
+    "health_url": "http://127.0.0.1:8100/health",
+    "ready_timeout_seconds": 120,
+    "required_files": [
+      "manager.py",
+      "api/trading_api.py"
+    ],
+    "env": {
+      "NIBLIT_TRADING_API_PORT": "8100",
+      "NIBLIT_TRADING_BACKEND": "paper",
+      "NIBLIT_TRADING_MODE": "observe",
+      "NIBLIT_MARKET_DATA_PROVIDER": "mock",
+      "NIBLIT_PAPER_STATE_FILE": "D:/NiblitAIOS/data/paper/account.json",
+      "NIBLIT_TRADING_CONTROL_FILE": "D:/NiblitAIOS/data/paper/control.json",
+      "NIBLIT_EXECUTION_DB": "D:/NiblitAIOS/data/paper/executions.sqlite",
+      "NIBLIT_REPLAY_STATE_FILE": "D:/NiblitAIOS/data/paper/replay.json"
+    }
+  },
+  "mt5_adapter": {
+    "description": "Isolated official MetaTrader5 bridge. Requires the Python 3.10 mt5-adapter venv because Core runs 3.14, which has no MetaTrader5 wheel.",
+    "directory": "D:/NiblitAIOS/repositories/Niblit",
+    "entrypoint": "services/mt5_adapter/app.py",
+    "python": "D:/NiblitAIOS/toolchains/mt5-adapter/Scripts/python.exe",
+    "port": 8793,
+    "health_url": "http://127.0.0.1:8793/health",
+    "env": {
+      "NIBLIT_MT5_ADAPTER_PORT": "8793",
+      "NIBLIT_MT5_ADAPTER_STATE": "D:/NiblitAIOS/r24-evidence/mt5-adapter",
+      "NIBLIT_MT5_MAX_MARKET_VOLUME": "0.05",
+      "NIBLIT_MT5_TERMINAL": "D:/NiblitAIOS/mt5-executor-portable/terminal64.exe"
+    }
+  },
+  "dependencies": [
+    {
+      "name": "cloud",
+      "owner": "niblit-cloud-server",
+      "kind": "managed",
+      "required": true,
+      "url": "http://127.0.0.1:8791/health",
+      "depends_on": [],
+      "description": "GGUF inference, model registry and the advisory reasoning edge.",
+      "expected_instances": 1
+    },
+    {
+      "name": "lean",
+      "owner": "niblit-lean-algos (analysis)",
+      "kind": "managed",
+      "required": true,
+      "url": "http://127.0.0.1:8792/healthz",
+      "depends_on": [],
+      "description": "Deterministic quantitative analysis. First-class: Core attaches its evidence to decisions.",
+      "expected_instances": 1
+    },
+    {
+      "name": "core",
+      "owner": "repositories/Niblit",
+      "kind": "managed",
+      "required": true,
+      "url": "http://127.0.0.1:8801/health",
+      "depends_on": [
         "cloud",
         "lean",
-        "mt5_adapter",
-        "desktop_commander",
-        "local_model_mcp",
-        "mcs",
-        "mcp_gateway",
-        "mcp_gateway_gemini",
-        "mobile_gateway",
-        "client_portal",
-        "lean_trading_runtime",
-        "ui_dev"
+        "lean_trading_runtime"
+      ],
+      "description": "Identity, policy, task orchestration, tools, memory admission, trading risk.",
+      "expected_instances": 1
+    },
+    {
+      "name": "mobile_gateway",
+      "owner": "niblit",
+      "kind": "managed",
+      "required": true,
+      "url": "http://127.0.0.1:8214/mobile/health",
+      "depends_on": [
+        "core"
+      ],
+      "description": "Private authenticated Android and Client Portal gateway.",
+      "expected_instances": 1
+    },
+    {
+      "name": "mcp_gateway",
+      "owner": "repositories/Niblit modules/mcp_gateway_app.py",
+      "kind": "managed",
+      "required": false,
+      "url": "http://127.0.0.1:8794/healthz",
+      "depends_on": [
+        "core"
+      ],
+      "description": "Inbound MCP gateway. External clients authenticate here; every tool call is forwarded to Core's governed /v1/external boundary. Unpublish or stop it to disconnect external clients.",
+      "expected_instances": 1
+    },
+    {
+      "name": "unity_mcp",
+      "owner": "repositories/Niblit modules/mcp_gateway_app.py",
+      "kind": "managed",
+      "required": false,
+      "url": "http://127.0.0.1:8808/healthz",
+      "depends_on": [
+        "core"
+      ],
+      "description": "Local Unity MCP gateway for unity.agent. Room read/post and read-only platform inspection only; no approvals, desktop execution or trading.",
+      "expected_instances": 1
+    },
+    {
+      "name": "unity_webhook",
+      "owner": "integrations/unity-niblit-mcp/webhook/unity_webhook_app.py",
+      "kind": "managed",
+      "required": false,
+      "url": "http://127.0.0.1:8809/healthz",
+      "depends_on": [
+        "core",
+        "unity_mcp"
+      ],
+      "description": "Unity Cloud webhook receiver. Verifies the shared secret and posts build and cloud events into the agent-collab room as unity.agent.",
+      "expected_instances": 1
+    },
+    {
+      "name": "desktop_commander",
+      "owner": "repositories/niblit-desktop-commander",
+      "kind": "managed",
+      "required": false,
+      "url": "http://127.0.0.1:8796/healthz",
+      "depends_on": [],
+      "description": "Local Niblit Desktop Commander console and MCP surface on port 8796.",
+      "expected_instances": 1
+    },
+    {
+      "name": "mt5_adapter",
+      "owner": "repositories/Niblit services/mt5_adapter",
+      "kind": "external",
+      "required": false,
+      "url": "http://127.0.0.1:8793/health",
+      "depends_on": [],
+      "description": "Official MetaTrader5 bridge (Python 3.10 venv). DEMO only; operator starts it because the terminal must be logged in.",
+      "expected_instances": 1
+    },
+    {
+      "name": "lean_trading_runtime",
+      "owner": "niblit-lean-algos (runtime)",
+      "kind": "managed",
+      "required": true,
+      "url": "http://127.0.0.1:8100/health",
+      "depends_on": [],
+      "description": "Paper trading runtime Core's TradingRuntimeManager attaches to. Managed with an explicit NIBLIT_PAPER_STATE_FILE; paper backend, observe mode, live execution disabled (B14).",
+      "expected_instances": 1
+    },
+    {
+      "name": "qdrant",
+      "owner": "docker",
+      "kind": "external",
+      "required": false,
+      "url": "http://127.0.0.1:6333/healthz",
+      "depends_on": [],
+      "description": "Vector projection for retrieval. Never the source of truth.",
+      "expected_instances": 1
+    },
+    {
+      "name": "freqtrade",
+      "owner": "docker",
+      "kind": "external",
+      "required": false,
+      "url": "http://127.0.0.1:8080/api/v1/ping",
+      "depends_on": [],
+      "description": "DRY_RUN strategy runtime. Not an execution authority.",
+      "expected_instances": 1
+    },
+    {
+      "name": "ui_dev",
+      "owner": "niblit-ui (C: source of record)",
+      "kind": "external",
+      "required": false,
+      "url": "http://127.0.0.1:5180/",
+      "depends_on": [
+        "core"
+      ],
+      "description": "Desktop UI source of record served by Vite. Not a packaged release.",
+      "expected_instances": 1
+    },
+    {
+      "name": "local_model_mcp",
+      "owner": "integrations/local-model-mcp",
+      "kind": "managed",
+      "required": false,
+      "url": "http://127.0.0.1:8797/healthz",
+      "depends_on": [
+        "llama_cpp_8766",
+        "core"
+      ],
+      "description": "Local Model MCP edge on 8797. Needs llama.cpp on 8766 and Core on 8801. Refuses to start while its port is occupied.",
+      "expected_instances": 1
+    },
+    {
+      "name": "llama_cpp_8766",
+      "owner": "toolchains/llama.cpp",
+      "kind": "external",
+      "required": false,
+      "url": "http://127.0.0.1:8766/health",
+      "depends_on": [],
+      "description": "llama.cpp server for the Local Model MCP. Model must be loaded before 8797 is useful.",
+      "expected_instances": 1
+    },
+    {
+      "name": "mcs",
+      "owner": "worktrees/mcs-20261209",
+      "kind": "managed",
+      "required": false,
+      "url": "http://127.0.0.1:8798/mcs/health",
+      "depends_on": [
+        "core",
+        "cloud"
+      ],
+      "description": "Market Cognition System read-only views on 8798. /health and /mcs/health share one readiness check of the selected read-only market source (Core market desk by default, Cloud observation when selected); both return 503 market_source_unavailable when that source is unreachable. Starts after Core and Cloud.",
+      "expected_instances": 1
+    },
+    {
+      "name": "client_portal",
+      "owner": "repositories/Niblit modules/mobile_runtime_service.py",
+      "kind": "external",
+      "required": false,
+      "url": "http://127.0.0.1:8768/",
+      "depends_on": [
+        "mobile_gateway"
+      ],
+      "description": "Client Portal on 8768. It is a thread inside the mobile gateway process, not a separate process.",
+      "expected_instances": 1
+    },
+    {
+      "name": "mcp_gateway_gemini",
+      "owner": "repositories/Niblit modules/mcp_gateway_app.py",
+      "kind": "managed",
+      "required": false,
+      "url": "http://127.0.0.1:8795/healthz",
+      "depends_on": [
+        "core"
+      ],
+      "description": "Dedicated Gemini Collaborator MCP endpoint. OAuth principal is gemini.collaborator; Core remains authoritative for scopes, workspaces, tools and human approval.",
+      "expected_instances": 1
+    },
+    {
+      "name": "buffy_mcp",
+      "owner": "repositories/Niblit modules/mcp_gateway_app.py",
+      "kind": "managed",
+      "required": false,
+      "url": "http://127.0.0.1:8806/healthz",
+      "depends_on": [
+        "core"
+      ],
+      "description": "Dedicated Buffy beta-testing MCP endpoint on 8806 with profile buffy.agent: read-only runtime status, jailed desktop reads and helpers (list, read, search, multi-file read, metadata), the 10 read-only Desktop Commander tools, the bounded read-only live desktop view, and eight governed jailed desktop mutations that require the human operator's one-time Core approval with a diff preview and backups under runtime-state/buffy-backups. No approval scope, process execution or trading. Core remains authoritative.",
+      "expected_instances": 1
+    },
+    {
+      "name": "gordon_mcp",
+      "owner": "repositories/Niblit modules/mcp_gateway_app.py",
+      "kind": "managed",
+      "required": false,
+      "url": "http://127.0.0.1:8807/healthz",
+      "depends_on": [
+        "core"
+      ],
+      "description": "Dedicated Gordon Collaborator MCP endpoint on 8807 with profile gordon.collaborator. Single-principal profile; Core remains authoritative for scopes, workspaces, tools and human approval.",
+      "expected_instances": 1
+    },
+    {
+      "name": "memory_desk",
+      "owner": "repositories/Niblit modules/memory_laboratory",
+      "kind": "managed",
+      "required": true,
+      "expected_instances": 1,
+      "url": "http://127.0.0.1:8772/api/health",
+      "depends_on": [],
+      "description": "Local memory and admission desk on 8772. Core posts task admission and local-tutor calls here; the knowledge layer and the learning engine use it for retrieval."
+    }
+  ],
+  "core": {
+    "directory": "D:/NiblitAIOS/repositories/Niblit",
+    "module": "server:app",
+    "python": "python",
+    "secrets": {
+      "NIBLIT_TRADING_SERVICE_TOKEN": "trading-service.token",
+      "NIBLIT_CLOUD_EXECUTOR_TOKEN": "cloud-executor.token",
+      "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret",
+      "TAVILY_API_KEY": "tavily-api.key",
+      "EXA_API_KEY": "exa_api.key"
+    },
+    "host": "127.0.0.1",
+    "port": 8801,
+    "health_url": "http://127.0.0.1:8801/health",
+    "ready_timeout_seconds": 120,
+    "env_notes": {
+      "NIBLIT_SHARED_ADMISSION": "old value: unset (default 0); set to 1 on 2026-12-16 for Q2 Fix A durable chat admission audit"
+    },
+    "env": {
+      "NIBLIT_MT5_TERMINAL": "D:/NiblitAIOS/mt5-executor-portable/terminal64.exe",
+      "NIBLIT_MT5_KNOWN_ACCOUNTS": "[{\"login\":\"201150968\",\"server\":\"Headway-Real\",\"environment\":\"live\"},{\"login\":\"486129611\",\"server\":\"Exness-MT5Trial10\",\"environment\":\"demo\"}]",
+      "NIBLIT_SHARED_ADMISSION": "1",
+      "NIBLIT_TRADING_BACKEND": "paper",
+      "NIBLIT_DATA_DIR": "D:/NiblitAIOS/r21-data",
+      "NIBLIT_TRACE_JSONL": "D:/NiblitAIOS/r21-data/traces/core.jsonl",
+      "NIBLIT_CLOUD_SERVER_URL": "http://127.0.0.1:8791",
+      "NIBLIT_CLOUD_SERVER_PRIMARY_PORT": "8791",
+      "NIBLIT_API_PORT": "8801",
+      "NIBLIT_RUNTIME_SUPERVISOR_MANAGED": "1",
+      "NIBLIT_ALE_LOCAL_SAFE": "1",
+      "NIBLIT_NATIVE_LOCAL_TRANSPORT": "local_gguf",
+      "NIBLIT_MEMORY_LAB_ENABLED": "1",
+      "NIBLIT_MEMORY_LAB_ENV_FILE": "D:/NiblitAIOS/repositories/Niblit/.env.memory-laboratory",
+      "NIBLIT_MEMORY_LAB_LEDGER": "D:/NiblitAIOS/repositories/Niblit/runtime/memory-framework/ledger.sqlite3",
+      "NIBLIT_PERMISSION_FILE": "D:/NiblitAIOS/repositories/Niblit/runtime/memory-framework/permissions.json",
+      "NIBLIT_GUFF_IDENTITY_URL": "http://127.0.0.1:8791",
+      "NIBLIT_CONTROL_TRUSTED_HOSTS": "niblit.tail9bfde8.ts.net",
+      "NIBLIT_UI_ORIGINS": "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:4173,http://localhost:4173,tauri://localhost,http://tauri.localhost,https://tauri.localhost,https://niblit.local,https://niblit.tail9bfde8.ts.net:9443,http://127.0.0.1:5180,http://localhost:5180",
+      "NIBLIT_GGUF_MODEL_DIR": "D:/models",
+      "NIBLIT_DEFAULT_MODEL_ID": "qwen2.5-coder-3b",
+      "NIBLIT_NATIVE_MODEL_ID": "qwen2.5-coder-3b",
+      "NIBLIT_TOOL_LOOP_SINGLE_PASS": "1",
+      "NIBLIT_MT5_ADAPTER_URL": "http://127.0.0.1:8793",
+      "NIBLIT_TRADE_LIVE_SWITCH_FILE": "D:/NiblitAIOS/runtime/trading-desk/trade-live-switch.json",
+      "NIBLIT_MT5_DEMO_DELIVERY_ENABLED": "1",
+      "NIBLIT_LEAN_ANALYSIS_URL": "http://127.0.0.1:8792",
+      "NIBLIT_LEAN_ALGOS_ROOT": "D:/NiblitAIOS/repositories/niblit-lean-algos",
+      "NIBLIT_FREQTRADE_API_URL": "http://127.0.0.1:8080",
+      "NIBLIT_FREQTRADE_CONFIG": "D:/NiblitAIOS/data/freqtrade/user_data/config.json",
+      "NIBLIT_WORKSPACE_ROOT": "D:/NiblitAIOS/workspace",
+      "NIBLIT_BOUNTYFORGE_ROOT": "D:/BountyForge/bountyforge-0.2.0-windows",
+      "NIBLIT_EXTERNAL_ISSUER": "https://niblit.tail9bfde8.ts.net:10004",
+      "NIBLIT_EXTERNAL_JWT_SECRET_FILE": "D:/NiblitAIOS/secrets/external-jwt.secret",
+      "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+      "NIBLIT_EXTERNAL_RESOURCE_URL": "https://niblit.tail9bfde8.ts.net:10004"
+    }
+  },
+  "mcp_gateway": {
+    "description": "Inbound MCP gateway (Streamable HTTP) for ChatGPT and Freebuff. A transport over Core's /v1/external boundary: it owns no capability logic and never executes anything itself. Loopback only; starts fail-closed when no external identity signing key is configured.",
+    "directory": "D:/NiblitAIOS/repositories/Niblit",
+    "module": "modules.mcp_gateway_app:app",
+    "python": "python",
+    "host": "127.0.0.1",
+    "port": 8794,
+    "health_url": "http://127.0.0.1:8794/healthz",
+    "ready_timeout_seconds": 60,
+    "secrets": {
+      "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+    },
+    "env": {
+      "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
+      "NIBLIT_EXTERNAL_ISSUER": "https://niblit.tail9bfde8.ts.net:10000",
+      "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+      "NIBLIT_EXTERNAL_RESOURCE_URL": "https://niblit.tail9bfde8.ts.net:10000",
+      "NIBLIT_EXTERNAL_CORE_ISSUER": "https://niblit.tail9bfde8.ts.net:10004",
+      "NIBLIT_MCP_CLIENT_PROFILE": "chatgpt.user",
+      "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret"
+    }
+  },
+  "mobile_gateway": {
+    "directory": "D:/NiblitAIOS/repositories/Niblit",
+    "entrypoint": "scripts/mobile-gateway-supervisor.py",
+    "python": "C:/Python314/python.exe",
+    "port": 8214,
+    "host": "127.0.0.1",
+    "health_url": "http://127.0.0.1:8214/mobile/health",
+    "ready_timeout_seconds": 60,
+    "required_env_files": [
+      "NIBLIT_PORTAL_DB_PATH"
     ],
-    "reserved_ports": [
-        {
-            "port": 8799,
-            "status": "unused",
-            "reason": "No Niblit service uses this port. modules/remote_activation_preflight.py asserts that no listener exists. Do not assign it without a reviewed change."
-        }
+    "env": {
+      "NIBLIT_MOBILE_GATEWAY_AUTOSTART": "1",
+      "NIBLIT_API_PORT": "8801",
+      "NIBLIT_PORTAL_DB_PATH": "D:/NiblitAIOS/data/client-portal/session.sqlite3",
+      "NIBLIT_CLOUD_SERVER_URL": "http://127.0.0.1:8791",
+      "NIBLIT_MOBILE_APK_PATH": "D:/NiblitAIOS/releases/mobile/NiblitAIOS-Android-v0.5.1-r49-debug.apk"
+    }
+  },
+  "mcp_gateway_gemini": {
+    "description": "Dedicated Gemini Collaborator MCP gateway (Streamable HTTP), using Core governed external identity with the gemini.collaborator principal.",
+    "directory": "D:/NiblitAIOS/repositories/Niblit",
+    "module": "gemini_edge_app:app",
+    "python": "D:/NiblitAIOS/integrations/niblit-gemini-mcp/.venv/Scripts/python.exe",
+    "host": "127.0.0.1",
+    "port": 8795,
+    "health_url": "http://127.0.0.1:8795/healthz",
+    "ready_timeout_seconds": 60,
+    "secrets": {
+      "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+    },
+    "env": {
+      "PYTHONPATH": "D:/NiblitAIOS/integrations/niblit-gemini-mcp;D:/NiblitAIOS/repositories/Niblit",
+      "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
+      "NIBLIT_EXTERNAL_JWT_SECRET_FILE": "D:/NiblitAIOS/secrets/external-jwt.secret",
+      "NIBLIT_EXTERNAL_ISSUER": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:8443",
+      "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+      "NIBLIT_EXTERNAL_RESOURCE_URL": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:8443",
+      "NIBLIT_EXTERNAL_CORE_ISSUER": "https://niblit.tail9bfde8.ts.net:10004",
+      "NIBLIT_MCP_CLIENT_PROFILE": "gemini.collaborator",
+      "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
+      "NIBLIT_MCP_ALLOWED_HOSTS": "niblit.tail9bfde8.ts.net:*,win-vi96ovqi4i6.tail9bfde8.ts.net:*",
+      "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "gemini.collaborator"
+    }
+  },
+  "buffy_mcp": {
+    "description": "Dedicated Buffy beta-testing MCP gateway (Streamable HTTP) on 8806 with profile buffy.agent. Read-only runtime status, jailed desktop reads and helpers, 10 read-only Desktop Commander tools, bounded read-only live desktop view, and eight governed jailed desktop mutations requiring Core one-time operator approval with diff preview and backups; every call audited. No approval scope, process execution or trading.",
+    "directory": "D:/NiblitAIOS/repositories/Niblit",
+    "module": "modules.mcp_gateway_app:app",
+    "python": "python",
+    "host": "127.0.0.1",
+    "port": 8806,
+    "health_url": "http://127.0.0.1:8806/healthz",
+    "ready_timeout_seconds": 60,
+    "secrets": {
+      "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+    },
+    "env": {
+      "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
+      "NIBLIT_CORE_AUDIT_DIR": "D:/NiblitAIOS/r21-data",
+      "NIBLIT_MCP_HOST": "127.0.0.1",
+      "NIBLIT_MCP_PORT": "8806",
+      "NIBLIT_MCP_PATH": "/mcp",
+      "NIBLIT_MCP_CLIENT_PROFILE": "buffy.agent",
+      "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "buffy.agent",
+      "NIBLIT_EXTERNAL_ISSUER": "https://niblit.tail9bfde8.ts.net:10006",
+      "NIBLIT_EXTERNAL_RESOURCE_URL": "https://niblit.tail9bfde8.ts.net:10006",
+      "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+      "NIBLIT_EXTERNAL_CORE_ISSUER": "https://niblit.tail9bfde8.ts.net:10004",
+      "NIBLIT_EXTERNAL_JWT_SECRET_FILE": "D:/NiblitAIOS/secrets/external-jwt.secret",
+      "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
+      "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/buffy-mcp",
+      "NIBLIT_NDC_LIVE_PROXY_ORIGIN": "http://127.0.0.1:5180"
+    }
+  },
+  "gordon_mcp": {
+    "description": "Dedicated Gordon Collaborator MCP gateway (Streamable HTTP) on 8807 with profile gordon.collaborator. Single-principal profile; Core remains authoritative for scopes, workspaces, tools and human approval.",
+    "directory": "D:/NiblitAIOS/repositories/Niblit",
+    "module": "modules.mcp_gateway_app:app",
+    "python": "python",
+    "host": "127.0.0.1",
+    "port": 8807,
+    "health_url": "http://127.0.0.1:8807/healthz",
+    "ready_timeout_seconds": 60,
+    "secrets": {
+      "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+    },
+    "env": {
+      "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
+      "NIBLIT_MCP_HOST": "127.0.0.1",
+      "NIBLIT_MCP_PORT": "8807",
+      "NIBLIT_MCP_PATH": "/mcp",
+      "NIBLIT_MCP_CLIENT_PROFILE": "gordon.collaborator",
+      "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "gordon.collaborator",
+      "NIBLIT_EXTERNAL_ISSUER": "https://niblit.tail9bfde8.ts.net:10007",
+      "NIBLIT_EXTERNAL_RESOURCE_URL": "https://niblit.tail9bfde8.ts.net:10007",
+      "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+      "NIBLIT_EXTERNAL_CORE_ISSUER": "https://niblit.tail9bfde8.ts.net:10004",
+      "NIBLIT_EXTERNAL_JWT_SECRET_FILE": "D:/NiblitAIOS/secrets/external-jwt.secret",
+      "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
+      "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/gordon-mcp"
+    }
+  },
+  "desktop_commander": {
+    "description": "Niblit Desktop Commander API and MCP surface on port 8796.",
+    "directory": "D:/NiblitAIOS/repositories/niblit-desktop-commander",
+    "entrypoint": "ndc_serve_8796.py",
+    "python": "D:/NiblitAIOS/repositories/niblit-desktop-commander/.venv/Scripts/python.exe",
+    "host": "127.0.0.1",
+    "port": 8796,
+    "health_url": "http://127.0.0.1:8796/healthz",
+    "ready_timeout_seconds": 30
+  },
+  "local_model_mcp": {
+    "description": "Local Model MCP edge on 8797. Start command matches integrations/local-model-mcp/Start-Local-Model-MCP.ps1.",
+    "directory": "D:/NiblitAIOS/integrations/local-model-mcp",
+    "module": "local_model_edge_app:app",
+    "python": "C:/Python314/python.exe",
+    "host": "127.0.0.1",
+    "port": 8797,
+    "health_url": "http://127.0.0.1:8797/healthz",
+    "ready_timeout_seconds": 90,
+    "secrets": {
+      "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+    },
+    "env": {
+      "PYTHONPATH": "D:/NiblitAIOS/integrations/local-model-mcp;D:/NiblitAIOS/integrations/niblit-gemini-mcp;D:/NiblitAIOS/repositories/Niblit",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
+      "NIBLIT_MCP_HOST": "127.0.0.1",
+      "NIBLIT_MCP_PORT": "8797",
+      "NIBLIT_MCP_PATH": "/mcp",
+      "NIBLIT_EXTERNAL_ISSUER": "http://127.0.0.1:8797",
+      "NIBLIT_EXTERNAL_RESOURCE_URL": "http://127.0.0.1:8797",
+      "NIBLIT_EXTERNAL_CORE_ISSUER": "http://127.0.0.1:8794",
+      "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+      "NIBLIT_EXTERNAL_OAUTH": "on",
+      "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "localmodel.agent",
+      "NIBLIT_MCP_CLIENT_PROFILE": "localmodel.agent",
+      "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
+      "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/local-model-mcp",
+      "NIBLIT_TRADING_BACKEND": "paper"
+    }
+  },
+  "mcs": {
+    "description": "Market Cognition System (read-only market views). Start command matches the running 8798 process: uvicorn app.main:app in the mcs worktree.",
+    "directory": "D:/NiblitAIOS/worktrees/mcs-20261209",
+    "module": "app.main:app",
+    "python": "C:/Python314/python.exe",
+    "host": "127.0.0.1",
+    "port": 8798,
+    "health_url": "http://127.0.0.1:8798/mcs/health",
+    "ready_timeout_seconds": 120
+  },
+  "client_portal": {
+    "description": "Client Portal on 8768, served by the same process as the mobile gateway (portal thread). It has no separate start command.",
+    "directory": "D:/NiblitAIOS/repositories/Niblit",
+    "started_by": "mobile_gateway",
+    "host": "127.0.0.1",
+    "port": 8768,
+    "health_url": "http://127.0.0.1:8768/",
+    "ready_timeout_seconds": 60
+  },
+  "ui_dev": {
+    "description": "Vite dev server for niblit-ui. Dev server only; the stack script starts it only with -WithUiDevServer.",
+    "directory": "D:/NiblitAIOS/repositories/niblit-ui",
+    "command": "npm.cmd",
+    "arguments": [
+      "run",
+      "dev",
+      "--",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "5180"
     ],
-    "cloud": {
-        "directory": "D:/NiblitAIOS/repositories/niblit-cloud-server",
-        "python": "D:/NiblitAIOS/runtime/cloud/venv/Scripts/python.exe",
-        "port": 8791,
-        "health_url": "http://127.0.0.1:8791/health",
-        "ready_timeout_seconds": 300,
-        "secrets": {
-            "NIBLIT_TRADING_SERVICE_TOKEN": "trading-service.token",
-            "NIBLIT_CLOUD_EXECUTOR_TOKEN": "cloud-executor.token",
-            "NIBLIT_PGVECTOR_DSN": "pgvector.dsn"
-        },
-        "required_env_files": [
-            "NIBLIT_LLAMA_SERVER_BIN",
-            "NIBLIT_LLAMA_RUNTIME_MANIFEST"
-        ],
-        "env": {
-            "NIBLIT_DEPLOYMENT_PROFILE": "native-windows-vulkan",
-            "NIBLIT_CLOUD_INFERENCE_BACKEND": "llama_server",
-            "NIBLIT_LLAMA_SERVER_BIN": "D:/NiblitAIOS/toolchains/llama.cpp/build/bin/Release/llama-server.exe",
-            "NIBLIT_LLAMA_RUNTIME_MANIFEST": "D:/NiblitAIOS/repositories/niblit-cloud-server/config/llama-runtime.windows.json",
-            "NIBLIT_GGUF_MODEL_DIR": "D:/models",
-            "NIBLIT_MODEL_MANIFEST_DIR": "D:/NiblitAIOS/runtime/cloud/manifests",
-            "NIBLIT_MODEL_MANIFEST_REQUIRED": "1",
-            "NIBLIT_LLAMA_SERVER_NGL": "-1",
-            "NIBLIT_LLAMA_SERVER_READY_TIMEOUT": "300",
-            "NIBLIT_LLAMA_SERVER_TIMEOUT": "180",
-            "NIBLIT_CLOUD_BIND_HOST": "127.0.0.1",
-            "NIBLIT_PORT": "8791",
-            "NIBLIT_LIVE_MT5_DATA_PATH": "C:/Users/Riyaad/AppData/Roaming/MetaQuotes/Terminal/d0e8209f77c8cf37ad8bf550e51ff075",
-            "NIBLIT_DEFAULT_MODEL_ID": "qwen2.5-coder-3b"
-        },
-        "module": "app.main:app",
-        "host": "127.0.0.1"
+    "host": "127.0.0.1",
+    "port": 5180,
+    "health_url": "http://127.0.0.1:5180/",
+    "ready_timeout_seconds": 180,
+    "env": {
+      "NIBLIT_UI_PORT": "5180"
+    }
+  },
+  "memory_desk": {
+    "description": "Local memory control desk and admission service on 8772.",
+    "directory": "D:/NiblitAIOS/repositories/Niblit",
+    "entrypoint": "scripts/run-memory-desk.py",
+    "python": "C:/Python314/python.exe",
+    "host": "127.0.0.1",
+    "port": 8772,
+    "health_url": "http://127.0.0.1:8772/api/health",
+    "ready_timeout_seconds": 90
+  },
+  "host_prerequisites": [
+    {
+      "name": "postgresql",
+      "host": "127.0.0.1",
+      "port": 5432,
+      "required_by": [
+        "cloud"
+      ],
+      "description": "Host PostgreSQL. Not a Niblit service: Docker Desktop owns the container."
     },
-    "lean": {
-        "description": "Deterministic quantitative analysis service (niblit.lean-analysis/1). Computes features and rule signals; never touches a broker. Source of record is the C: niblit-lean-algos repository, the only copy.",
-        "directory": "D:/NiblitAIOS/repositories/niblit-lean-algos",
-        "entrypoint": "niblit_lean_algos.analysis.api:app",
-        "python": "python",
-        "module": "niblit_lean_algos.analysis.api:app",
-        "host": "127.0.0.1",
-        "port": 8792,
-        "health_url": "http://127.0.0.1:8792/healthz",
-        "ready_timeout_seconds": 60,
-        "env": {
-            "NIBLIT_LEAN_SERVICE_TOKEN": ""
+    {
+      "name": "pgbouncer",
+      "host": "127.0.0.1",
+      "port": 6432,
+      "required_by": [
+        "cloud"
+      ],
+      "description": "Host PgBouncer connection pool in front of PostgreSQL. Not a Niblit service."
+    }
+  ],
+  "vps_mcp": {
+    "description": "VPS edge MCP backends on ports 8802-8805. Transport only. The two runtime files are generated from this section by scripts/generate-vps-mcp-runtime.py; never edit them by hand.",
+    "owner": "scripts/Watch-Niblit-VPS-MCP-Backends.ps1 under the Niblit-VPS-MCP-Backend-Watchdog task",
+    "primary": {
+      "revision": "niblit-vps-mcp-primary-1",
+      "description": "Dedicated VPS-primary MCP edge backends. Transport only; all capability authorization, task lifecycle, approvals and audit remain in Niblit Core on the PC.",
+      "state_directory": "D:/NiblitAIOS/runtime-state/vps-mcp-primary",
+      "logs_directory": "D:/NiblitAIOS/r22-logs/vps-mcp-primary",
+      "dependencies": [
+        {
+          "name": "core",
+          "kind": "external",
+          "required": true,
+          "url": "http://127.0.0.1:8801/health",
+          "depends_on": []
+        },
+        {
+          "name": "mcp_gateway_vps_chatgpt",
+          "kind": "managed",
+          "required": true,
+          "url": "http://127.0.0.1:8802/healthz",
+          "depends_on": [
+            "core"
+          ]
+        },
+        {
+          "name": "mcp_gateway_vps_gemini",
+          "kind": "managed",
+          "required": true,
+          "url": "http://127.0.0.1:8803/healthz",
+          "depends_on": [
+            "core"
+          ]
         }
-    },
-    "lean_trading_runtime": {
-        "description": "Paper trading runtime (niblit-lean-algos main.py). Owns the 8100 API and the paper account; never places live orders. Supervised here so one process owns it and Core attaches instead of spawning a duplicate. NIBLIT_PAPER_STATE_FILE is mandatory: without it the runtime falls back to the repository's legacy paper_state.json, which it refuses by design (B14).",
-        "directory": "D:/NiblitAIOS/repositories/niblit-lean-algos",
-        "entrypoint": "main.py",
-        "python": "python",
-        "host": "127.0.0.1",
-        "port": 8100,
-        "health_url": "http://127.0.0.1:8100/health",
-        "ready_timeout_seconds": 120,
-        "required_files": [
-            "manager.py",
-            "api/trading_api.py"
-        ],
-        "env": {
-            "NIBLIT_TRADING_API_PORT": "8100",
-            "NIBLIT_TRADING_BACKEND": "paper",
-            "NIBLIT_TRADING_MODE": "observe",
-            "NIBLIT_MARKET_DATA_PROVIDER": "mock",
-            "NIBLIT_PAPER_STATE_FILE": "D:/NiblitAIOS/data/paper/account.json",
-            "NIBLIT_TRADING_CONTROL_FILE": "D:/NiblitAIOS/data/paper/control.json",
-            "NIBLIT_EXECUTION_DB": "D:/NiblitAIOS/data/paper/executions.sqlite",
-            "NIBLIT_REPLAY_STATE_FILE": "D:/NiblitAIOS/data/paper/replay.json"
-        }
-    },
-    "mt5_adapter": {
-        "description": "Isolated official MetaTrader5 bridge. Requires the Python 3.10 mt5-adapter venv because Core runs 3.14, which has no MetaTrader5 wheel.",
-        "directory": "D:/NiblitAIOS/repositories/Niblit",
-        "entrypoint": "services/mt5_adapter/app.py",
-        "python": "D:/NiblitAIOS/toolchains/mt5-adapter/Scripts/python.exe",
-        "port": 8793,
-        "health_url": "http://127.0.0.1:8793/health",
-        "env": {
-            "NIBLIT_MT5_ADAPTER_PORT": "8793",
-            "NIBLIT_MT5_ADAPTER_STATE": "D:/NiblitAIOS/r24-evidence/mt5-adapter",
-            "NIBLIT_MT5_MAX_MARKET_VOLUME": "0.05",
-            "NIBLIT_MT5_TERMINAL": "D:/NiblitAIOS/mt5-executor-portable/terminal64.exe"
-        }
-    },
-    "dependencies": [
-        {
-            "name": "cloud",
-            "owner": "niblit-cloud-server",
-            "kind": "managed",
-            "required": true,
-            "url": "http://127.0.0.1:8791/health",
-            "depends_on": [],
-            "description": "GGUF inference, model registry and the advisory reasoning edge.",
-            "expected_instances": 1
-        },
-        {
-            "name": "lean",
-            "owner": "niblit-lean-algos (analysis)",
-            "kind": "managed",
-            "required": true,
-            "url": "http://127.0.0.1:8792/healthz",
-            "depends_on": [],
-            "description": "Deterministic quantitative analysis. First-class: Core attaches its evidence to decisions.",
-            "expected_instances": 1
-        },
-        {
-            "name": "core",
-            "owner": "repositories/Niblit",
-            "kind": "managed",
-            "required": true,
-            "url": "http://127.0.0.1:8801/health",
-            "depends_on": [
-                "cloud",
-                "lean",
-                "lean_trading_runtime"
-            ],
-            "description": "Identity, policy, task orchestration, tools, memory admission, trading risk.",
-            "expected_instances": 1
-        },
-        {
-            "name": "mobile_gateway",
-            "owner": "niblit",
-            "kind": "managed",
-            "required": true,
-            "url": "http://127.0.0.1:8214/mobile/health",
-            "depends_on": [
-                "core"
-            ],
-            "description": "Private authenticated Android and Client Portal gateway.",
-            "expected_instances": 1
-        },
-        {
-            "name": "mcp_gateway",
-            "owner": "repositories/Niblit modules/mcp_gateway_app.py",
-            "kind": "managed",
-            "required": false,
-            "url": "http://127.0.0.1:8794/healthz",
-            "depends_on": [
-                "core"
-            ],
-            "description": "Inbound MCP gateway. External clients authenticate here; every tool call is forwarded to Core's governed /v1/external boundary. Unpublish or stop it to disconnect external clients.",
-            "expected_instances": 1
-        },
-        {
-            "name": "desktop_commander",
-            "owner": "repositories/niblit-desktop-commander",
-            "kind": "managed",
-            "required": false,
-            "url": "http://127.0.0.1:8796/healthz",
-            "depends_on": [],
-            "description": "Local Niblit Desktop Commander console and MCP surface on port 8796.",
-            "expected_instances": 1
-        },
-        {
-            "name": "mt5_adapter",
-            "owner": "repositories/Niblit services/mt5_adapter",
-            "kind": "external",
-            "required": false,
-            "url": "http://127.0.0.1:8793/health",
-            "depends_on": [],
-            "description": "Official MetaTrader5 bridge (Python 3.10 venv). DEMO only; operator starts it because the terminal must be logged in.",
-            "expected_instances": 1
-        },
-        {
-            "name": "lean_trading_runtime",
-            "owner": "niblit-lean-algos (runtime)",
-            "kind": "managed",
-            "required": true,
-            "url": "http://127.0.0.1:8100/health",
-            "depends_on": [],
-            "description": "Paper trading runtime Core's TradingRuntimeManager attaches to. Managed with an explicit NIBLIT_PAPER_STATE_FILE; paper backend, observe mode, live execution disabled (B14).",
-            "expected_instances": 1
-        },
-        {
-            "name": "qdrant",
-            "owner": "docker",
-            "kind": "external",
-            "required": false,
-            "url": "http://127.0.0.1:6333/healthz",
-            "depends_on": [],
-            "description": "Vector projection for retrieval. Never the source of truth.",
-            "expected_instances": 1
-        },
-        {
-            "name": "freqtrade",
-            "owner": "docker",
-            "kind": "external",
-            "required": false,
-            "url": "http://127.0.0.1:8080/api/v1/ping",
-            "depends_on": [],
-            "description": "DRY_RUN strategy runtime. Not an execution authority.",
-            "expected_instances": 1
-        },
-        {
-            "name": "ui_dev",
-            "owner": "niblit-ui (C: source of record)",
-            "kind": "external",
-            "required": false,
-            "url": "http://127.0.0.1:5180/",
-            "depends_on": [
-                "core"
-            ],
-            "description": "Desktop UI source of record served by Vite. Not a packaged release.",
-            "expected_instances": 1
-        },
-        {
-            "name": "local_model_mcp",
-            "owner": "integrations/local-model-mcp",
-            "kind": "managed",
-            "required": false,
-            "url": "http://127.0.0.1:8797/healthz",
-            "depends_on": [
-                "llama_cpp_8766",
-                "core"
-            ],
-            "description": "Local Model MCP edge on 8797. Needs llama.cpp on 8766 and Core on 8801. Refuses to start while its port is occupied.",
-            "expected_instances": 1
-        },
-        {
-            "name": "llama_cpp_8766",
-            "owner": "toolchains/llama.cpp",
-            "kind": "external",
-            "required": false,
-            "url": "http://127.0.0.1:8766/health",
-            "depends_on": [],
-            "description": "llama.cpp server for the Local Model MCP. Model must be loaded before 8797 is useful.",
-            "expected_instances": 1
-        },
-        {
-            "name": "mcs",
-            "owner": "worktrees/mcs-20261209",
-            "kind": "managed",
-            "required": false,
-            "url": "http://127.0.0.1:8798/mcs/health",
-            "depends_on": [],
-            "description": "Market Cognition System read-only views on 8798. /health reports 503 default_model_unavailable; /mcs/health is the readiness route.",
-            "expected_instances": 1
-        },
-        {
-            "name": "client_portal",
-            "owner": "repositories/Niblit modules/mobile_runtime_service.py",
-            "kind": "external",
-            "required": false,
-            "url": "http://127.0.0.1:8768/",
-            "depends_on": [
-                "mobile_gateway"
-            ],
-            "description": "Client Portal on 8768. It is a thread inside the mobile gateway process, not a separate process.",
-            "expected_instances": 1
-        },
-        {
-            "name": "mcp_gateway_gemini",
-            "owner": "repositories/Niblit modules/mcp_gateway_app.py",
-            "kind": "managed",
-            "required": false,
-            "url": "http://127.0.0.1:8795/healthz",
-            "depends_on": [
-                "core"
-            ],
-            "description": "Dedicated Gemini Collaborator MCP endpoint. OAuth principal is gemini.collaborator; Core remains authoritative for scopes, workspaces, tools and human approval.",
-            "expected_instances": 1
-        },
-        {
-            "name": "memory_desk",
-            "owner": "repositories/Niblit modules/memory_laboratory",
-            "kind": "managed",
-            "required": true,
-            "expected_instances": 1,
-            "url": "http://127.0.0.1:8772/api/health",
-            "depends_on": [],
-            "description": "Local memory and admission desk on 8772. Core posts task admission and local-tutor calls here; the knowledge layer and the learning engine use it for retrieval."
-        }
-    ],
-    "core": {
-        "directory": "D:/NiblitAIOS/repositories/Niblit",
-        "module": "server:app",
-        "python": "python",
-        "secrets": {
-            "NIBLIT_TRADING_SERVICE_TOKEN": "trading-service.token",
-            "NIBLIT_CLOUD_EXECUTOR_TOKEN": "cloud-executor.token",
-            "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
-        },
-        "host": "127.0.0.1",
-        "port": 8801,
-        "health_url": "http://127.0.0.1:8801/health",
-        "ready_timeout_seconds": 120,
-        "env": {
-            "NIBLIT_DATA_DIR": "D:/NiblitAIOS/r21-data",
-            "NIBLIT_TRACE_JSONL": "D:/NiblitAIOS/r21-data/traces/core.jsonl",
-            "NIBLIT_CLOUD_SERVER_URL": "http://127.0.0.1:8791",
-            "NIBLIT_CLOUD_SERVER_PRIMARY_PORT": "8791",
-            "NIBLIT_API_PORT": "8801",
-            "NIBLIT_RUNTIME_SUPERVISOR_MANAGED": "1",
-            "NIBLIT_ALE_LOCAL_SAFE": "1",
-            "NIBLIT_NATIVE_LOCAL_TRANSPORT": "local_gguf",
-            "NIBLIT_MEMORY_LAB_ENABLED": "1",
-            "NIBLIT_MEMORY_LAB_ENV_FILE": "D:/NiblitAIOS/repositories/Niblit/.env.memory-laboratory",
-            "NIBLIT_MEMORY_LAB_LEDGER": "D:/NiblitAIOS/repositories/Niblit/runtime/memory-framework/ledger.sqlite3",
-            "NIBLIT_PERMISSION_FILE": "D:/NiblitAIOS/repositories/Niblit/runtime/memory-framework/permissions.json",
-            "NIBLIT_GUFF_IDENTITY_URL": "http://127.0.0.1:8791",
-            "NIBLIT_CONTROL_TRUSTED_HOSTS": "niblit.tail9bfde8.ts.net",
-            "NIBLIT_UI_ORIGINS": "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:4173,http://localhost:4173,tauri://localhost,http://tauri.localhost,https://tauri.localhost,https://niblit.local,https://niblit.tail9bfde8.ts.net:9443,http://127.0.0.1:5180,http://localhost:5180",
-            "NIBLIT_GGUF_MODEL_DIR": "D:/models",
-            "NIBLIT_DEFAULT_MODEL_ID": "qwen2.5-coder-3b",
-            "NIBLIT_NATIVE_MODEL_ID": "qwen2.5-coder-3b",
-            "NIBLIT_TOOL_LOOP_SINGLE_PASS": "1",
-            "NIBLIT_MT5_ADAPTER_URL": "http://127.0.0.1:8793",
-            "NIBLIT_MT5_DEMO_DELIVERY_ENABLED": "1",
-            "NIBLIT_LEAN_ANALYSIS_URL": "http://127.0.0.1:8792",
-            "NIBLIT_LEAN_ALGOS_ROOT": "D:/NiblitAIOS/repositories/niblit-lean-algos",
-            "NIBLIT_FREQTRADE_API_URL": "http://127.0.0.1:8080",
-            "NIBLIT_FREQTRADE_CONFIG": "D:/NiblitAIOS/data/freqtrade/user_data/config.json",
-            "NIBLIT_WORKSPACE_ROOT": "D:/NiblitAIOS/workspace",
-            "NIBLIT_EXTERNAL_ISSUER": "https://mentor-pensions-assumption-java.trycloudflare.com",
-            "NIBLIT_EXTERNAL_JWT_SECRET_FILE": "D:/NiblitAIOS/secrets/external-jwt.secret",
-            "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
-            "NIBLIT_EXTERNAL_RESOURCE_URL": "https://mentor-pensions-assumption-java.trycloudflare.com"
-        }
-    },
-    "mcp_gateway": {
-        "description": "Inbound MCP gateway (Streamable HTTP) for ChatGPT and Freebuff. A transport over Core's /v1/external boundary: it owns no capability logic and never executes anything itself. Loopback only; starts fail-closed when no external identity signing key is configured.",
+      ],
+      "mcp_gateway_vps_chatgpt": {
+        "description": "VPS-primary ChatGPT MCP backend; Core remains the sole authority.",
         "directory": "D:/NiblitAIOS/repositories/Niblit",
         "module": "modules.mcp_gateway_app:app",
-        "python": "python",
+        "python": "C:/Python314/python.exe",
         "host": "127.0.0.1",
-        "port": 8794,
-        "health_url": "http://127.0.0.1:8794/healthz",
+        "port": 8802,
+        "health_url": "http://127.0.0.1:8802/healthz",
         "ready_timeout_seconds": 60,
         "secrets": {
-            "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+          "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
         },
         "env": {
-            "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
-            "NIBLIT_EXTERNAL_ISSUER": "https://niblit.tail9bfde8.ts.net:10000",
-            "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
-            "NIBLIT_EXTERNAL_RESOURCE_URL": "https://niblit.tail9bfde8.ts.net:10000",
-            "NIBLIT_EXTERNAL_CORE_ISSUER": "https://mentor-pensions-assumption-java.trycloudflare.com",
-            "NIBLIT_MCP_CLIENT_PROFILE": "chatgpt.user",
-            "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret"
+          "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
+          "NIBLIT_MCP_HOST": "127.0.0.1",
+          "NIBLIT_MCP_ALLOWED_HOSTS": "niblit.tail9bfde8.ts.net:*",
+          "NIBLIT_MCP_PATH": "/mcp",
+          "NIBLIT_MCP_CLIENT_PROFILE": "chatgpt.user",
+          "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "chatgpt.user",
+          "NIBLIT_EXTERNAL_ISSUER": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:10000",
+          "NIBLIT_EXTERNAL_RESOURCE_URL": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:10000",
+          "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+          "NIBLIT_EXTERNAL_CORE_ISSUER": "https://niblit.tail9bfde8.ts.net:10004",
+          "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
+          "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/mcp-vps-primary-chatgpt"
         }
-    },
-    "mobile_gateway": {
+      },
+      "mcp_gateway_vps_gemini": {
+        "description": "VPS-primary Gemini MCP backend; least-privilege Gemini profile; Core remains the sole authority.",
         "directory": "D:/NiblitAIOS/repositories/Niblit",
-        "entrypoint": "scripts/mobile-gateway-supervisor.py",
+        "module": "modules.mcp_gateway_app:app",
         "python": "C:/Python314/python.exe",
-        "port": 8214,
         "host": "127.0.0.1",
-        "health_url": "http://127.0.0.1:8214/mobile/health",
-        "ready_timeout_seconds": 60,
-        "required_env_files": [
-            "NIBLIT_PORTAL_DB_PATH"
-        ],
-        "env": {
-            "NIBLIT_MOBILE_GATEWAY_AUTOSTART": "1",
-            "NIBLIT_API_PORT": "8801",
-            "NIBLIT_PORTAL_DB_PATH": "D:/NiblitAIOS/data/client-portal/session.sqlite3",
-            "NIBLIT_CLOUD_SERVER_URL": "http://127.0.0.1:8791",
-            "NIBLIT_MOBILE_APK_PATH": "D:/NiblitAIOS/releases/mobile/NiblitAIOS-Android-v0.5.1-r49-debug.apk"
-        }
-    },
-    "mcp_gateway_gemini": {
-        "description": "Dedicated Gemini Collaborator MCP gateway (Streamable HTTP), using Core governed external identity with the gemini.collaborator principal.",
-        "directory": "D:/NiblitAIOS/repositories/Niblit",
-        "module": "gemini_edge_app:app",
-        "python": "D:/NiblitAIOS/integrations/niblit-gemini-mcp/.venv/Scripts/python.exe",
-        "host": "127.0.0.1",
-        "port": 8795,
-        "health_url": "http://127.0.0.1:8795/healthz",
+        "port": 8803,
+        "health_url": "http://127.0.0.1:8803/healthz",
         "ready_timeout_seconds": 60,
         "secrets": {
-            "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+          "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
         },
         "env": {
-            "PYTHONPATH": "D:/NiblitAIOS/integrations/niblit-gemini-mcp;D:/NiblitAIOS/repositories/Niblit",
-            "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
-            "NIBLIT_EXTERNAL_JWT_SECRET_FILE": "D:/NiblitAIOS/secrets/external-jwt.secret",
-            "NIBLIT_EXTERNAL_ISSUER": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:8443",
-            "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
-            "NIBLIT_EXTERNAL_RESOURCE_URL": "https://niblit.tail9bfde8.ts.net:10002",
-            "NIBLIT_EXTERNAL_CORE_ISSUER": "https://mentor-pensions-assumption-java.trycloudflare.com",
-            "NIBLIT_MCP_CLIENT_PROFILE": "gemini.collaborator",
-            "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
-            "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "gemini.collaborator"
+          "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
+          "NIBLIT_MCP_HOST": "127.0.0.1",
+          "NIBLIT_MCP_ALLOWED_HOSTS": "niblit.tail9bfde8.ts.net:*",
+          "NIBLIT_MCP_PATH": "/mcp",
+          "NIBLIT_MCP_CLIENT_PROFILE": "gemini.collaborator",
+          "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "gemini.collaborator",
+          "NIBLIT_EXTERNAL_ISSUER": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:8443",
+          "NIBLIT_EXTERNAL_RESOURCE_URL": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:8443",
+          "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+          "NIBLIT_EXTERNAL_CORE_ISSUER": "https://niblit.tail9bfde8.ts.net:10004",
+          "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
+          "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/mcp-vps-primary-gemini"
         }
+      }
     },
-    "desktop_commander": {
-        "description": "Niblit Desktop Commander API and MCP surface on port 8796.",
-        "directory": "D:/NiblitAIOS/repositories/niblit-desktop-commander",
-        "entrypoint": "ndc_serve_8796.py",
-        "python": "D:/NiblitAIOS/repositories/niblit-desktop-commander/.venv/Scripts/python.exe",
-        "host": "127.0.0.1",
-        "port": 8796,
-        "health_url": "http://127.0.0.1:8796/healthz",
-        "ready_timeout_seconds": 30
-    },
-    "local_model_mcp": {
-        "description": "Local Model MCP edge on 8797. Start command matches integrations/local-model-mcp/Start-Local-Model-MCP.ps1.",
-        "directory": "D:/NiblitAIOS/integrations/local-model-mcp",
-        "module": "local_model_edge_app:app",
-        "python": "C:/Python314/python.exe",
-        "host": "127.0.0.1",
-        "port": 8797,
-        "health_url": "http://127.0.0.1:8797/healthz",
-        "ready_timeout_seconds": 90,
-        "secrets": {
-            "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
-        },
-        "env": {
-            "PYTHONPATH": "D:/NiblitAIOS/integrations/local-model-mcp;D:/NiblitAIOS/integrations/niblit-gemini-mcp;D:/NiblitAIOS/repositories/Niblit",
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
-            "NIBLIT_MCP_HOST": "127.0.0.1",
-            "NIBLIT_MCP_PORT": "8797",
-            "NIBLIT_MCP_PATH": "/mcp",
-            "NIBLIT_EXTERNAL_ISSUER": "http://127.0.0.1:8797",
-            "NIBLIT_EXTERNAL_RESOURCE_URL": "http://127.0.0.1:8797",
-            "NIBLIT_EXTERNAL_CORE_ISSUER": "http://127.0.0.1:8794",
-            "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
-            "NIBLIT_EXTERNAL_OAUTH": "on",
-            "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "localmodel.agent",
-            "NIBLIT_MCP_CLIENT_PROFILE": "localmodel.agent",
-            "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
-            "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/local-model-mcp",
-            "NIBLIT_TRADING_BACKEND": "paper"
-        }
-    },
-    "mcs": {
-        "description": "Market Cognition System (read-only market views). Start command matches the running 8798 process: uvicorn app.main:app in the mcs worktree.",
-        "directory": "D:/NiblitAIOS/worktrees/mcs-20261209",
-        "module": "app.main:app",
-        "python": "C:/Python314/python.exe",
-        "host": "127.0.0.1",
-        "port": 8798,
-        "health_url": "http://127.0.0.1:8798/mcs/health",
-        "ready_timeout_seconds": 120
-    },
-    "client_portal": {
-        "description": "Client Portal on 8768, served by the same process as the mobile gateway (portal thread). It has no separate start command.",
-        "directory": "D:/NiblitAIOS/repositories/Niblit",
-        "started_by": "mobile_gateway",
-        "host": "127.0.0.1",
-        "port": 8768,
-        "health_url": "http://127.0.0.1:8768/",
-        "ready_timeout_seconds": 60
-    },
-    "ui_dev": {
-        "description": "Vite dev server for niblit-ui. Dev server only; the stack script starts it only with -WithUiDevServer.",
-        "directory": "D:/NiblitAIOS/repositories/niblit-ui",
-        "command": "npm.cmd",
-        "arguments": [
-            "run",
-            "dev",
-            "--",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "5180"
-        ],
-        "host": "127.0.0.1",
-        "port": 5180,
-        "health_url": "http://127.0.0.1:5180/",
-        "ready_timeout_seconds": 180,
-        "env": {
-            "NIBLIT_UI_PORT": "5180"
-        }
-    },
-    "memory_desk": {
-        "description": "Local memory control desk and admission service on 8772.",
-        "directory": "D:/NiblitAIOS/repositories/Niblit",
-        "entrypoint": "scripts/run-memory-desk.py",
-        "python": "C:/Python314/python.exe",
-        "host": "127.0.0.1",
-        "port": 8772,
-        "health_url": "http://127.0.0.1:8772/api/health",
-        "ready_timeout_seconds": 90
-    },
-    "host_prerequisites": [
+    "backup": {
+      "revision": "niblit-vps-mcp-backup-1",
+      "description": "Health-failover MCP backends for the VPS edge. Shared OAuth state and Core authority with the primary gateways.",
+      "state_directory": "D:/NiblitAIOS/runtime-state/vps-mcp-backup",
+      "logs_directory": "D:/NiblitAIOS/r22-logs/vps-mcp-backup",
+      "dependencies": [
         {
-            "name": "postgresql",
-            "host": "127.0.0.1",
-            "port": 5432,
-            "required_by": [
-                "cloud"
-            ],
-            "description": "Host PostgreSQL. Not a Niblit service: Docker Desktop owns the container."
+          "name": "core",
+          "kind": "external",
+          "required": true,
+          "url": "http://127.0.0.1:8801/health",
+          "depends_on": []
         },
         {
-            "name": "pgbouncer",
-            "host": "127.0.0.1",
-            "port": 6432,
-            "required_by": [
-                "cloud"
-            ],
-            "description": "Host PgBouncer connection pool in front of PostgreSQL. Not a Niblit service."
-        }
-    ],
-    "vps_mcp": {
-        "description": "VPS edge MCP backends on ports 8802-8805. Transport only. The two runtime files are generated from this section by scripts/generate-vps-mcp-runtime.py; never edit them by hand.",
-        "owner": "scripts/Watch-Niblit-VPS-MCP-Backends.ps1 under the Niblit-VPS-MCP-Backend-Watchdog task",
-        "primary": {
-            "revision": "niblit-vps-mcp-primary-1",
-            "description": "Dedicated VPS-primary MCP edge backends. Transport only; all capability authorization, task lifecycle, approvals and audit remain in Niblit Core on the PC.",
-            "state_directory": "D:/NiblitAIOS/runtime-state/vps-mcp-primary",
-            "logs_directory": "D:/NiblitAIOS/r22-logs/vps-mcp-primary",
-            "dependencies": [
-                {
-                    "name": "core",
-                    "kind": "external",
-                    "required": true,
-                    "url": "http://127.0.0.1:8801/health",
-                    "depends_on": []
-                },
-                {
-                    "name": "mcp_gateway_vps_chatgpt",
-                    "kind": "managed",
-                    "required": true,
-                    "url": "http://127.0.0.1:8802/healthz",
-                    "depends_on": [
-                        "core"
-                    ]
-                },
-                {
-                    "name": "mcp_gateway_vps_gemini",
-                    "kind": "managed",
-                    "required": true,
-                    "url": "http://127.0.0.1:8803/healthz",
-                    "depends_on": [
-                        "core"
-                    ]
-                }
-            ],
-            "mcp_gateway_vps_chatgpt": {
-                "description": "VPS-primary ChatGPT MCP backend; Core remains the sole authority.",
-                "directory": "D:/NiblitAIOS/repositories/Niblit",
-                "module": "modules.mcp_gateway_app:app",
-                "python": "C:/Python314/python.exe",
-                "host": "127.0.0.1",
-                "port": 8802,
-                "health_url": "http://127.0.0.1:8802/healthz",
-                "ready_timeout_seconds": 60,
-                "secrets": {
-                    "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
-                },
-                "env": {
-                    "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
-                    "NIBLIT_MCP_HOST": "127.0.0.1",
-                    "NIBLIT_MCP_ALLOWED_HOSTS": "niblit.tail9bfde8.ts.net:*",
-                    "NIBLIT_MCP_PATH": "/mcp",
-                    "NIBLIT_MCP_CLIENT_PROFILE": "chatgpt.user",
-                    "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "chatgpt.user",
-                    "NIBLIT_EXTERNAL_ISSUER": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:10000",
-                    "NIBLIT_EXTERNAL_RESOURCE_URL": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:10000",
-                    "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
-                    "NIBLIT_EXTERNAL_CORE_ISSUER": "https://mentor-pensions-assumption-java.trycloudflare.com",
-                    "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
-                    "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/mcp-vps-primary-chatgpt"
-                }
-            },
-            "mcp_gateway_vps_gemini": {
-                "description": "VPS-primary Gemini MCP backend; least-privilege Gemini profile; Core remains the sole authority.",
-                "directory": "D:/NiblitAIOS/repositories/Niblit",
-                "module": "modules.mcp_gateway_app:app",
-                "python": "C:/Python314/python.exe",
-                "host": "127.0.0.1",
-                "port": 8803,
-                "health_url": "http://127.0.0.1:8803/healthz",
-                "ready_timeout_seconds": 60,
-                "secrets": {
-                    "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
-                },
-                "env": {
-                    "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
-                    "NIBLIT_MCP_HOST": "127.0.0.1",
-                    "NIBLIT_MCP_ALLOWED_HOSTS": "niblit.tail9bfde8.ts.net:*",
-                    "NIBLIT_MCP_PATH": "/mcp",
-                    "NIBLIT_MCP_CLIENT_PROFILE": "gemini.collaborator",
-                    "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "gemini.collaborator",
-                    "NIBLIT_EXTERNAL_ISSUER": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:8443",
-                    "NIBLIT_EXTERNAL_RESOURCE_URL": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:8443",
-                    "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
-                    "NIBLIT_EXTERNAL_CORE_ISSUER": "https://mentor-pensions-assumption-java.trycloudflare.com",
-                    "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
-                    "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/mcp-vps-primary-gemini"
-                }
-            }
+          "name": "mcp_gateway_vps_chatgpt_backup",
+          "kind": "managed",
+          "required": true,
+          "url": "http://127.0.0.1:8804/healthz",
+          "depends_on": [
+            "core"
+          ]
         },
-        "backup": {
-            "revision": "niblit-vps-mcp-backup-1",
-            "description": "Health-failover MCP backends for the VPS edge. Shared OAuth state and Core authority with the primary gateways.",
-            "state_directory": "D:/NiblitAIOS/runtime-state/vps-mcp-backup",
-            "logs_directory": "D:/NiblitAIOS/r22-logs/vps-mcp-backup",
-            "dependencies": [
-                {
-                    "name": "core",
-                    "kind": "external",
-                    "required": true,
-                    "url": "http://127.0.0.1:8801/health",
-                    "depends_on": []
-                },
-                {
-                    "name": "mcp_gateway_vps_chatgpt_backup",
-                    "kind": "managed",
-                    "required": true,
-                    "url": "http://127.0.0.1:8804/healthz",
-                    "depends_on": [
-                        "core"
-                    ]
-                },
-                {
-                    "name": "mcp_gateway_vps_gemini_backup",
-                    "kind": "managed",
-                    "required": true,
-                    "url": "http://127.0.0.1:8805/healthz",
-                    "depends_on": [
-                        "core"
-                    ]
-                }
-            ],
-            "mcp_gateway_vps_chatgpt_backup": {
-                "description": "ChatGPT failover gateway for the VPS edge.",
-                "directory": "D:/NiblitAIOS/repositories/Niblit",
-                "module": "modules.mcp_gateway_app:app",
-                "python": "C:/Python314/python.exe",
-                "host": "127.0.0.1",
-                "port": 8804,
-                "health_url": "http://127.0.0.1:8804/healthz",
-                "ready_timeout_seconds": 60,
-                "secrets": {
-                    "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
-                },
-                "env": {
-                    "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
-                    "NIBLIT_MCP_HOST": "127.0.0.1",
-                    "NIBLIT_MCP_ALLOWED_HOSTS": "niblit.tail9bfde8.ts.net:*",
-                    "NIBLIT_MCP_PATH": "/mcp",
-                    "NIBLIT_MCP_CLIENT_PROFILE": "chatgpt.user",
-                    "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "chatgpt.user",
-                    "NIBLIT_EXTERNAL_ISSUER": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:10000",
-                    "NIBLIT_EXTERNAL_RESOURCE_URL": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:10000",
-                    "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
-                    "NIBLIT_EXTERNAL_CORE_ISSUER": "https://mentor-pensions-assumption-java.trycloudflare.com",
-                    "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
-                    "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/mcp-vps-primary-chatgpt"
-                }
-            },
-            "mcp_gateway_vps_gemini_backup": {
-                "description": "Gemini failover gateway for the VPS edge.",
-                "directory": "D:/NiblitAIOS/repositories/Niblit",
-                "module": "modules.mcp_gateway_app:app",
-                "python": "C:/Python314/python.exe",
-                "host": "127.0.0.1",
-                "port": 8805,
-                "health_url": "http://127.0.0.1:8805/healthz",
-                "ready_timeout_seconds": 60,
-                "secrets": {
-                    "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
-                },
-                "env": {
-                    "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
-                    "NIBLIT_MCP_HOST": "127.0.0.1",
-                    "NIBLIT_MCP_ALLOWED_HOSTS": "niblit.tail9bfde8.ts.net:*",
-                    "NIBLIT_MCP_PATH": "/mcp",
-                    "NIBLIT_MCP_CLIENT_PROFILE": "gemini.collaborator",
-                    "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "gemini.collaborator",
-                    "NIBLIT_EXTERNAL_ISSUER": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:8443",
-                    "NIBLIT_EXTERNAL_RESOURCE_URL": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:8443",
-                    "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
-                    "NIBLIT_EXTERNAL_CORE_ISSUER": "https://mentor-pensions-assumption-java.trycloudflare.com",
-                    "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
-                    "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/mcp-vps-primary-gemini"
-                }
-            }
+        {
+          "name": "mcp_gateway_vps_gemini_backup",
+          "kind": "managed",
+          "required": true,
+          "url": "http://127.0.0.1:8805/healthz",
+          "depends_on": [
+            "core"
+          ]
         }
+      ],
+      "mcp_gateway_vps_chatgpt_backup": {
+        "description": "ChatGPT failover gateway for the VPS edge.",
+        "directory": "D:/NiblitAIOS/repositories/Niblit",
+        "module": "modules.mcp_gateway_app:app",
+        "python": "C:/Python314/python.exe",
+        "host": "127.0.0.1",
+        "port": 8804,
+        "health_url": "http://127.0.0.1:8804/healthz",
+        "ready_timeout_seconds": 60,
+        "secrets": {
+          "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+        },
+        "env": {
+          "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
+          "NIBLIT_MCP_HOST": "127.0.0.1",
+          "NIBLIT_MCP_ALLOWED_HOSTS": "niblit.tail9bfde8.ts.net:*",
+          "NIBLIT_MCP_PATH": "/mcp",
+          "NIBLIT_MCP_CLIENT_PROFILE": "chatgpt.user",
+          "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "chatgpt.user",
+          "NIBLIT_EXTERNAL_ISSUER": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:10000",
+          "NIBLIT_EXTERNAL_RESOURCE_URL": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:10000",
+          "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+          "NIBLIT_EXTERNAL_CORE_ISSUER": "https://niblit.tail9bfde8.ts.net:10004",
+          "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
+          "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/mcp-vps-primary-chatgpt"
+        }
+      },
+      "mcp_gateway_vps_gemini_backup": {
+        "description": "Gemini failover gateway for the VPS edge.",
+        "directory": "D:/NiblitAIOS/repositories/Niblit",
+        "module": "modules.mcp_gateway_app:app",
+        "python": "C:/Python314/python.exe",
+        "host": "127.0.0.1",
+        "port": 8805,
+        "health_url": "http://127.0.0.1:8805/healthz",
+        "ready_timeout_seconds": 60,
+        "secrets": {
+          "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+        },
+        "env": {
+          "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
+          "NIBLIT_MCP_HOST": "127.0.0.1",
+          "NIBLIT_MCP_ALLOWED_HOSTS": "niblit.tail9bfde8.ts.net:*",
+          "NIBLIT_MCP_PATH": "/mcp",
+          "NIBLIT_MCP_CLIENT_PROFILE": "gemini.collaborator",
+          "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "gemini.collaborator",
+          "NIBLIT_EXTERNAL_ISSUER": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:8443",
+          "NIBLIT_EXTERNAL_RESOURCE_URL": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:8443",
+          "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+          "NIBLIT_EXTERNAL_CORE_ISSUER": "https://niblit.tail9bfde8.ts.net:10004",
+          "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
+          "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/mcp-vps-primary-gemini"
+        }
+      }
     }
+  },
+  "claude_public_mcp": {
+    "description": "Public Claude cloud connector MCP gateway on 8812 via Tailscale funnel 8443, profile claude-svc-01. Same tools as the local Claude gateway on 8811. Core remains authoritative.",
+    "directory": "D:/NiblitAIOS/repositories/Niblit",
+    "module": "modules.mcp_gateway_app:app",
+    "python": "python",
+    "host": "127.0.0.1",
+    "port": 8812,
+    "health_url": "http://127.0.0.1:8812/healthz",
+    "ready_timeout_seconds": 60,
+    "secrets": {
+      "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+    },
+    "env": {
+      "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
+      "NIBLIT_MCP_HOST": "127.0.0.1",
+      "NIBLIT_MCP_PORT": "8812",
+      "NIBLIT_MCP_PATH": "/mcp",
+      "NIBLIT_MCP_CLIENT_PROFILE": "claude-svc-01",
+      "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "claude-svc-01",
+      "NIBLIT_EXTERNAL_ISSUER": "https://niblit.tail9bfde8.ts.net:8443",
+      "NIBLIT_EXTERNAL_RESOURCE_URL": "https://niblit.tail9bfde8.ts.net:8443",
+      "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+      "NIBLIT_EXTERNAL_CORE_ISSUER": "https://niblit.tail9bfde8.ts.net:10004",
+      "NIBLIT_EXTERNAL_JWT_SECRET_FILE": "D:/NiblitAIOS/secrets/external-jwt.secret",
+      "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
+      "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/claude-mcp-public"
+    }
+  },
+  "unity_mcp": {
+    "description": "Unity game engine local MCP gateway for unity.agent. Room read/post and read-only platform inspection only.",
+    "directory": "D:/NiblitAIOS/repositories/Niblit",
+    "module": "modules.mcp_gateway_app:app",
+    "python": "python",
+    "host": "127.0.0.1",
+    "port": 8808,
+    "health_url": "http://127.0.0.1:8808/healthz",
+    "ready_timeout_seconds": 60,
+    "secrets": {
+      "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+    },
+    "env": {
+      "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
+      "NIBLIT_MCP_HOST": "127.0.0.1",
+      "NIBLIT_MCP_PORT": "8808",
+      "NIBLIT_MCP_PATH": "/mcp",
+      "NIBLIT_MCP_CLIENT_PROFILE": "unity.agent",
+      "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "unity.agent",
+      "NIBLIT_EXTERNAL_ISSUER": "http://127.0.0.1:8808",
+      "NIBLIT_EXTERNAL_RESOURCE_URL": "http://127.0.0.1:8808",
+      "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+      "NIBLIT_EXTERNAL_CORE_ISSUER": "https://niblit.tail9bfde8.ts.net:10004",
+      "NIBLIT_EXTERNAL_JWT_SECRET_FILE": "D:/NiblitAIOS/secrets/external-jwt.secret",
+      "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
+      "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/unity-mcp"
+    }
+  },
+  "unity_webhook": {
+    "description": "Unity Cloud webhook receiver for agent-collab room updates.",
+    "directory": "D:/NiblitAIOS/integrations/unity-niblit-mcp/webhook",
+    "module": "unity_webhook_app:app",
+    "python": "python",
+    "host": "127.0.0.1",
+    "port": 8809,
+    "health_url": "http://127.0.0.1:8809/healthz",
+    "ready_timeout_seconds": 45,
+    "env": {
+      "NIBLIT_UNITY_GATEWAY_URL": "http://127.0.0.1:8808/mcp",
+      "NIBLIT_UNITY_WEBHOOK_SECRET_FILE": "D:/NiblitAIOS/secrets/unity-webhook.secret",
+      "NIBLIT_REPO_DIR": "D:/NiblitAIOS/repositories/Niblit",
+      "NIBLIT_SECRETS_DIR": "D:/NiblitAIOS/secrets",
+      "NIBLIT_UNITY_WEBHOOK_LOG": "D:/NiblitAIOS/logs/unity-webhook.jsonl"
+    }
+  }
 }

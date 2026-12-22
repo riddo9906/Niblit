@@ -57,6 +57,93 @@ def normalize_hit(raw: Any, query: str, rank: int,
     }
 
 
+class ManagerSearchProvider:
+    """GovernedSearch-compatible provider over the one internet manager.
+
+    Uses ``modules.internet.providers.search_via_manager``: the same provider
+    registry (Tavily first) and quota ledger as ``/internet/search/discover``.
+    Provider name and URL survive on every hit.
+    """
+
+    name = "internet_manager"
+
+    def __init__(self, max_results_default: int = 5) -> None:
+        self.max_results_default = int(max_results_default)
+
+    def search(self, query: str, max_results: Optional[int] = None,
+               objective: Optional[str] = None) -> List[Dict[str, Any]]:
+        limit = int(max_results or self.max_results_default)
+        if not query or not query.strip():
+            raise ValueError("empty_search_query")
+        from modules.internet.providers import search_via_manager
+
+        outcome = search_via_manager(query.strip(), max_results=limit,
+                                     objective=objective)
+        if outcome.get("error"):
+            raise RuntimeError(str(outcome["error"]))
+        timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        results: List[Dict[str, Any]] = []
+        for rank, raw in enumerate(outcome.get("results") or [], start=1):
+            if not raw.get("url"):
+                continue
+            hit = normalize_hit(raw, query.strip(), rank, timestamp)
+            hit["snippet"] = _as_text(raw.get("snippet"))[:800]
+            results.append(hit)
+        return results
+
+
+from modules.governed_research import GovernedSearch as _GovernedSearch
+
+
+class ManagerGovernedSearch(_GovernedSearch):
+    """GovernedSearch contract that answers through the internet manager.
+
+    Same input/output shape as :class:`modules.governed_research.GovernedSearch`
+    (``results`` with title/url/domain/provider), plus ``snippet`` and plain
+    ``error``/``warnings`` fields when the manager is unavailable or over quota.
+    """
+
+    def __init__(self, permission_check=None) -> None:
+        super().__init__(permission_check=permission_check, provider=None)
+
+    def search(self, query: str, max_results: int = 5,
+               objective: Optional[str] = None) -> Dict[str, Any]:
+        if not query or not query.strip():
+            return {"error": "empty query"}
+        limit = min(int(max_results), 10)
+        if self.permission_check is not None and not self.permission_check("web.search"):
+            return {"error": "permission denied for web.search", "query": query}
+        from modules.internet.providers import search_via_manager
+
+        outcome = search_via_manager(query.strip(), max_results=limit,
+                                     objective=objective)
+        results: List[Dict[str, Any]] = []
+        for raw in (outcome.get("results") or [])[:limit]:
+            if not raw.get("url"):
+                continue
+            results.append({
+                "title": _as_text(raw.get("title"))[:200],
+                "url": raw["url"],
+                "domain": raw.get("domain") or "",
+                "provider": _as_text(raw.get("provider") or "unknown"),
+                "snippet": _as_text(raw.get("snippet"))[:800],
+            })
+        out: Dict[str, Any] = {
+            "query": query,
+            "results": results,
+            "count": len(results),
+            "duration_ms": outcome.get("duration_ms", 0.0),
+        }
+        if outcome.get("fallback"):
+            out["fallback"] = True
+            out["category"] = outcome.get("category")
+        if outcome.get("warnings"):
+            out["warnings"] = list(outcome["warnings"])
+        if outcome.get("error"):
+            out["error"] = str(outcome["error"])
+        return out
+
+
 class DuckDuckGoSearchProvider:
     """GovernedSearch-compatible provider over the existing research engine."""
 

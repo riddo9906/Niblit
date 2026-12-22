@@ -20,7 +20,7 @@ class PositionFreeFakeMT5:
         return True
 
     def account_info(self):
-        return SimpleNamespace(currency="USD", trade_mode=0)
+        return SimpleNamespace(currency="USD", trade_mode=0, login=55554444, server="Example-Demo")
 
     def terminal_info(self):
         return SimpleNamespace(connected=True)
@@ -48,7 +48,15 @@ class PositionFreeFakeMT5:
         raise AssertionError("broker orders must never be enumerated by market bars")
 
 
-def test_mt5_bridge_market_bars_reads_only_closed_ohlcv():
+def _known_demo_accounts(monkeypatch):
+    monkeypatch.setenv(
+        "NIBLIT_MT5_KNOWN_ACCOUNTS",
+        json.dumps([{"login": "55554444", "server": "Example-Demo", "environment": "demo", "broker": "Example"}]),
+    )
+
+
+def test_mt5_bridge_market_bars_reads_only_closed_ohlcv(monkeypatch):
+    _known_demo_accounts(monkeypatch)
     api = PositionFreeFakeMT5()
     bridge = MT5Bridge(api)
 
@@ -303,6 +311,8 @@ class AccountTelemetryFakeMT5(PositionFreeFakeMT5):
         return SimpleNamespace(
             currency="USD",
             trade_mode=self.ACCOUNT_TRADE_MODE_DEMO,
+            login=55554444,
+            server="Example-Demo",
             balance=1000.0,
             equity=1012.5,
             margin=12.0,
@@ -323,7 +333,8 @@ class AccountTelemetryFakeMT5(PositionFreeFakeMT5):
         )
 
 
-def test_mt5_account_projection_is_sanitized_and_never_enumerates_positions():
+def test_mt5_account_projection_is_sanitized_and_never_enumerates_positions(monkeypatch):
+    _known_demo_accounts(monkeypatch)
     api = AccountTelemetryFakeMT5()
     bridge = MT5Bridge(api)
 

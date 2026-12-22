@@ -53,6 +53,37 @@ class TutorObservation(BaseModel):
     source_id: str = Field(pattern=r'^[a-zA-Z0-9_.-]{1,80}$')
     content: str = Field(min_length=1,max_length=12000)
 
+class ChatTurn(BaseModel):
+    request_id: str = Field(pattern=r'^[a-f0-9]{32}$')
+    source: str = Field(min_length=1, max_length=120)
+    model: str = Field(default='', max_length=200)
+    user: str = Field(min_length=1, max_length=4000)
+    assistant: str = Field(min_length=1, max_length=4000)
+
+
+class MemoryNote(BaseModel):
+    request_id: str = Field(min_length=1, max_length=128)
+    source: str = Field(min_length=1, max_length=120)
+    model: str = Field(default='', max_length=200)
+    kind: Literal['task_summary', 'workspace_note'] = 'task_summary'
+    subject: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=8000)
+    sources: list[str] = Field(default_factory=list, max_length=20)
+
+
+class MemoryWrite(BaseModel):
+    content: str = Field(min_length=1, max_length=200000)
+    source: str = Field(min_length=1, max_length=1000)
+    request_id: str = Field(min_length=1, max_length=128)
+    model: str = Field(default='', max_length=200)
+    category: Literal["working", "episodic", "semantic", "procedural"] = "episodic"
+    structured: dict | None = None
+
+
+class MemoryDelete(BaseModel):
+    record_id: str | None = Field(default=None, max_length=128)
+    request_id: str | None = Field(default=None, max_length=128)
+
 class TaskRequest(BaseModel):
     owner: Literal['portal_chat','local_tutor','core_tool_loop','core_inference','autonomous_step','niblit_chat']
     request_id: str | None = Field(default=None,pattern=r'^[a-f0-9]{32}$')
@@ -146,6 +177,14 @@ def create_app(gateway=None, *, root=ROOT, port=8766, runtime=None):
     if runtime is not None and runtime.gateway is not gateway:
         raise ValueError("Memory gateway/runtime ownership mismatch")
     runtime = runtime if runtime is not None else MemoryRuntime(gateway)
+    core_url = (os.environ.get("NIBLIT_CORE_URL") or "http://127.0.0.1:8801").strip().rstrip("/")
+    from modules.memory_api import LegacyStorePaths, MemoryStoreAPI
+    memory_api = MemoryStoreAPI(gateway, legacy=LegacyStorePaths(
+        json_path=root / "niblit_memory.json",
+        fused_sqlite=root / "niblit_fused.sqlite",
+        data_sqlite=root / "niblit_data.sqlite",
+        chat_history_sqlite=root / "llm_chat_history.sqlite",
+    ))
     from modules.task_admission import TaskAuthority,AdmissionBusy,AdmissionUncertain
     authority=TaskAuthority(gateway)
     scope = runtime.scope
@@ -158,7 +197,11 @@ def create_app(gateway=None, *, root=ROOT, port=8766, runtime=None):
 
     @app.middleware("http")
     async def local_operator(request: Request, call_next):
-        if request.url.path in {'/api/local-tutor/recall','/api/local-tutor/observation','/api/local-tutor/task/acquire','/api/local-tutor/task/finish','/api/local-tutor/task/status','/api/local-tutor/task/delegate'}:
+        from modules.loopback_guard import is_loopback_host
+        client_host = request.client.host if request.client else ""
+        if not is_loopback_host(client_host):
+            return JSONResponse({"error": "loopback_required"}, status_code=403)
+        if request.url.path in {'/api/local-tutor/recall','/api/local-tutor/observation','/api/local-tutor/chat-turn','/api/local-tutor/note','/api/local-tutor/map','/api/local-tutor/task/acquire','/api/local-tutor/task/finish','/api/local-tutor/task/status','/api/local-tutor/task/delegate'}:
             # Dedicated local tutor capability: read-only, fixed scope and
             # authenticated with the existing private local-model service key.
             # Writes can only append unverified episodic model observations;
@@ -179,7 +222,7 @@ def create_app(gateway=None, *, root=ROOT, port=8766, runtime=None):
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; frame-src http://127.0.0.1:5000; frame-ancestors 'none'; base-uri 'none'"
+        response.headers["Content-Security-Policy"] = f"default-src 'self'; script-src 'self'; style-src 'self'; frame-src {core_url}; frame-ancestors 'none'; base-uri 'none'"
         return response
 
     @app.exception_handler(PermissionError)
@@ -200,7 +243,9 @@ def create_app(gateway=None, *, root=ROOT, port=8766, runtime=None):
 
     @app.get("/", response_class=HTMLResponse)
     def page():
-        return (ASSETS / "index.html").read_text(encoding="utf-8").replace("__SESSION_TOKEN__", html.escape(token))
+        return ((ASSETS / "index.html").read_text(encoding="utf-8")
+                .replace("__SESSION_TOKEN__", html.escape(token))
+                .replace("__CORE_URL__", html.escape(core_url, quote=True)))
 
     @app.get('/api/health')
     def health():
@@ -244,6 +289,85 @@ def create_app(gateway=None, *, root=ROOT, port=8766, runtime=None):
         finally:tutor_memory_lock.release()
         return {'stored':True,'id':receipt,'projection':'pending_not_verified','verification':'unverified','category':'episodic'}
 
+    @app.post('/api/local-tutor/chat-turn')
+    def tutor_chat_turn(body:ChatTurn):
+        # One memory record per finished chat turn, keyed by request_id. The
+        # memory desk is the memory with provenance; llm_chat_history.sqlite is
+        # the UI transcript only. Repeating the same request_id is a no-op.
+        source_uri='chat-turn://'+body.request_id
+        content=('CHAT TURN — memory record with provenance. '
+                 'The memory desk is the memory store; llm_chat_history.sqlite is the UI transcript only.\n'
+                 f'request_id: {body.request_id}\nsource: {body.source}\n'
+                 f'model: {body.model or "unknown"}\nUser: {body.user}\nAssistant: {body.assistant}')
+        if SECRET.search(content):raise ValueError('Credential-like content rejected')
+        if not tutor_memory_lock.acquire(timeout=10):raise HTTPException(409,'Memory task already active; no queue')
+        try:
+            metadata={'source_type':'chat_turn','confidence':.5,
+                'structured':{'kind':'chat_turn','request_id':body.request_id,'source':body.source,
+                              'model':body.model,'memory_store':'memory_desk (memory with provenance)',
+                              'transcript_store':'llm_chat_history.sqlite (UI transcript only)'},
+                'provenance':{'origin':source_uri,'truth_verified':False}}
+            receipt=memory_api.write(content,source=body.source,request_id=body.request_id,
+                model=body.model,namespace=scope['namespace'],principal=scope['principal'],
+                category='episodic',structured=metadata['structured'],metadata=metadata,
+                ledger_source=source_uri)
+        finally:
+            tutor_memory_lock.release()
+        answer={'stored':bool(receipt.get('stored')),'id':receipt.get('id',''),'projection':'verified',
+                'verification':'unverified','category':'episodic','store':'memory_desk'}
+        if receipt.get('already_stored'):
+            answer['already_stored']=True
+        return answer
+
+    @app.post('/api/local-tutor/note')
+    def tutor_note(body: MemoryNote):
+        # One model-written summary with provenance. No operator approval per
+        # write; the record can be deleted through the one memory API.
+        sources = [str(item).strip()[:500] for item in body.sources if str(item).strip()][:20]
+        content = (f'TASK SUMMARY ({body.kind}) with provenance.\nSubject: {body.subject.strip()}\n'
+                   f'Request: {body.request_id}\n{body.content.strip()}')
+        if sources:
+            content += '\nSources: ' + ', '.join(sources)
+        if SECRET.search(content):
+            raise ValueError('Credential-like content rejected')
+        source_uri = f'{body.kind}://' + body.request_id
+        if not tutor_memory_lock.acquire(timeout=10):
+            raise HTTPException(409, 'Memory task already active; no queue')
+        try:
+            metadata = {
+                'source_type': body.kind, 'confidence': 0.6,
+                'structured': {'kind': body.kind, 'request_id': body.request_id,
+                               'subject': body.subject.strip(), 'sources': sources,
+                               'memory_store': 'memory_desk (memory with provenance)'},
+                'provenance': {'origin': source_uri, 'truth_verified': False},
+            }
+            receipt = memory_api.write(
+                content, source=body.source, request_id=body.request_id, model=body.model,
+                namespace=scope['namespace'], principal=scope['principal'], category='episodic',
+                structured=metadata['structured'], metadata=metadata, ledger_source=source_uri,
+            )
+        finally:
+            tutor_memory_lock.release()
+        return {'stored': bool(receipt.get('stored')), 'id': receipt.get('id', ''),
+                'kind': body.kind, 'verification': 'unverified', 'category': 'episodic',
+                'store': 'memory_desk',
+                **({'already_stored': True} if receipt.get('already_stored') else {})}
+
+    @app.post('/api/local-tutor/map')
+    def tutor_map(body: Search):
+        if not tutor_memory_lock.acquire(blocking=False):
+            raise HTTPException(409, 'Memory task already active; no queue')
+        try:
+            result = gateway.retrieve(body.query, **scope, limit=min(max(body.limit, 4), 20))
+        finally:
+            tutor_memory_lock.release()
+        allowed = {'task_summary', 'workspace_note'}
+        hits = [hit for hit in (result.get('results') or [])
+                if str(hit.get('kind') or '') in allowed]
+        result['results'] = hits[:body.limit]
+        result['kinds'] = sorted(allowed)
+        return result
+
     @app.get("/desk.js")
     def script():
         from fastapi.responses import Response
@@ -260,7 +384,7 @@ def create_app(gateway=None, *, root=ROOT, port=8766, runtime=None):
             if cache.get("expires", 0) > time.monotonic():
                 return cache["status"]
             with ThreadPoolExecutor(max_workers=5) as pool:
-                core = pool.submit(local_get, "http://127.0.0.1:5000/api/memory/framework")
+                core = pool.submit(local_get, f"{core_url}/api/memory/framework")
                 lean = pool.submit(local_get, "http://127.0.0.1:8100/health")
                 containers = pool.submit(inspect_containers)
                 freqtrade = pool.submit(freqtrade_status)
@@ -282,8 +406,40 @@ def create_app(gateway=None, *, root=ROOT, port=8766, runtime=None):
             cache.update(status=result, expires=time.monotonic()+5)
             return result
 
+    @app.post("/api/memory/write")
+    def memory_write(body: MemoryWrite):
+        result = memory_api.write(
+            body.content, source=body.source, request_id=body.request_id, model=body.model,
+            namespace=scope['namespace'], principal=scope['principal'], category=body.category,
+            structured=body.structured,
+            metadata={'source_type':'memory_api', 'structured':body.structured},
+        )
+        cache.clear()
+        return result
+
+    @app.get("/api/memory/read/{record_id}")
+    def memory_read(record_id: str):
+        gateway.require('read', **scope)
+        record = memory_api.read(record_id, namespace=scope['namespace'], principal=scope['principal'])
+        if record is None:
+            raise HTTPException(404, 'memory record not found')
+        return {'record': record}
+
+    @app.post("/api/memory/search")
+    def memory_search(body: Search):
+        return memory_api.search(body.query, namespace=scope['namespace'],
+                                 principal=scope['principal'], limit=body.limit)
+
+    @app.post("/api/memory/delete")
+    def memory_delete(body: MemoryDelete):
+        gateway.require('delete', **scope)
+        result = memory_api.delete(record_id=body.record_id, request_id=body.request_id,
+                                   namespace=scope['namespace'], principal=scope['principal'])
+        cache.clear()
+        return result
+
     @app.get("/api/records")
-    def records(query: str="", offset: int=0, limit: int=20, verification: str="", category: str=""):
+    def records(query: str="", offset: int=0, limit: int=20, verification: str="", category: str="", kind: str=""):
         gateway.require("read", **scope)
         if not 0 <= offset <= 1000000 or not 1 <= limit <= 100 or len(query)>500:
             raise ValueError("Invalid record browser bounds")
@@ -296,6 +452,9 @@ def create_app(gateway=None, *, root=ROOT, port=8766, runtime=None):
             if value:
                 conditions.append(f"json_extract(payload,'$.{name}')=?")
                 args.append(value)
+        if kind:
+            conditions.append("json_extract(payload,'$.structured.kind')=?")
+            args.append(kind)
         where = " AND ".join(conditions)
         with gateway.db() as db:
             total = db.execute("SELECT count(*) FROM records WHERE "+where, args).fetchone()[0]
@@ -305,7 +464,7 @@ def create_app(gateway=None, *, root=ROOT, port=8766, runtime=None):
     @app.post("/api/search")
     def search(body: Search):
         # Use the running Core's embedding model rather than loading another.
-        response = httpx.post("http://127.0.0.1:5000/api/memory/search", json=body.model_dump(), timeout=60)
+        response = httpx.post(f"{core_url}/api/memory/search", json=body.model_dump(), timeout=60)
         if not response.is_success:
             raise HTTPException(503, "Niblit Core memory search is unavailable")
         return response.json()

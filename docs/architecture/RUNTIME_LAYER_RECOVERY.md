@@ -1,5 +1,7 @@
 # Runtime layer recovery — 2026-11-07
 
+> Historical report (7 November 2026). Current live Core listens on loopback 8801 and UI dev on 5180; ports 5000/5173 below describe that date's release.
+
 Fixed the actual deployed Core rather than changing only availability labels.
 
 Root causes and changes:

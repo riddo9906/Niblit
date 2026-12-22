@@ -53,6 +53,7 @@ _DEFAULT_TIMEOUT = int(os.getenv("SCRAPY_TIMEOUT", "20"))  # seconds per search
 # ── spider source (injected as a temp file and run via subprocess) ────────────
 _SPIDER_SOURCE = textwrap.dedent("""\
     import json
+    import os
     import sys
     import scrapy
     from scrapy.crawler import CrawlerProcess
@@ -68,27 +69,51 @@ _SPIDER_SOURCE = textwrap.dedent("""\
 
     class DuckDuckGoSpider(scrapy.Spider):
         name = "ddg"
+        # Tuned for one polite, reliable request per search. The previous settings
+        # used a bot user agent and no throttling, which DuckDuckGo answered with
+        # empty result pages. Delays and retries are env-tunable.
         custom_settings = {{
             "LOG_ENABLED": False,
             "ROBOTSTXT_OBEY": False,
             "REQUEST_FINGERPRINTER_IMPLEMENTATION": "2.7",
-            "DOWNLOAD_TIMEOUT": 10,
-            "USER_AGENT": (
-                "Mozilla/5.0 (compatible; Niblit/1.0; "
-                "+https://github.com/niblit/niblit)"
+            "DOWNLOAD_TIMEOUT": int(os.getenv("SCRAPY_DOWNLOAD_TIMEOUT", "15")),
+            "DOWNLOAD_DELAY": float(os.getenv("SCRAPY_DOWNLOAD_DELAY", "1.0")),
+            "CONCURRENT_REQUESTS": 1,
+            "CONCURRENT_REQUESTS_PER_DOMAIN": 1,
+            "RETRY_ENABLED": True,
+            "RETRY_TIMES": int(os.getenv("SCRAPY_RETRY_TIMES", "2")),
+            "RETRY_HTTP_CODES": [429, 500, 502, 503, 504],
+            "AUTOTHROTTLE_ENABLED": True,
+            "AUTOTHROTTLE_START_DELAY": 0.5,
+            "AUTOTHROTTLE_MAX_DELAY": float(os.getenv("SCRAPY_MAX_DELAY", "5")),
+            "AUTOTHROTTLE_TARGET_CONCURRENCY": 1.0,
+            "COOKIES_ENABLED": False,
+            "USER_AGENT": os.getenv(
+                "SCRAPY_USER_AGENT",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
             ),
+            "DEFAULT_REQUEST_HEADERS": {{
+                "Accept": "text/html,application/xhtml+xml",
+                "Accept-Language": "en-GB,en;q=0.9",
+            }},
         }}
 
-        def start_requests(self):
-            from urllib.parse import urlencode, quote_plus
+        def _build_request(self):
+            from urllib.parse import urlencode
             if CATEGORY == "news":
-                params = urlencode({{"q": QUERY, "ia": "news"}})
-                url = f"https://duckduckgo.com/html/?{{params}}"
+                url = "https://duckduckgo.com/html/?" + urlencode({{"q": QUERY, "ia": "news"}})
             else:
-                params = urlencode({{"q": QUERY}})
-                url = f"https://html.duckduckgo.com/html/?{{params}}"
-            yield scrapy.Request(url, callback=self.parse,
-                                 errback=self.errback_handler)
+                url = "https://html.duckduckgo.com/html/?" + urlencode({{"q": QUERY}})
+            return scrapy.Request(url, callback=self.parse, errback=self.errback_handler)
+
+        # Scrapy below 2.13 calls start_requests(); 2.13 and later await start().
+        # Both are defined so this spider runs on either version.
+        def start_requests(self):
+            yield self._build_request()
+
+        async def start(self):
+            yield self._build_request()
 
         def errback_handler(self, failure):
             pass
@@ -105,6 +130,13 @@ _SPIDER_SOURCE = textwrap.dedent("""\
                              result.css("a"))
                 title = title_el.css("::text").get(default="").strip()
                 url   = title_el.attrib.get("href", "").strip()
+                if "uddg=" in url:
+                    # DuckDuckGo wraps each hit in a redirect; unwrap it so the
+                    # caller fetches the real page instead of duckduckgo.com.
+                    from urllib.parse import urlparse, parse_qs, unquote
+                    wrapped = parse_qs(urlparse(url).query).get("uddg")
+                    if wrapped:
+                        url = unquote(wrapped[0])
                 snip  = (result.css("a.result__snippet::text").get() or
                          result.css(".result__snippet::text").get() or
                          result.css("span::text").get() or "").strip()

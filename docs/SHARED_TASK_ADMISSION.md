@@ -26,13 +26,34 @@ response is lost, the durable reservation can remain blocked, safely.
 
 ## Owner recovery
 
-Run `niblit-env/Scripts/python.exe scripts/runtime-task-status.py` for state only.
-For recovery, stop Core, Cloud, Lean and portal request producers; verify no
-other direct model clients remain. Then run the same script with `--recover
---confirm-producers-stopped`. It refuses recovery while known producer ports
-are listening and, if GGUF is running, requires its authenticated slots endpoint
-to show no active generation. It does not start services or trading. Never
-register recovery as a model tool or automate a periodic reset.
+The guarded recovery path is built and tested, but it must not run without
+Riyaad's explicit agreement to stop the producers. The live ledger is expected
+to remain `quarantined` until then; do not clear it automatically.
+
+Exact steps (only after Riyaad agrees):
+
+1. Confirm the blocked ledger record: run `python scripts/runtime-task-status.py`.
+   Expect `{"state": "quarantined", ...}`; if it is already `idle`, do not run
+   recovery.
+2. Stop all managed request producers and gateways:
+   `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/niblit-runtime.ps1 stop all`
+   Also stop the unmanaged Client Portal on 8768 and any other direct model
+   client. Recovery refuses while any of these ports listens:
+   8801, 8791, 8792, 8768, 8100, 8772, 8214, 8794, 8795, 8796, 8797, 8798,
+   8806, 8807.
+3. If a local llama.cpp server still listens on 8766 or 8767, confirm its
+   authenticated `/slots` endpoint reports no active generation. Recovery refuses
+   if that state cannot be verified.
+4. Run the guarded recovery once with explicit confirmation:
+   `python scripts/runtime-task-status.py --recover --confirm-producers-stopped`
+5. Read the result back with `python scripts/runtime-task-status.py`. Expect
+   `{"state": "idle"}`. The same transaction writes a `task_admission_audit` row
+   with `decision='recovered'` and rolls back if that audit row cannot be written.
+
+The CLI refuses without `--confirm-producers-stopped`, refuses while a producer
+port is open or a model is busy or unverified, and only removes a quarantined
+row. It does not start services, inference or trading. Never register recovery
+as a model tool or automate a periodic reset.
 
 ## Native LocalBrain contract repair
 

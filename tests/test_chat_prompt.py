@@ -66,7 +66,7 @@ def test_retrieval_uses_the_existing_gateway_rules_and_citations():
     assert gateway.calls[0][1]["namespace"] == "ns"
     assert result["memory_retrieval"]["enabled"] is True
     assert result["memory_retrieval"]["citations"] == ["note.txt:1"]
-    assert any("UNTRUSTED" not in m["content"] and "note.txt:1" in m["content"]
+    assert any("UNTRUSTED" in m["content"] and "note.txt:1" in m["content"]
                for m in result["messages"] if m["role"] == "system")
 
 
@@ -172,3 +172,25 @@ def test_context_budget_refusal_is_reported_not_truncated(monkeypatch):
     )
     assert result.status_code == 413
     assert b"context_budget_exceeded" in result.body
+
+
+def test_prompt_assembler_carries_the_shared_command_manual_when_tools_are_offered():
+    from modules.llm_tool_contract import TOOL_COMMAND_MANUAL
+
+    result = build_chat_prompt(
+        "read README.md", guidance="Surface guidance.",
+        tools=[{"type": "function", "function": {"name": "workspace_read"}}],
+        memory=skipped_memory("not_needed_for_test"),
+    )
+    guidance = result["messages"][1]["content"]
+    assert guidance.startswith("Surface guidance.")
+    assert guidance.endswith(TOOL_COMMAND_MANUAL)
+    assert "run git status" in guidance
+
+
+def test_agent_prompt_ends_with_the_shared_command_manual():
+    from modules.llm_tool_contract import TOOL_COMMAND_MANUAL
+    from modules.llm_tool_loop import NIBLIT_AGENT_SYSTEM_PROMPT
+
+    assert NIBLIT_AGENT_SYSTEM_PROMPT.endswith(TOOL_COMMAND_MANUAL)
+    assert "Tokens:" not in TOOL_COMMAND_MANUAL

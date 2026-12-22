@@ -30,7 +30,7 @@ import json
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Literal, Mapping, Sequence
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -388,14 +388,27 @@ def _session(status: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def _account(status: Mapping[str, Any]) -> dict[str, Any]:
     accounts = status.get("mt5_accounts") or {}
-    known = accounts.get("known") or []
-    if accounts.get("connected") and known:
-        profile = known[-1]
-        return {"connected": True, "mode": profile.get("environment"),
-                "equity": profile.get("equity"), "balance": profile.get("balance"),
-                "currency": profile.get("currency"),
-                "trade_allowed": bool(profile.get("trade_allowed")), "error": None,
-                "identity": "redacted", "source": "mt5 bridge account projection"}
+    profile = accounts.get("active") if isinstance(accounts.get("active"), dict) else None
+    raw_observation = accounts.get("observation")
+    observed = (raw_observation if isinstance(raw_observation, dict)
+                and raw_observation.get("available") else None)
+    if accounts.get("connected") and profile:
+        mode = (observed.get("mode") if observed and observed.get("mode") in ("demo", "live", "contest")
+                else profile.get("environment"))
+        return {"connected": bool(observed.get("connected", True)) if observed else True,
+                "mode": mode,
+                "equity": observed.get("equity") if observed else None,
+                "balance": observed.get("balance") if observed else None,
+                "currency": observed.get("currency") if observed else None,
+                "trade_allowed": bool(observed.get("trade_allowed")) if observed else False,
+                "error": None, "identity": "redacted",
+                "source": ("mt5 adapter account projection" if observed
+                           else "mt5 verified connection profile (account metrics unavailable)")}
+    if accounts.get("connected") and not profile:
+        return {"connected": False, "mode": None, "equity": None, "balance": None,
+                "currency": None, "trade_allowed": False,
+                "error": "MT5 reports connected without an active verified account profile",
+                "identity": "redacted", "source": "none"}
     remote = status.get("remote_demo") or {}
     if remote.get("configured"):
         return {"connected": bool(remote.get("broker_verified")),
@@ -1262,6 +1275,314 @@ class PolicyTransition(BaseModel):
     to_state: str = Field(max_length=24)
     reason: str | None = Field(default=None, max_length=500)
     rules: dict[str, Any] | None = None
+
+
+class PaperDemoExecuteBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    paper_run_id: str | None = Field(default=None, min_length=4, max_length=80)
+    position_id: str | None = Field(default=None, min_length=4, max_length=80)
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=120,
+                                        pattern=r"^[A-Za-z0-9._:-]+$")
+
+
+class PaperDemoCloseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    execution_id: str | None = Field(default=None, min_length=4, max_length=120)
+    position_ticket: int | None = Field(default=None, gt=0)
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=120,
+                                        pattern=r"^[A-Za-z0-9._:-]+$")
+
+
+class PaperRunBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: Literal["EURUSDm"] = "EURUSDm"
+    timeframe: Literal["5m"] = "5m"
+    side: Literal["long", "short"]
+    volume: float = Field(gt=0, le=0.10, allow_inf_nan=False)
+    stop_loss: float = Field(gt=0, allow_inf_nan=False)
+    take_profit: float = Field(gt=0, allow_inf_nan=False)
+    idempotency_key: str = Field(min_length=8, max_length=120, pattern=r"^[A-Za-z0-9._:-]+$")
+    bar_count: int = Field(default=500, ge=120, le=5000)
+    split: Literal["full", "development", "validation", "holdout"] = "holdout"
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+def _paper_ledger() -> Any:
+    from .paper_loop import PaperRunLedger, default_ledger_path
+
+    return PaperRunLedger(default_ledger_path())
+
+
+@router.get("/paper/runs")
+def paper_runs(request: Request, limit: int = 20) -> dict[str, Any]:
+    """List recent paper runs and the ledger chain state for the Market Desk."""
+    control.guard(request)
+    ledger = _paper_ledger()
+    return {"runs": ledger.recent(limit), "ledger": ledger.verify_chain()}
+
+
+@router.get("/paper/quote")
+def paper_quote(request: Request) -> dict[str, Any]:
+    """Fresh MT5 tick for the Market Desk paper-loop form; never invents a price."""
+    control.guard(request)
+    from . import paper_loop
+
+    try:
+        return paper_loop.default_quote_provider(paper_loop.SYMBOL)
+    except paper_loop.PaperLoopError as exc:
+        raise HTTPException(exc.status_code, detail={"code": exc.code, "detail": exc.message}) from exc
+
+
+@router.post("/paper/run")
+def paper_run(body: PaperRunBody, request: Request) -> dict[str, Any]:
+    """Run one deterministic paper cycle and store its durable proof record."""
+    control.guard(request, mutation=True)
+    from . import paper_loop
+
+    actor = control._actor(request)
+    try:
+        result = paper_loop.run_paper(
+            symbol=body.symbol, timeframe=body.timeframe, side=body.side,
+            volume=body.volume, stop_loss=body.stop_loss, take_profit=body.take_profit,
+            idempotency_key=body.idempotency_key, bar_count=body.bar_count,
+            split=body.split, parameters=body.parameters, actor=actor,
+        )
+    except paper_loop.PaperLoopError as exc:
+        control.audit(request, "market.paper.run", body.idempotency_key, "refused",
+                      {"code": exc.code, "run_id": exc.run_id,
+                       "status": exc.status_code})
+        detail: dict[str, Any] = {"code": exc.code, "detail": exc.message}
+        if exc.run_id:
+            detail["run_id"] = exc.run_id
+        if exc.ledger:
+            detail["ledger"] = exc.ledger
+        raise HTTPException(exc.status_code, detail=detail) from exc
+    evaluation = result.get("evaluation") or {}
+    outcome = str(result.get("status") or "unknown")
+    control.audit(request, "market.paper.run", body.idempotency_key, outcome,
+                  {"run_id": result.get("run_id"), "status": outcome,
+                   "duplicate": bool(result.get("duplicate")),
+                   "dataset_sha256": evaluation.get("dataset_sha256"),
+                   "result_sha256": evaluation.get("result_sha256")})
+    return result
+
+
+@router.get("/paper/demo-executions")
+def paper_demo_executions(request: Request, limit: int = 20) -> dict[str, Any]:
+    """List recent governed demo executions and their hash-chain state."""
+    control.guard(request)
+    from .demo_execution import DemoExecutionLedger, default_execution_ledger_path
+
+    ledger = DemoExecutionLedger(default_execution_ledger_path())
+    return {"executions": ledger.recent(limit), "ledger": ledger.verify_chain()}
+
+
+@router.get("/paper/demo-executions/{execution_id}")
+def paper_demo_execution_status(execution_id: str, request: Request) -> dict[str, Any]:
+    control.guard(request)
+    from .demo_execution import DemoExecutionLedger, default_execution_ledger_path
+
+    found = DemoExecutionLedger(default_execution_ledger_path()).get(execution_id)
+    if found is None:
+        raise HTTPException(404, detail={"code": "demo_execution_not_found",
+                                         "detail": f"no demo execution {execution_id}"})
+    return {**found["payload"], "duplicate": False, "ledger": found["ledger"]}
+
+
+@router.post("/paper/demo-execute")
+def paper_demo_execute(body: PaperDemoExecuteBody, request: Request) -> dict[str, Any]:
+    """Place one governed demo order for an open paper position and read it back."""
+    control.guard(request, mutation=True)
+    from . import demo_execution
+
+    actor = control._actor(request)
+    audit_key = body.idempotency_key or "demo-execute"
+    try:
+        result = demo_execution.execute_paper_demo(
+            paper_run_id=body.paper_run_id, position_id=body.position_id,
+            idempotency_key=body.idempotency_key, actor=actor,
+        )
+    except demo_execution.DemoExecutionError as exc:
+        control.audit(request, "market.paper.demo_execute", audit_key, "refused",
+                      {"code": exc.code, "status": exc.status_code,
+                       "execution_id": exc.execution_id})
+        detail: dict[str, Any] = {"code": exc.code, "detail": exc.message}
+        if exc.execution_id:
+            detail["execution_id"] = exc.execution_id
+        if exc.execution:
+            detail["execution"] = exc.execution
+        raise HTTPException(exc.status_code, detail=detail) from exc
+    outcome = str(result.get("status") or "unknown")
+    control.audit(request, "market.paper.demo_execute",
+                  str(result.get("idempotency_key") or audit_key), outcome,
+                  {"execution_id": result.get("execution_id"),
+                   "paper_position_id": result.get("paper_position_id"),
+                   "status": outcome, "duplicate": bool(result.get("duplicate")),
+                   "symbol": (result.get("request") or {}).get("symbol"),
+                   "side": (result.get("request") or {}).get("side"),
+                   "volume": (result.get("request") or {}).get("volume"),
+                   "ticket_id": result.get("ticket_id"),
+                   "trace_id": result.get("trace_id"),
+                   "fill": result.get("fill"),
+                   "readback_verified": result.get("readback_verified")})
+    return result
+
+
+@router.get("/paper/demo-closes")
+def paper_demo_closes(request: Request, limit: int = 20) -> dict[str, Any]:
+    """List recent governed demo closes and their hash-chain state."""
+    control.guard(request)
+    from .demo_close import DemoCloseLedger, default_close_ledger_path
+
+    ledger = DemoCloseLedger(default_close_ledger_path())
+    return {"closes": ledger.recent(limit), "ledger": ledger.verify_chain()}
+
+
+@router.get("/paper/demo-closes/{close_id}")
+def paper_demo_close_status(close_id: str, request: Request) -> dict[str, Any]:
+    control.guard(request)
+    from .demo_close import DemoCloseLedger, default_close_ledger_path
+
+    found = DemoCloseLedger(default_close_ledger_path()).get(close_id)
+    if found is None:
+        raise HTTPException(404, detail={"code": "demo_close_not_found",
+                                         "detail": f"no demo close {close_id}"})
+    return {**found["payload"], "duplicate": False, "ledger": found["ledger"]}
+
+
+@router.post("/paper/demo-close")
+def paper_demo_close(body: PaperDemoCloseBody, request: Request) -> dict[str, Any]:
+    """Close one open demo position through Core and Cloud and read it back."""
+    control.guard(request, mutation=True)
+    from . import demo_close
+
+    actor = control._actor(request)
+    audit_key = body.idempotency_key or "demo-close"
+    try:
+        result = demo_close.execute_demo_close(
+            execution_id=body.execution_id, position_ticket=body.position_ticket,
+            idempotency_key=body.idempotency_key, actor=actor,
+        )
+    except demo_close.DemoCloseError as exc:
+        control.audit(request, "market.paper.demo_close", audit_key, "refused",
+                      {"code": exc.code, "status": exc.status_code,
+                       "close_id": exc.close_id})
+        detail: dict[str, Any] = {"code": exc.code, "detail": exc.message}
+        if exc.close_id:
+            detail["close_id"] = exc.close_id
+        if exc.close:
+            detail["close"] = exc.close
+        raise HTTPException(exc.status_code, detail=detail) from exc
+    outcome = str(result.get("status") or "unknown")
+    control.audit(request, "market.paper.demo_close",
+                  str(result.get("idempotency_key") or audit_key), outcome,
+                  {"close_id": result.get("close_id"),
+                   "execution_id": result.get("execution_id"),
+                   "position_ticket": result.get("position_ticket"),
+                   "status": outcome, "duplicate": bool(result.get("duplicate")),
+                   "trace_id": result.get("trace_id"),
+                   "fill": result.get("fill"),
+                   "readback_verified": result.get("readback_verified")})
+    return result
+
+
+@router.get("/paper/runs/{run_id}")
+def paper_run_status(run_id: str, request: Request) -> dict[str, Any]:
+    control.guard(request)
+    found = _paper_ledger().get(run_id)
+    if found is None:
+        raise HTTPException(404, detail={"code": "paper_run_not_found",
+                                         "detail": f"no paper run {run_id}"})
+    return {**found["payload"], "duplicate": False, "ledger": found["ledger"]}
+
+
+class PaperLifecycleBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: str = Field(min_length=8, max_length=120, pattern=r"^[A-Za-z0-9._:-]+$")
+
+
+def _refuse_paper(request: Request, action: str, key: str, exc: Any) -> None:
+    control.audit(request, action, key, "refused",
+                  {"code": exc.code, "run_id": exc.run_id, "status": exc.status_code})
+    detail: dict[str, Any] = {"code": exc.code, "detail": exc.message}
+    if exc.run_id:
+        detail["run_id"] = exc.run_id
+    if exc.ledger:
+        detail["ledger"] = exc.ledger
+    raise HTTPException(exc.status_code, detail=detail) from exc
+
+
+@router.post("/paper/open")
+def paper_open(body: PaperRunBody, request: Request) -> dict[str, Any]:
+    """Open one held paper position and store its durable proof record."""
+    control.guard(request, mutation=True)
+    from . import paper_loop
+
+    actor = control._actor(request)
+    try:
+        result = paper_loop.open_paper(
+            symbol=body.symbol, timeframe=body.timeframe, side=body.side,
+            volume=body.volume, stop_loss=body.stop_loss, take_profit=body.take_profit,
+            idempotency_key=body.idempotency_key, bar_count=body.bar_count,
+            split=body.split, parameters=body.parameters, actor=actor,
+        )
+    except paper_loop.PaperLoopError as exc:
+        _refuse_paper(request, "market.paper.open", body.idempotency_key, exc)
+    outcome = str(result.get("status") or "unknown")
+    evaluation = result.get("evaluation") or {}
+    control.audit(request, "market.paper.open", body.idempotency_key, outcome,
+                  {"run_id": result.get("run_id"), "status": outcome,
+                   "duplicate": bool(result.get("duplicate")),
+                   "position_id": (result.get("result") or {}).get("position_id"),
+                   "dataset_sha256": evaluation.get("dataset_sha256"),
+                   "result_sha256": evaluation.get("result_sha256")})
+    return result
+
+
+@router.post("/paper/positions/{position_id}/mark")
+def paper_position_mark(position_id: str, body: PaperLifecycleBody, request: Request) -> dict[str, Any]:
+    """Apply one fresh quote to a held paper position."""
+    control.guard(request, mutation=True)
+    from . import paper_loop
+
+    actor = control._actor(request)
+    try:
+        result = paper_loop.mark_paper(position_id, body.idempotency_key, actor=actor)
+    except paper_loop.PaperLoopError as exc:
+        _refuse_paper(request, "market.paper.mark", body.idempotency_key, exc)
+    outcome = str(result.get("status") or "unknown")
+    result_body = result.get("result") or {}
+    control.audit(request, "market.paper.mark", body.idempotency_key, outcome,
+                  {"run_id": result.get("run_id"), "position_id": position_id,
+                   "status": outcome, "duplicate": bool(result.get("duplicate")),
+                   "last_mark": result_body.get("last_mark"),
+                   "unrealized_pnl": result_body.get("unrealized_pnl")})
+    return result
+
+
+@router.post("/paper/positions/{position_id}/close")
+def paper_position_close(position_id: str, body: PaperLifecycleBody, request: Request) -> dict[str, Any]:
+    """Close a held paper position at the current simulated quote."""
+    control.guard(request, mutation=True)
+    from . import paper_loop
+
+    actor = control._actor(request)
+    try:
+        result = paper_loop.close_paper(position_id, body.idempotency_key, actor=actor)
+    except paper_loop.PaperLoopError as exc:
+        _refuse_paper(request, "market.paper.close", body.idempotency_key, exc)
+    outcome = str(result.get("status") or "unknown")
+    result_body = result.get("result") or {}
+    control.audit(request, "market.paper.close", body.idempotency_key, outcome,
+                  {"run_id": result.get("run_id"), "position_id": position_id,
+                   "status": outcome, "duplicate": bool(result.get("duplicate")),
+                   "exit_price": result_body.get("exit_price"),
+                   "realized_pnl": result_body.get("realized_pnl")})
+    return result
 
 
 @router.get("/policies")

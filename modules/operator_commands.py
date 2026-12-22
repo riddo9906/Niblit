@@ -122,8 +122,11 @@ def _permission_actions(name, meta, risk):
     return list(dict.fromkeys(actions))
 
 
-def _command_outcome(result):
+def _command_outcome(result, response_source=None):
     """Normalize legacy diagnostics without treating stopped status as failure."""
+    if response_source == "fallback":
+        detail = str(result).strip() if isinstance(result, str) and result.strip() else "no handler answer"
+        return "error", f"Command was not handled and fell through to generic chat fallback: {detail[:300]}"
     if result is None:
         return 'unavailable', 'The original handler returned no response'
     if isinstance(result, dict):
@@ -277,7 +280,10 @@ def execute_operator_command(core, name, arguments=None, *, confirmed=False, req
                 result = format_unified_status(core)
             else:
                 result = getattr(core, target).handle_command(text)
-            status, error = _command_outcome(result)
+            status, error = _command_outcome(
+                result,
+                getattr(core, '_last_response_source', None) if target == 'core' else None,
+            )
             from modules.command_effects import observe
             effect=observe(core,text)
             if status=='success' and effect is not None and not effect['verified']:

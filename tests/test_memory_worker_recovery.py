@@ -1,4 +1,4 @@
-"""Existing worker recovery/fairness; fake Qdrant only, real SQLite/ingress."""
+﻿"""Existing worker recovery/fairness; fake Qdrant only, real SQLite/ingress."""
 import json,sqlite3,threading
 import pytest
 from modules.memory_laboratory.runtime import MemoryRuntime
@@ -24,13 +24,13 @@ def test_phase_fault_does_not_starve_market_or_leak_message(runtime,monkeypatch)
     from modules.memory_laboratory.market import MarketJournal
     monkeypatch.setattr(MarketJournal,'repair_pending',lambda self:events.append(('journal',8)) or 0)
     runtime.run_once()
-    assert events==[('general',4),('market',8),('journal',8)]
+    assert events==[('general',4),('market',1),('journal',8)]
     error=runtime.phase_status['general_projection']['error']
     assert error=={'error_type':'OperationalError','sqlite_errorcode':5,'sqlite_errorname':'SQLITE_BUSY'}
     assert 'private' not in json.dumps(runtime.status())
     assert runtime.source_error is None  # projection fault is not a source fault
     failure[0]=False;events.clear();runtime.run_once()
-    assert events==[('general',4),('market',8),('general',28),('journal',8)]
+    assert events==[('general',4),('market',1),('journal',8)]
     state=runtime.phase_status['general_projection']
     assert state['state']=='ok' and 'error' not in state and state['last_error']['sqlite_errorcode']==5
     assert state['recovered_at']
@@ -44,7 +44,7 @@ def test_legacy_sync_failure_recovers_without_blocking_projection(runtime,monkey
     monkeypatch.setattr(runtime,'sync_knowledge_file',sync)
     monkeypatch.setattr(runtime,'tick',lambda limit:calls.append(limit) or {'completed':0,'failed':0})
     monkeypatch.setattr(runtime,'tick_market_partitions',lambda limit:{'completed':0,'failed':0})
-    runtime.run_once();assert runtime.source_error=='OperationalError' and calls==[4,28]
+    runtime.run_once();assert runtime.source_error=='OperationalError' and calls==[4]
     fail[0]=False;runtime._last_sync=-1e10;runtime.run_once()
     assert runtime.source_error is None and runtime.phase_status['knowledge_sync']['state']=='ok'
     assert runtime.phase_status['knowledge_sync']['last_error']['error_type']=='OperationalError'
@@ -55,7 +55,7 @@ def test_market_failure_does_not_disable_general_memory(runtime,monkeypatch):
     def unavailable(limit):raise ConnectionError('private endpoint')
     monkeypatch.setattr(runtime,'tick_market_partitions',unavailable)
     runtime.run_once()
-    assert calls==[4,28] and runtime.phase_status['market_partitions']['state']=='error'
+    assert calls==[4] and runtime.phase_status['market_partitions']['state']=='error'
     assert runtime.phase_status['market_journal']['state']=='ok'
 
 
@@ -80,6 +80,8 @@ def test_atomic_start_does_not_create_duplicate_workers(runtime,monkeypatch):
 
 def test_real_market_episode_served_before_general_tail(pipeline,monkeypatch):
     monkeypatch.delenv("NIBLIT_MEMORY_SYNC_SOURCE",raising=False)
+    monkeypatch.setenv("NIBLIT_MEMORY_GENERAL_JOBS_PER_CYCLE","8")
+    monkeypatch.setenv("NIBLIT_MEMORY_MARKET_JOBS_PER_CYCLE","8")
     r=pipeline.runtime;g=pipeline.gateway
     general=[r.enqueue(source=f'fixture-general-{i}',content=f'General fact {i}') for i in range(6)]
     receipt=ingest(pipeline,observation()).metadata['market_memory']
@@ -125,3 +127,4 @@ def test_unchanged_snapshot_performs_no_writes_and_rechecks_permission(runtime,t
     assert not any(x.lstrip().upper().startswith(('INSERT','UPDATE','DELETE')) for x in statements)
     runtime.gateway.authorize=lambda *args:False
     with pytest.raises(PermissionError):runtime.enqueue_fact({'key':'fact-1','value':{'content':'Evidence 1'}})
+

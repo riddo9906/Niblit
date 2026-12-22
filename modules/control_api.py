@@ -37,7 +37,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -369,8 +369,19 @@ def guard(request: Request, *, mutation: bool = False) -> None:
         origin = request.headers.get("origin")
         known_origins = _ui_origins()
         if origin is not None and "*" not in known_origins and origin not in known_origins:
-            origin_host = (urlparse(origin).hostname or "").strip().lower()
-            if origin_host not in trusted:
+            parsed_origin = urlparse(origin)
+            origin_host = (parsed_origin.hostname or "").strip().lower()
+            request_host = (request.headers.get("host") or "").strip().lower()
+            # A page Core serves itself (for example /collab) is same-origin.
+            # Accept it only when the Origin host and port equal the request Host
+            # and that host is loopback or explicitly trusted; foreign origins
+            # still fail closed with origin_refused.
+            same_origin = bool(
+                origin_host in LOOPBACK_HOSTS | trusted
+                and parsed_origin.scheme in ("http", "https")
+                and parsed_origin.netloc.strip().lower() == request_host
+            )
+            if origin_host not in trusted and not same_origin:
                 raise HTTPException(403, detail={"code": "origin_refused",
                                                  "detail": f"Origin {origin} is not a known Niblit UI origin."})
     if mutation and (os.environ.get(READ_ONLY_ENV) or "").strip() in ("1", "true", "yes"):
@@ -472,13 +483,13 @@ def _gguf_metadata(path: Path) -> dict[str, Any]:
 
 
 def _model_roots() -> list[Path]:
-    configured = (os.environ.get("NIBLIT_MODEL_DIRS") or os.environ.get("NIBLIT_GGUF_DIRS") or "").strip()
+    configured = (os.environ.get("NIBLIT_MODEL_DIRS") or os.environ.get("NIBLIT_GGUF_DIRS") or os.environ.get("NIBLIT_GGUF_MODEL_DIR") or "").strip()
     roots: list[Path] = []
     if configured:
         # An explicit configuration replaces the defaults; it does not add to them.
         roots.extend(Path(part).expanduser() for part in configured.split(os.pathsep) if part.strip())
     else:
-        for candidate in (Path("D:/models"), Path("C:/models"),
+        for candidate in (Path(__file__).resolve().parents[1] / "models",
                           Path.home() / "models", Path.home() / ".cache" / "niblit" / "models"):
             roots.append(candidate)
     seen: list[Path] = []
@@ -704,7 +715,7 @@ def runtime_binary_probe() -> dict[str, Any]:
     if runtime_dir:
         roots.append(Path(runtime_dir))
     roots.extend([Path(__file__).resolve().parents[1] / "llama-runtime",
-                  Path("D:/NiblitAIOS/runtimes")])
+                  Path(__file__).resolve().parents[1].parent.parent / "runtimes"])
     for root in roots:
         searched.append(str(root))
         for name in names:
@@ -789,35 +800,108 @@ def _probe(service_id: str, url: str, path: str, *, timeout: float = 3.0) -> dic
             "latency_ms": latency, "http_status": response.status_code}
 
 
+# Fallback only when the runtime descriptor is unavailable. The canonical list
+# of services and health routes is config/runtime.r23.json through
+# modules.runtime_descriptor, so the control plane sees the whole stack.
 SERVICE_DEFINITIONS = (
     ("niblit-core", "Niblit Core", "core", "SELF", "/health", None),
     ("niblit-lean-analysis", "Lean analysis service", "quantitative", "LEAN", "/healthz", None),
     ("niblit-cloud", "Niblit Cloud inference", "inference", "CLOUD", "/health", None),
 )
 
+_SERVICE_DISPLAY = {
+    "core": "Niblit Core",
+    "cloud": "Niblit Cloud inference",
+    "lean": "Lean analysis service",
+    "lean_trading_runtime": "Paper trading runtime",
+    "memory_desk": "Memory desk",
+    "qdrant": "Qdrant vector store",
+    "freqtrade": "Freqtrade dry-run",
+    "llama_cpp_8766": "llama.cpp server",
+    "mt5_adapter": "MT5 adapter",
+    "mobile_gateway": "Mobile gateway",
+    "client_portal": "Client portal",
+    "mcp_gateway": "MCP gateway",
+    "mcp_gateway_gemini": "Gemini MCP gateway",
+    "buffy_mcp": "Buffy MCP gateway",
+    "desktop_commander": "Desktop Commander",
+    "local_model_mcp": "Local Model MCP",
+    "mcs": "Market Cognition System",
+    "ui_dev": "Desktop UI dev server",
+}
+_SERVICE_ALIASES = {
+    "niblit-core": "core",
+    "niblit-lean-analysis": "lean",
+    "niblit-cloud": "cloud",
+}
+
+
+def _service_catalog() -> list[dict[str, Any]]:
+    """Every declared service with its health route, from the runtime descriptor."""
+    try:
+        from modules.runtime_descriptor import dependencies
+
+        declared = dependencies()
+    except Exception:
+        declared = []
+    specs: list[dict[str, Any]] = []
+    for item in declared:
+        name = str(item.get("name") or "").strip()
+        url = str(item.get("url") or "").strip()
+        parts = urlsplit(url)
+        if not name or parts.scheme not in ("http", "https") or not parts.hostname:
+            continue
+        specs.append({
+            "service_id": name,
+            "display_name": _SERVICE_DISPLAY.get(name, name.replace("_", " ").title()),
+            "kind": str(item.get("kind") or "service"),
+            "origin": f"{parts.scheme}://{parts.netloc}",
+            "path": parts.path or "/",
+            "self": name == "core",
+        })
+    if specs:
+        return specs
+    return [
+        {"service_id": service_id, "display_name": display, "kind": kind,
+         "origin": "self" if source == "SELF" else (_lean_url() if source == "LEAN" else _cloud_url()),
+         "path": path, "self": source == "SELF"}
+        for service_id, display, kind, source, path, _ in SERVICE_DEFINITIONS
+    ]
+
 
 def service_status() -> dict[str, Any]:
+    from concurrent.futures import ThreadPoolExecutor
+
+    specs = _service_catalog()
     configured = _configured_services()
+
+    def probe_spec(spec: dict[str, Any]) -> dict[str, Any]:
+        if spec["self"]:
+            return {"state": "ready", "detail": "Core is serving this request",
+                    "latency_ms": 0.0, "http_status": 200}
+        # Cloud can legitimately take longer than a bare loopback health check
+        # while llama.cpp is busy; give it a realistic 6 s bound.
+        probe_timeout = 6.0 if spec["service_id"] == "cloud" else 2.0
+        return _probe(spec["service_id"], spec["origin"], spec["path"], timeout=probe_timeout)
+
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(specs)))) as pool:
+        probes = list(pool.map(probe_spec, specs))
     services: list[dict[str, Any]] = []
     counts = {"ready": 0, "degraded": 0, "unavailable": 0, "offline": 0}
-    for service_id, display, kind, source, path, _ in SERVICE_DEFINITIONS:
-        entry = configured.get(service_id) or {}
-        if source == "SELF":
-            probe = {"state": "ready", "detail": "Core is serving this request",
-                     "latency_ms": 0.0, "http_status": 200}
-            url = "self"
-        else:
-            url = _lean_url() if source == "LEAN" else _cloud_url()
-            probe = _probe(service_id, url, path)
+    for spec, probe in zip(specs, probes):
+        service_id = spec["service_id"]
+        alias = next((old for old, new in _SERVICE_ALIASES.items() if new == service_id), None)
+        entry = configured.get(service_id) or (configured.get(alias) if alias else None) or {}
         state = entry.get("state_override") or probe["state"]
         counts[state] = counts.get(state, 0) + 1
+        url = spec["origin"]
         services.append({
             "service_id": service_id,
-            "display_name": entry.get("display_name", display),
-            "kind": kind,
+            "display_name": entry.get("display_name", spec["display_name"]),
+            "kind": spec["kind"],
             "host": entry.get("host") or _host_of(url),
             "port": entry.get("port") or _port_of(url),
-            "health_path": path,
+            "health_path": spec["path"],
             "state": state,
             "detail": entry.get("detail") or probe["detail"],
             "latency_ms": probe["latency_ms"],
@@ -1296,11 +1380,12 @@ def services(request: Request) -> dict[str, Any]:
 @router.post("/services/{service_id}/{action}")
 def service_action(service_id: str, action: str, request: Request) -> dict[str, Any]:
     guard(request, mutation=True)
-    if service_id not in {entry[0] for entry in SERVICE_DEFINITIONS}:
+    canonical_id = _SERVICE_ALIASES.get(service_id, service_id)
+    if canonical_id not in {spec["service_id"] for spec in _service_catalog()}:
         raise HTTPException(404, detail={"code": "unknown_service", "service_id": service_id})
     if action == "probe":
         result = next(entry for entry in service_status()["services"]
-                      if entry["service_id"] == service_id)
+                      if entry["service_id"] == canonical_id)
         audit(request, "services.probe", service_id, result["state"], {"detail": result["detail"]})
         return result
     if action == "start":

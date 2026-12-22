@@ -260,7 +260,7 @@ class GradedCurriculum:
         db: Any,
         self_teacher: Optional[Any] = None,
         exam_interval_secs: int = 3600,   # run exam check every hour
-        defer_teaching: bool = False,
+        defer_teaching: bool = True,
     ) -> None:
         self.db = db
         self.self_teacher = self_teacher
@@ -522,7 +522,7 @@ def get_graded_curriculum(
     db: Optional[Any] = None,
     self_teacher: Optional[Any] = None,
     exam_interval_secs: int = 3600,
-    defer_teaching: bool = False,
+    defer_teaching: bool = True,
 ) -> Optional[GradedCurriculum]:
     """Return (and lazily create) the process-level GradedCurriculum singleton."""
     global _instance  # pylint: disable=global-statement

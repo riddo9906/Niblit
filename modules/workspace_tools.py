@@ -549,6 +549,187 @@ def read_workspace_pdf(rel_path: str, event_bus=None) -> Dict[str, Any]:
             "needs_ocr": False}
 
 
+def read_workspace_json(rel_path: str, max_chars: Any = None,
+                        event_bus=None) -> Dict[str, Any]:
+    """Read and parse a JSON file inside the authorized workspace."""
+    import json as _json
+    root = _default_root()
+    try:
+        target = _safe_resolve(root, rel_path)
+    except WorkspacePolicyError as exc:
+        return {"error": str(exc), "path": rel_path}
+    if not target.exists() or not target.is_file():
+        return {"error": "not_found", "path": rel_path}
+    if target.suffix.lower() != ".json":
+        return {"error": "json_file_required", "path": rel_path}
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        return {"error": f"stat_failed: {exc}", "path": rel_path}
+    if size > MAX_FILE_BYTES:
+        return {"error": f"file too large ({size} > {MAX_FILE_BYTES} bytes)",
+                "path": rel_path}
+    try:
+        data = _json.loads(target.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError) as exc:
+        return {"error": "invalid_json", "path": rel_path,
+                "detail": type(exc).__name__}
+    limit = max(200, min(int(max_chars or MAX_READ_CHARS), MAX_READ_CHARS))
+    rendered = _json.dumps(data, ensure_ascii=False, default=str)
+    truncated = len(rendered) > limit
+    _emit(event_bus, "workspace.json.read", {"path": rel_path, "size": size,
+                                             "truncated": truncated})
+    return {"path": rel_path, "data": data, "size": size,
+            "truncated": truncated,
+            "keys": sorted(data.keys())[:200] if isinstance(data, dict) else [],
+            "rendered": rendered[:limit]}
+
+
+def read_workspace_html(rel_path: str, max_chars: Any = None,
+                        event_bus=None) -> Dict[str, Any]:
+    """Extract bounded readable text, title and links from an HTML file."""
+    from html.parser import HTMLParser
+
+    root = _default_root()
+    try:
+        target = _safe_resolve(root, rel_path)
+    except WorkspacePolicyError as exc:
+        return {"error": str(exc), "path": rel_path}
+    if not target.exists() or not target.is_file():
+        return {"error": "not_found", "path": rel_path}
+    if target.suffix.lower() not in {".html", ".htm"}:
+        return {"error": "html_file_required", "path": rel_path}
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        return {"error": f"stat_failed: {exc}", "path": rel_path}
+    if size > MAX_FILE_BYTES:
+        return {"error": f"file too large ({size} > {MAX_FILE_BYTES} bytes)",
+                "path": rel_path}
+    limit = max(200, min(int(max_chars or MAX_READ_CHARS), MAX_READ_CHARS))
+
+    class _Parser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.title = ""
+            self.text: List[str] = []
+            self.links: List[Dict[str, str]] = []
+            self._skip = 0
+            self._in_title = False
+
+        def handle_starttag(self, tag, attrs):
+            tag = tag.lower()
+            if tag in {"script", "style", "noscript"}:
+                self._skip += 1
+            elif tag == "title":
+                self._in_title = True
+            elif tag == "a":
+                href = dict(attrs).get("href")
+                if href and len(self.links) < 100:
+                    self.links.append({"href": href[:500]})
+
+        def handle_endtag(self, tag):
+            tag = tag.lower()
+            if tag in {"script", "style", "noscript"} and self._skip:
+                self._skip -= 1
+            elif tag == "title":
+                self._in_title = False
+
+        def handle_data(self, data):
+            chunk = " ".join(str(data or "").split())
+            if not chunk:
+                return
+            if self._in_title:
+                self.title = (self.title + " " + chunk).strip()[:300]
+            elif not self._skip:
+                self.text.append(chunk)
+
+    try:
+        parser = _Parser()
+        parser.feed(target.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError) as exc:
+        return {"error": "html_parse_failed", "path": rel_path,
+                "detail": type(exc).__name__}
+    text = "\n".join(parser.text)
+    truncated = len(text) > limit
+    text = text[:limit]
+    _emit(event_bus, "workspace.html.read", {"path": rel_path, "size": size,
+                                             "links": len(parser.links)})
+    return {"path": rel_path, "title": parser.title, "text": text,
+            "links": parser.links, "size": size, "truncated": truncated,
+            "returned_chars": len(text)}
+
+
+def read_workspace_table(rel_path: str, max_rows: Any = None,
+                         max_chars: Any = None, event_bus=None) -> Dict[str, Any]:
+    """Read bounded rows from a CSV or XLSX table in the workspace."""
+    root = _default_root()
+    try:
+        target = _safe_resolve(root, rel_path)
+    except WorkspacePolicyError as exc:
+        return {"error": str(exc), "path": rel_path}
+    if not target.exists() or not target.is_file():
+        return {"error": "not_found", "path": rel_path}
+    suffix = target.suffix.lower()
+    if suffix not in {".csv", ".xlsx"}:
+        return {"error": "table_file_required", "path": rel_path}
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        return {"error": f"stat_failed: {exc}", "path": rel_path}
+    if size > MAX_FILE_BYTES:
+        return {"error": f"file too large ({size} > {MAX_FILE_BYTES} bytes)",
+                "path": rel_path}
+    try:
+        rows_limit = max(1, min(int(max_rows or 200), 500))
+    except (TypeError, ValueError):
+        rows_limit = 200
+    try:
+        char_limit = max(200, min(int(max_chars or MAX_READ_CHARS), MAX_READ_CHARS))
+    except (TypeError, ValueError):
+        char_limit = MAX_READ_CHARS
+    rows: List[List[str]] = []
+    sheet_names: List[str] = []
+    truncated = False
+    try:
+        if suffix == ".csv":
+            import csv
+            with open(target, "r", encoding="utf-8", errors="replace", newline="") as handle:
+                for index, row in enumerate(csv.reader(handle)):
+                    if index >= rows_limit:
+                        truncated = True
+                        break
+                    rows.append([str(cell)[:2000] for cell in row[:50]])
+        else:
+            from openpyxl import load_workbook
+            workbook = load_workbook(str(target), read_only=True, data_only=True)
+            try:
+                sheet_names = list(workbook.sheetnames)[:50]
+                sheet = workbook[workbook.sheetnames[0]]
+                for index, row in enumerate(sheet.iter_rows(values_only=True)):
+                    if index >= rows_limit:
+                        truncated = True
+                        break
+                    rows.append(["" if cell is None else str(cell)[:2000]
+                                 for cell in row[:50]])
+            finally:
+                workbook.close()
+    except Exception as exc:
+        return {"error": "table_read_failed", "path": rel_path,
+                "detail": type(exc).__name__}
+    headers = rows[0] if rows else []
+    body_rows = rows[1:] if len(rows) > 1 else []
+    rendered = "\n".join("\t".join(row) for row in rows)
+    if len(rendered) > char_limit:
+        rendered = rendered[:char_limit]
+        truncated = True
+    _emit(event_bus, "workspace.table.read", {"path": rel_path,
+                                               "rows": len(body_rows)})
+    return {"path": rel_path, "headers": headers, "rows": body_rows,
+            "row_count": len(body_rows), "sheet_names": sheet_names,
+            "rendered": rendered, "size": size, "truncated": truncated}
+
+
 def inspect_python_workspace(rel_path: str, event_bus=None) -> Dict[str, Any]:
     """Parse an authorized Python source file without importing or executing it."""
     root = _default_root()

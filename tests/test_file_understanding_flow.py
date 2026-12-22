@@ -25,7 +25,7 @@ class Memory:
     def add(self, role, content):
         self.messages.append({"role": role, "content": content})
 
-    def add_exchange(self, user, assistant):
+    def add_exchange(self, user, assistant, model="", source=""):
         self.add("user", user)
         self.add("assistant", assistant)
         return True
@@ -86,7 +86,7 @@ def test_dashboard_file_question_reads_real_source_and_supports_followup(
           "It adds the supplied values directly; there is no fallback branch."}}]},
     ]
 
-    def fake_cloud(messages, model, tools=None, tool_choice=None, max_tokens=512):
+    def fake_cloud(messages, model, tools=None, tool_choice=None, max_tokens=512, response_format=None):
         requests.append({"messages": list(messages), "tools": list(tools or []),
                           "tool_choice": tool_choice})
         return scripted.pop(0)
@@ -148,7 +148,7 @@ def test_named_source_is_read_even_when_model_never_emits_tools(tmp_path, monkey
     monkeypatch.setattr(server, "get_core", lambda: object())
     monkeypatch.setattr(llm_chat_memory, "get_llm_chat_memory", lambda: memory)
     calls = []
-    def plain_model(messages, model, tools=None, tool_choice=None, max_tokens=512):
+    def plain_model(messages, model, tools=None, tool_choice=None, max_tokens=512, response_format=None):
         calls.append((messages, tools))
         assert any("return a + b" in item.get("content", "") for item in messages)
         return {"choices": [{"message": {"role": "assistant", "content": "add returns a + b (calculator.py:2)."}}]}
@@ -182,7 +182,7 @@ def test_dashboard_inspects_an_actual_niblit_module(monkeypatch):
     ]
     calls = []
 
-    def fake_cloud(messages, model, tools=None, tool_choice=None, max_tokens=512):
+    def fake_cloud(messages, model, tools=None, tool_choice=None, max_tokens=512, response_format=None):
         calls.append(list(messages))
         return tool_responses.pop(0)
 
@@ -273,7 +273,7 @@ def test_dashboard_summarizes_pdf_from_governed_page_text_and_supports_followup(
           "It compares the result against the report's prior baseline."}}]},
     ]
 
-    def fake_cloud(messages, model, tools=None, tool_choice=None, max_tokens=512):
+    def fake_cloud(messages, model, tools=None, tool_choice=None, max_tokens=512, response_format=None):
         requests.append({"messages": list(messages), "tools": list(tools or [])})
         return responses.pop(0)
 
@@ -322,7 +322,7 @@ def test_dashboard_withholds_pdf_summary_with_unsupported_numeric_claims(
     monkeypatch.setattr(llm_chat_memory, "get_llm_chat_memory", lambda: Memory())
     requests = []
 
-    def fake_cloud(messages, model, tools=None, tool_choice=None, max_tokens=512):
+    def fake_cloud(messages, model, tools=None, tool_choice=None, max_tokens=512, response_format=None):
         requests.append({"messages": list(messages), "tools": list(tools or [])})
         return {"choices": [{"message": {"role": "assistant", "content":
             "Revenue was $1,234,567, a decline of 5.2%."}}],
@@ -367,3 +367,52 @@ def test_dashboard_reports_scanned_pdf_instead_of_fabricating_summary(
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "no_extractable_text"
     assert "needs OCR" in response.json()["reply"]
+
+
+def test_workspace_list_dot_success_is_not_contradicted_by_model_prose(tmp_path, monkeypatch):
+    """A successful workspace_list receipt must win over a failure claim from the model."""
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("NIBLIT_WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setenv("NIBLIT_DATA_DIR", str(tmp_path / "data"))
+    (tmp_path / "alpha.txt").write_text("alpha", encoding="utf-8")
+    (tmp_path / "beta.txt").write_text("beta", encoding="utf-8")
+    memory = Memory()
+    loop = _workspace_loop(monkeypatch)
+    monkeypatch.setattr(server, "get_core", lambda: object())
+    monkeypatch.setattr(llm_chat_memory, "get_llm_chat_memory", lambda: memory)
+    import niblit_brain
+    from modules.capability_registry import reset_capability_registry
+
+    scripted = [
+        "list .",
+        "none",
+        "Tool failed: workspace_list could not find . (not_found). "
+        "I did not list the directory and will not invent its contents.",
+    ]
+    brain = SimpleNamespace(
+        model_catalog_sync=lambda: {"default": "test-model"},
+        chat_completion_sync=lambda payload: {
+            "model": "test-model",
+            "choices": [{"message": {"role": "assistant", "content": scripted.pop(0)}}],
+        },
+    )
+    monkeypatch.setattr(niblit_brain, "get_niblit_cloud_brain", lambda: brain)
+    from modules import workspace_selection
+
+    monkeypatch.setitem(workspace_selection.ROOTS, "niblit-workspace", tmp_path)
+    reset_capability_registry()
+    try:
+        response = TestClient(server.app).post("/chat", json={"text": "list ."})
+    finally:
+        reset_capability_registry()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["tool_trace"][0]["tool"] == "workspace_list"
+    assert body["tool_trace"][0]["status"] == "success"
+    assert body["tools_executed"][0]["tool"] == "workspace_list"
+    assert "Tool failed" not in body["reply"]
+    assert "could not find" not in body["reply"]
+    assert "Listed 2 entries in ." in body["reply"]
+    assert memory.messages[-1]["content"] == body["reply"]

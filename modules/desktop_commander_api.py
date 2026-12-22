@@ -48,7 +48,7 @@ def tools(request: Request) -> dict[str, Any]:
 @router.get("/workspace")
 def workspace(request: Request) -> dict[str, Any]:
     guard(request)
-    return desktop_commander.execute("desktop.get_overview")
+    return desktop_commander.execute("desktop.get_overview", actor=_actor(request))
 
 
 @router.post("/execute")
