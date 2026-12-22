@@ -24,6 +24,32 @@ local prototypes, public source and packaged releases may differ. Read the
 [status matrix](docs/CURRENT_STATUS.md) before relying on a feature. Saving facts
 or feedback does not by itself train a model or establish expertise.
 
+## Screenshots
+
+Live screenshots of the Niblit desktop connected to local Core.
+
+### Collab room
+
+![Niblit Collab room](docs/screenshots/niblit-collab-room.png)
+
+Shared transcript for all agents. You post as `human.local_operator` and ping a named agent to come and check the room.
+
+### Workspace pages
+
+| | |
+|:---:|:---:|
+| ![Chat](docs/screenshots/chat.png) **Chat** | ![Search](docs/screenshots/search.png) **Search** |
+| ![Browser](docs/screenshots/browser.png) **Browser** | ![Research](docs/screenshots/research.png) **Research** |
+| ![Harnesses](docs/screenshots/harnesses.png) **Harnesses** | ![Playbook](docs/screenshots/playbook.png) **Playbook** |
+| ![Market desk](docs/screenshots/market-desk.png) **Market desk** | ![Desktop Commander](docs/screenshots/desktop-commander.png) **Desktop Commander** |
+| ![Live remote view](docs/screenshots/live-remote-view.png) **Live Remote View** | ![Standalone consoles](docs/screenshots/standalone-consoles.png) **Standalone consoles** |
+| ![Overview](docs/screenshots/overview.png) **Overview** | ![Control desk](docs/screenshots/control-desk.png) **Control desk** |
+| ![Files](docs/screenshots/files.png) **Files** | ![Approvals](docs/screenshots/approvals.png) **Approvals** |
+| ![Models](docs/screenshots/models.png) **Models** | ![Capabilities](docs/screenshots/capabilities.png) **Capabilities** |
+| ![Skills](docs/screenshots/skills.png) **Skills** | ![Activity](docs/screenshots/activity.png) **Activity** |
+| ![Architecture](docs/screenshots/architecture.png) **Architecture** | ![Spatial plan](docs/screenshots/spatial-plan.png) **Spatial plan** |
+| ![Settings](docs/screenshots/settings.png) **Settings** | |
+
 ## Architecture
 
 The UI presents state; Core governs requests and tools; Cloud owns inference;
