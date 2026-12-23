@@ -33,6 +33,14 @@
       "permissions": ["repository.read"],
       "allowed_workspaces": ["chat", "command", "code", "architecture", "research", "planning"],
       "keywords": ["repository", "repositories", "list", "registered"]
+    },
+    "read_repository_file": {
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "permissions": ["repository.read"],
+      "allowed_workspaces": ["chat", "command", "code", "architecture", "research", "planning"],
+      "keywords": ["repository", "source", "file", "read", "code", "inspect"]
     }
   }
 }

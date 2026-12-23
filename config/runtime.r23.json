@@ -19,6 +19,7 @@
     "mcp_gateway_gemini",
     "buffy_mcp",
     "gordon_mcp",
+    "copilot_mcp",
     "mobile_gateway",
     "client_portal",
     "ui_dev"
@@ -67,7 +68,8 @@
       "NIBLIT_LIVE_MT5_EXPECTED_LOGIN": "201150968",
       "NIBLIT_LIVE_MT5_EXPECTED_SERVER": "Headway-Real",
       "NIBLIT_TRADE_LIVE_SWITCH_FILE": "D:/NiblitAIOS/runtime/trading-desk/trade-live-switch.json",
-      "NIBLIT_DEFAULT_MODEL_ID": "qwen2.5-coder-3b"
+      "NIBLIT_DEFAULT_MODEL_ID": "qwen3-4b",
+      "DEFAULT_MODEL_ID": "qwen3-4b"
     },
     "module": "app.main:app",
     "host": "127.0.0.1"
@@ -355,6 +357,18 @@
       "expected_instances": 1
     },
     {
+      "name": "copilot_mcp",
+      "owner": "repositories/Niblit modules/mcp_gateway_app.py",
+      "kind": "managed",
+      "required": false,
+      "url": "http://127.0.0.1:8814/healthz",
+      "depends_on": [
+        "core"
+      ],
+      "description": "Dedicated GitHub Copilot agent MCP gateway on 8814 with profile copilot.agent. Room read/post, read-only inspection and task proposals; Core remains authoritative.",
+      "expected_instances": 1
+    },
+    {
       "name": "memory_desk",
       "owner": "repositories/Niblit modules/memory_laboratory",
       "kind": "managed",
@@ -404,8 +418,9 @@
       "NIBLIT_CONTROL_TRUSTED_HOSTS": "niblit.tail9bfde8.ts.net",
       "NIBLIT_UI_ORIGINS": "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:4173,http://localhost:4173,tauri://localhost,http://tauri.localhost,https://tauri.localhost,https://niblit.local,https://niblit.tail9bfde8.ts.net:9443,http://127.0.0.1:5180,http://localhost:5180",
       "NIBLIT_GGUF_MODEL_DIR": "D:/models",
-      "NIBLIT_DEFAULT_MODEL_ID": "qwen2.5-coder-3b",
-      "NIBLIT_NATIVE_MODEL_ID": "qwen2.5-coder-3b",
+      "NIBLIT_DEFAULT_MODEL_ID": "qwen3-4b",
+      "NIBLIT_NATIVE_MODEL_ID": "qwen3-4b",
+      "NIBLIT_CHAT_MODEL": "qwen3-4b",
       "NIBLIT_TOOL_LOOP_SINGLE_PASS": "1",
       "NIBLIT_MT5_ADAPTER_URL": "http://127.0.0.1:8793",
       "NIBLIT_TRADE_LIVE_SWITCH_FILE": "D:/NiblitAIOS/runtime/trading-desk/trade-live-switch.json",
@@ -545,6 +560,35 @@
       "NIBLIT_EXTERNAL_JWT_SECRET_FILE": "D:/NiblitAIOS/secrets/external-jwt.secret",
       "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
       "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/gordon-mcp"
+    }
+  },
+  "copilot_mcp": {
+    "description": "Dedicated GitHub Copilot agent MCP gateway (Streamable HTTP) on 8814 with profile copilot.agent. Single-principal profile; Core remains authoritative for scopes, workspaces, tools and human approval.",
+    "directory": "D:/NiblitAIOS/repositories/Niblit",
+    "module": "modules.mcp_gateway_app:app",
+    "python": "python",
+    "host": "127.0.0.1",
+    "port": 8814,
+    "health_url": "http://127.0.0.1:8814/healthz",
+    "ready_timeout_seconds": 60,
+    "secrets": {
+      "NIBLIT_EXTERNAL_JWT_SECRET": "external-jwt.secret"
+    },
+    "env": {
+      "NIBLIT_CORE_URL": "http://127.0.0.1:8801",
+      "NIBLIT_MCP_HOST": "127.0.0.1",
+      "NIBLIT_MCP_PORT": "8814",
+      "NIBLIT_MCP_PATH": "/mcp",
+      "NIBLIT_MCP_CLIENT_PROFILE": "copilot.agent",
+      "NIBLIT_EXTERNAL_OAUTH_SUBJECT": "copilot.agent",
+      "NIBLIT_EXTERNAL_ISSUER": "https://niblit.tail9bfde8.ts.net:10008",
+      "NIBLIT_EXTERNAL_RESOURCE_URL": "https://niblit.tail9bfde8.ts.net:10008",
+      "NIBLIT_EXTERNAL_AUDIENCE": "niblit-mcp-gateway",
+      "NIBLIT_EXTERNAL_CORE_ISSUER": "https://niblit.tail9bfde8.ts.net:10004",
+      "NIBLIT_EXTERNAL_JWT_SECRET_FILE": "D:/NiblitAIOS/secrets/external-jwt.secret",
+      "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret",
+      "NIBLIT_MCP_ALLOWED_HOSTS": "niblit.tail9bfde8.ts.net:*,127.0.0.1:*",
+      "NIBLIT_DATA_DIR": "D:/NiblitAIOS/data/copilot-mcp"
     }
   },
   "desktop_commander": {

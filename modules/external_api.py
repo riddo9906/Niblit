@@ -369,8 +369,20 @@ async def _invoke(request: Request, *, tool: str | None, arguments: dict[str, An
     # caller cannot mint a tool series by inventing a name.
     tool_label = str(record.get("tool_name") or "unknown")
     surface = _surface(request)
-    timeout = float(record.get("timeout_seconds") or 60)
     started = time.perf_counter()
+    # Wait for an in-flight startup warm-up before the per-tool execution
+    # timeout begins. A cold Core build is readiness, not tool execution, so it
+    # must not surface as capability_timeout for the first call.
+    wait_for_warmup = getattr(facade, "wait_for_warmup", None)
+    if callable(wait_for_warmup) and not await asyncio.to_thread(wait_for_warmup):
+        external_metrics.record_call(surface, tool_label, "timeout",
+                                     time.perf_counter() - started)
+        return problem(503, "capability_warming_up",
+                       f"{tool or capability_id} is still waiting for Core's external surface to warm up; retry shortly",
+                       request_id=caller.request_id,
+                       extra={"capability_id": record.get("capability_id"),
+                              "warmup": facade.warmup_state()})
+    timeout = float(record.get("timeout_seconds") or 60)
     try:
         from modules import telemetry
 

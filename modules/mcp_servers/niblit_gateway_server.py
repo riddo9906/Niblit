@@ -558,6 +558,33 @@ def build_server(*, require_http_auth: bool = True,
 
     @server.tool(
         description=(
+            "Read a text or source file from a registered Niblit repository through "
+            "Core's governed read path. Read-only; repository_id must be a registered "
+            "id and path must be relative to that repository root. Supports optional "
+            "line range and character bound; secret and credential files are refused."
+        ),
+        title="Read a registered repository file",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_read_repository_file(
+        repository_id: Annotated[str, Field(min_length=1, max_length=120, description="Registered Niblit repository id, for example niblit-core.")],
+        path: Annotated[str, Field(min_length=1, max_length=500, description="File path relative to the registered repository root, for example modules/server.py.")],
+        start_line: Annotated[int | None, Field(ge=1, description="Optional first line, 1-based.")] = None,
+        end_line: Annotated[int | None, Field(ge=1, description="Optional last line, inclusive.")] = None,
+        max_chars: Annotated[int | None, Field(ge=1, description="Maximum characters to return; Core bounds the value.")] = None,
+    ) -> dict:
+        arguments: dict[str, Any] = {"repository_id": repository_id, "path": path}
+        if start_line is not None:
+            arguments["start_line"] = start_line
+        if end_line is not None:
+            arguments["end_line"] = end_line
+        if max_chars is not None:
+            arguments["max_chars"] = max_chars
+        return _call("niblit_read_repository_file", arguments)
+
+    @server.tool(
+        description=(
             "Read-only inspection of a registered repository: branch, HEAD commit, working-tree "
             "state and modified/untracked file names. Never modifies files."
         ),

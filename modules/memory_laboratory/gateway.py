@@ -21,6 +21,12 @@ from .contracts import CATEGORIES, MemoryRecord
 from .setup import QdrantSetup, validate_vector
 
 
+# A large ledger can hold a brief write lock during a WAL checkpoint or startup
+# recovery. Chat-turn writes must wait long enough to finish instead of losing
+# the turn's record.
+_SQLITE_BUSY_TIMEOUT_SECONDS = 60
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -114,7 +120,7 @@ class MemoryGateway:
         def connection():
             from niblit_core.config.paths import guard_persistent_resource
             bound = guard_persistent_resource("ledger", self.path)
-            db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True, timeout=15) if bound else sqlite3.connect(self.path, timeout=15)
+            db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True, timeout=_SQLITE_BUSY_TIMEOUT_SECONDS) if bound else sqlite3.connect(self.path, timeout=_SQLITE_BUSY_TIMEOUT_SECONDS)
             db.row_factory = sqlite3.Row
             try:
                 self._keep_wal_open(db)
@@ -133,7 +139,7 @@ class MemoryGateway:
         with self._wal_anchor_lock:
             if self._wal_anchor is None:
                 anchor=sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True,
-                    timeout=15,isolation_level=None,check_same_thread=False)
+                    timeout=_SQLITE_BUSY_TIMEOUT_SECONDS,isolation_level=None,check_same_thread=False)
                 try:
                     anchor.execute('PRAGMA schema_version').fetchone()
                 except Exception:

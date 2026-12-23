@@ -234,3 +234,47 @@ def test_approve_once_records_core_decision_then_replays_exact_call(monkeypatch)
     assert decision_calls[0]["channel"] == "operator_ui"
     assert scope_seen["approval_id"] == approval_id
     assert scope_seen["principal_context"]["principal_id"] == "agent.niblit"
+
+
+def test_external_approval_decision_route_records_only_and_requires_operator(monkeypatch):
+    import asyncio
+
+    from fastapi import HTTPException
+
+    import server
+    from modules import approval_authority
+
+    approval_id = "niblit-apr-" + "b" * 43
+    calls = []
+    monkeypatch.setattr(server, "_agent_operator_origin_allowed", lambda request: True)
+    monkeypatch.setattr(server, "_local_operator_principal_context", lambda request: {
+        "principal_id": "human.local_operator", "role": "niblit.operator"})
+    monkeypatch.setattr(
+        approval_authority, "decide_agent_tool_approval",
+        lambda *args, **kwargs: calls.append((args, kwargs)) or {"status": "approved"},
+    )
+    response = asyncio.run(server.operator_approval_decision(
+        approval_id,
+        server.OperatorApprovalDecisionBody(decision="approve_once"),
+        request=SimpleNamespace(),
+    ))
+    assert response["status"] == "approved"
+    assert response["executed"] is False
+    assert response["retry_required"] is True
+    assert response["approval_scope"] == "single invocation"
+    assert calls[0][0] == (approval_id,)
+    assert calls[0][1]["approve"] is True
+    assert calls[0][1]["approved_by"] == "human.local_operator"
+    assert calls[0][1]["approver_role"] == "niblit.operator"
+    assert calls[0][1]["channel"] == "operator_ui"
+
+    monkeypatch.setattr(server, "_agent_operator_origin_allowed", lambda request: False)
+    try:
+        asyncio.run(server.operator_approval_decision(
+            approval_id,
+            server.OperatorApprovalDecisionBody(decision="deny"),
+            request=SimpleNamespace(),
+        ))
+        raise AssertionError("untrusted origin must be rejected")
+    except HTTPException as exc:
+        assert exc.status_code == 403

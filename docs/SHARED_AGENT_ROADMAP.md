@@ -128,6 +128,82 @@ Detail and audit rows: `docs/AGENT_HARNESS_PHASE3.md`.
       Code and claude.ai still share `claude-svc-01`. A separate principal or
       explicit session label needs Riyaad's decision because it affects sign-in.
 
+### Phase 5 - Codex CLI harness and external approval decision (done 2026-12-23)
+
+Detail: `docs/CODEX_HARNESS.md`.
+
+- [x] Codex harness runs from Core through official `codex exec` with
+      `gpt-5.6-luna`, `--ignore-user-config`, read-only sandbox,
+      `stdin=DEVNULL`, CLI-only `niblit_mcp` config and bounded timeout/output.
+- [x] Honest model discovery: `codex/gpt-5.6-luna` appears in Core model lists
+      and `/api/models/providers` as `external_subscription_harness`
+      (`raw_model_api=false`); Cloud `/v1/models` stays local GGUF only; default
+      `qwen3-4b` unchanged.
+- [x] External approval gap closed with
+      `POST /api/operator/approvals/{approval_id}/decision` records the human
+      decision only, using the existing single-use approval authority; it never
+      executes the tool. Codex retries the same MCP call with the approval ID.
+- [x] Live proof: Codex chat `source=codex_cli`; `niblit_shared_read`,
+      `niblit_memory_map` and one `niblit_collab_post_message` as
+      `chatgpt.user` (seq 228, audit rows 895-897); pending `niblit_shared_edit`
+      approved once, retried with approval ID, edit applied with backup, approval
+      consumed; second decision refused `approval_already_decided`.
+- [x] UI: Codex provider group in chat model picker, external approval card and
+      decision route, harness model picker; `tsc --noEmit` and `npm run build`
+      passed.
+- [x] Automatic "Retry Codex" action after approve or deny (Phase 7,
+      2026-12-23).
+- [ ] Open: Core cold-start warm-up before first external write.
+
+### Phase 6 - governed repository file-read for Codex (done 2026-12-23)
+
+Detail: `docs/CODEX_HARNESS.md`.
+
+- [x] Added `modules/repository_read.py` (`niblit.repository-read/1`): registered
+      repository ids only (`niblit-core`, `niblit-cloud`, `niblit-ui`), relative
+      paths only, traversal/absolute/secret/auth/.env/.git/dependency refusals,
+      text/code extensions only, `400000`-byte file cap, `4000`-char request cap,
+      optional 2000-line range, SHA-256 metadata and structured refusals.
+- [x] Published as first-party MCP tool `read_repository_file` and gateway tool
+      `niblit_read_repository_file` -> governed read-only
+      `mcp_repository_read_repository_file` (`niblit.repository.read_file`,
+      scope `niblit.read`, no approval); only `chatgpt.user` profile gains it
+      (29 -> 30 tools); Codex guidance names it.
+- [x] Live proof through Codex on the public route: read `niblit-core`
+      `modules/repository_read.py` with `ok=true`, `read_only=true`,
+      `audit_recorded=true` (`external_audit` row 951 allowed/success), bounded
+      lines 80-102 with `max_chars=1200`, matching SHA-256 `0ec038977cd4...`;
+      `niblit_list_repositories` remained denied (`role_not_permitted`, row 950).
+- [ ] Open: repository search/glob or line-index tool for discovering paths and
+      navigating large files; `niblit_list_repositories` remains denied for
+      `chatgpt.user`.
+
+### Phase 7 - automatic Retry Codex after approval or denial (done 2026-12-23)
+
+Detail: `docs/CODEX_HARNESS.md`.
+
+- [x] New `modules/codex_approval_retry.py` saves bounded retry context keyed by
+      approval ID and builds/runs one Codex turn through the existing harness
+      and Niblit MCP gateway with the same tool and exact arguments plus
+      `approval_id`.
+- [x] Core adds `POST /api/operator/approvals/{approval_id}/retry` (trusted
+      origin + `niblit.operator`) for approved and denied decisions; refuses
+      pending, consumed, expired, missing-context and tool-mismatch IDs. UI
+      calls it automatically after approve or deny and shows retrying, finished
+      or failed state with retry tool traces.
+- [x] Tests: `tests/test_codex_approval_retry.py` and related Codex/approval
+      suites 38 passed; UI typecheck, `agenticChat` tests (5) and build passed.
+- [x] Live proof: pending `niblit_shared_edit` denied through Core, automatic
+      retry returned HTTP 200 in 29.5s with the same arguments plus approval ID
+      and `approval_denied`; `ROADMAP.md` unchanged, approval stayed
+      `denied`/unconsumed. Real UI then showed the approval card open by default,
+      with action details, retry guidance and approve/deny buttons. Clicking
+      Deny sent the retry request (HTTP 200); the open card showed
+      `approval_denied` without the stale approval error; `ROADMAP.md` stayed
+      unchanged. UI typecheck, 5 tests and build passed after the fix.
+- [ ] Open: live self-approved write was not performed; approve branch remains
+      covered by unit tests and the earlier live single-use consume proof.
+
 ## Standing rules
 
 1. One governed executor, one approval store, one safety spine in Core/L8, one

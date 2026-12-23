@@ -222,9 +222,12 @@ class TestShutdownOnSignal:
 
         core.shutdown.assert_called_once()
 
-    def test_main_skips_missing_sighup_on_windows(self):
+    def test_main_skips_missing_sighup_on_windows(self, monkeypatch):
         """main() should not crash when SIGHUP is unavailable on the platform."""
         import main
+
+        args = main.parse_args([])
+        monkeypatch.delattr(main.signal, "SIGHUP", raising=False)
 
         mock_core = MagicMock()
         # Set _deferred_init_phase to a string so the init-wait loop in main()
@@ -232,11 +235,13 @@ class TestShutdownOnSignal:
         # timeout (MagicMock auto-creates non-string attributes).
         mock_core._deferred_init_phase = "complete"
 
-        with patch("main.parse_args", return_value=type("Args", (), {"debug": False, "quiet": False, "tool_call": None, "tool_arguments": None, "list_tools": False})()), \
-             patch("main._run_tool_cli_mode", return_value=-1), \
-             patch("main.boot", return_value=(mock_core, MagicMock())), \
-             patch("main.run_shell"), \
-             patch("main.signal.signal", side_effect=lambda *args, **kwargs: None):
+        with (
+            patch("main.parse_args", return_value=args),
+            patch("main._run_tool_cli_mode", return_value=-1),
+            patch("main.boot", return_value=(mock_core, MagicMock())),
+            patch("main.run_shell"),
+            patch("main.signal.signal", side_effect=lambda *args, **kwargs: None),
+        ):
             main.main([])  # must not raise
 
     def test_handler_calls_sys_exit(self):

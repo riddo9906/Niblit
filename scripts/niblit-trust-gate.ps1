@@ -174,38 +174,37 @@ try {
 
 # ── 6. The local model answers on its own ────────────────────────────────────
 if ($SkipInference) {
-    Add-Check 'native-inference-direct' 'local model answers a direct request' 'SKIP' 'inference skipped';
+    Add-Check 'native-inference-direct' 'local model answers a direct request through Cloud' 'SKIP' 'inference skipped';
 } else {
     try {
         $model = 'qwen2.5-coder-3b'
-        $llama = @($cfg.dependencies | Where-Object { $_.name -eq 'llama_cpp_8766' })[0]
-        if (-not $llama) { Add-Check 'native-inference-direct' 'local model answers a direct request' 'SKIP' 'llama_cpp_8766 not declared' }
+        # Native inference has one door now: Cloud starts and supervises the
+        # llama-server process on an ephemeral loopback port. The old standalone
+        # 8766 listener is retired, so the direct check asks Cloud, the owner.
+        $cloud = @($cfg.dependencies | Where-Object { $_.name -eq 'cloud' })[0]
+        if (-not $cloud) { Add-Check 'native-inference-direct' 'local model answers a direct request through Cloud' 'SKIP' 'cloud not declared' }
         else {
-            $llamaBase = ([uri]$llama.url).GetLeftPart([System.UriPartial]::Authority)
-            $keyFile = Join-Path $repo 'runtime\client-portal\gguf-api-key'
-            $reqFile = Join-Path $workTmp 'trust-gate-llama-request.json'
-            $respFile = Join-Path $workTmp 'trust-gate-llama-response.json'
+            $cloudBase = ([uri]$cloud.url).GetLeftPart([System.UriPartial]::Authority)
+            $reqFile = Join-Path $workTmp 'trust-gate-cloud-inference-request.json'
+            $respFile = Join-Path $workTmp 'trust-gate-cloud-inference-response.json'
             $reqBody = '{"model":"' + $model + '","messages":[{"role":"user","content":"Reply with the single word ok."}],"max_tokens":8,"temperature":0,"stream":false}'
             Set-Content -LiteralPath $reqFile -Value $reqBody -Encoding ascii -NoNewline
             $code = $null
             $content = $null
+            $answered = $null
             $sw = [Diagnostics.Stopwatch]::StartNew()
-            if (-not (Test-Path -LiteralPath $keyFile)) {
-                Add-Check 'native-inference-direct' 'local model answers a direct request' 'FAIL' ('api key file missing: ' + $keyFile)
+            $code = & curl.exe -s -o $respFile -w '%{http_code}' -m 180 -H 'Content-Type: application/json' --data-binary ("@" + $reqFile) ($cloudBase + '/v1/chat/completions')
+            $sw.Stop()
+            $secs = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+            if ($code -eq '200' -and (Test-Path -LiteralPath $respFile)) {
+                $parsed = Get-Content -LiteralPath $respFile -Raw | ConvertFrom-Json
+                $content = [string]$parsed.choices[0].message.content
+                $answered = [string]$parsed.model
+            }
+            if ($code -eq '200' -and $content -and $content.Trim().Length -gt 0 -and $answered) {
+                Add-Check 'native-inference-direct' 'local model answers a direct request through Cloud' 'PASS' ($model + ' answered in ' + $secs + 's; Cloud returned model ' + $answered)
             } else {
-                $key = (Get-Content -LiteralPath $keyFile -Raw).Trim()
-                $code = & curl.exe -s -o $respFile -w '%{http_code}' -m 150 -H ("Authorization: Bearer " + $key) -H 'Content-Type: application/json' --data-binary ("@" + $reqFile) ($llamaBase + '/v1/chat/completions')
-                $sw.Stop()
-                $secs = [math]::Round($sw.Elapsed.TotalSeconds, 1)
-                if ($code -eq '200' -and (Test-Path -LiteralPath $respFile)) {
-                    $parsed = Get-Content -LiteralPath $respFile -Raw | ConvertFrom-Json
-                    $content = [string]$parsed.choices[0].message.content
-                }
-                if ($code -eq '200' -and $content -and $content.Trim().Length -gt 0) {
-                    Add-Check 'native-inference-direct' 'local model answers a direct request' 'PASS' ($model + ' answered in ' + $secs + 's')
-                } else {
-                    Add-Check 'native-inference-direct' 'local model answers a direct request' 'FAIL' ('HTTP ' + [string]$code + ' in ' + $secs + 's')
-                }
+                Add-Check 'native-inference-direct' 'local model answers a direct request through Cloud' 'FAIL' ('HTTP ' + [string]$code + ' in ' + $secs + 's')
             }
         }
     } catch { Add-Check 'native-inference-direct' 'local model answers a direct request' 'FAIL' $_.Exception.Message }

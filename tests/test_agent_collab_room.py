@@ -28,6 +28,7 @@ NAMED = {
     "freebuff.agent": ("niblit.external_agent", "freebuff"),
     "claude-svc-01": ("niblit.engineering_operator", "claude"),
     "unity.agent": ("niblit.engineering_operator", "unity"),
+    "copilot.agent": ("niblit.external_agent", "copilot"),
 }
 READ_ONLY = {
     "localmodel.agent": "niblit.engineering_operator",

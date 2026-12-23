@@ -167,23 +167,29 @@ A listening port is not proof of health, and a running process is not proof of a
 This section applies to the development Core (`server.py`, port 8801) and is
 additive; it does not describe the packaged candidate above.
 
-Startup warm-up is **off by default** (changed 2026-12-21, piece 4). Core used
-to start a daemon thread at import that built `NiblitCore`, the process governed
-tool loop and the reconciled exposure view. Live supervised Core logs on
-2026-12-21 measured that work at 74,979.1 ms and 81,461.3 ms, so it now runs
-only on demand on the first external request, or when an operator explicitly
-opts in with `NIBLIT_EXTERNAL_WARMUP=1`. With opt-in, it prints one line:
+Startup warm-up is **on by default** again (changed 2026-12-23). Core starts a
+daemon thread at import that builds `NiblitCore`, the process governed tool loop
+and the reconciled exposure view. Live supervised Core measured the full build
+at 117,802.5 ms on 2026-12-23 (core 21,683.3 ms, governed loop 84,010.8 ms,
+reconciled 12,108.4 ms, 65 tools). It prints one line:
 
 ```
-[warmup] external surface ready in 19338.2ms (core 2920.7ms, governed loop 11536.4ms, reconciled 4881.0ms, tools 15)
+[warmup] external surface ready in 117802.5ms (core 21683.3ms, governed loop 84010.8ms, reconciled 12108.4ms, tools 65)
 ```
+
+The facade single-flights that build. `/v1/external/invoke` waits for an
+in-flight warm-up (`facade.wait_for_warmup`, default 150 s) **before** the
+per-tool execution timeout starts. If the wait expires it returns HTTP 503
+`capability_warming_up`, not `capability_timeout`. Set
+`NIBLIT_EXTERNAL_WARMUP=0` to opt out and keep on-demand construction.
 
 `GET /v1/external/health` reports the same under `warmup`
-(`state` = `not_started` | `ready` | `failed`, `stages`, `total_ms`).
+(`state` = `not_started` | `running` | `ready` | `failed`, `stages`, `total_ms`).
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NIBLIT_EXTERNAL_WARMUP` | off | `1` opts into startup warm-up; unset/`0` leaves it on-demand on the first external request |
+| `NIBLIT_EXTERNAL_WARMUP` | on | startup warm-up runs by default; `0`/`false`/`off` opts out to on-demand |
+| `NIBLIT_EXTERNAL_WARMUP_WAIT_SECONDS` | `150` | maximum seconds an invoke waits for an in-flight warm-up before returning 503 `capability_warming_up` |
 | `NIBLIT_EXTERNAL_RECONCILE_TTL` | `10` | seconds the live governed view is reused; `0` always rebuilds |
 
 Past the TTL a read is answered from the cache immediately and the view is
@@ -205,7 +211,7 @@ subsystem (`system_status` 17.4 s, `list_repositories` 6.9 s on their first call
 in a process, ~200 ms and ~120 ms afterwards). That is the capability's own cold
 start; hiding it would require executing capabilities at startup.
 
-Rollback to the previous startup pre-warm: set `NIBLIT_EXTERNAL_WARMUP=1` and
+Rollback to the previous on-demand behaviour: set `NIBLIT_EXTERNAL_WARMUP=0` and
 restart Core. To force no reconcile caching, also set
 `NIBLIT_EXTERNAL_RECONCILE_TTL=0`.
 

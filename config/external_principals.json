@@ -249,6 +249,27 @@
         "planning",
         "code"
       ]
+    },
+    "copilot.agent": {
+      "role": "niblit.external_agent",
+      "client_id": "copilot",
+      "description": "GitHub Copilot agent connector. Read access, agent collaboration room messages and task proposals only. No approvals, engineering writes, desktop execution or trading authority.",
+      "enabled": true,
+      "limits": {
+        "requests_per_minute": 60,
+        "requests_per_day": 2000
+      },
+      "scopes": [
+        "niblit.read",
+        "niblit.tasks.write",
+        "niblit.collab"
+      ],
+      "workspaces": [
+        "chat",
+        "research",
+        "planning",
+        "code"
+      ]
     }
   }
 }

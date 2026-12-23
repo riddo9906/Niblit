@@ -73,7 +73,7 @@
         "streamable-http"
       ],
       "include_desktop_tools": false,
-      "expected_tool_count": 29,
+      "expected_tool_count": 30,
       "tool_allowlist": [
         "niblit_system_status",
         "niblit_list_capabilities",
@@ -87,6 +87,7 @@
         "niblit_analyse_market",
         "niblit_inspect_repository",
         "niblit_list_repositories",
+        "niblit_read_repository_file",
         "niblit_security_status",
         "niblit_get_task",
         "niblit_create_task",
@@ -105,7 +106,7 @@
         "niblit_collab_join_room",
         "niblit_collab_leave_room"
       ],
-      "notes": "Discovery surface includes read-only BountyForge diagnostics. chatgpt.user remains niblit.read only; Core controls visibility and denies writes. chatgpt.user keeps niblit.read for the existing read surface; the only added scope is the narrow niblit.collab scope for the agent collaboration room tools."
+      "notes": "Discovery surface includes read-only BountyForge diagnostics and niblit_read_repository_file for bounded source reads from registered repositories. chatgpt.user remains niblit.read only; Core controls visibility and denies writes. chatgpt.user keeps niblit.read for the existing read surface; the only added scope is the narrow niblit.collab scope for the agent collaboration room tools."
     },
     "freebuff.agent": {
       "enabled": true,
@@ -568,6 +569,57 @@
         "niblit_collab_leave_room"
       ],
       "notes": "Unity game engine local connector: room read/post and read-only platform inspection. No approvals, desktop execution or trading authority."
+    },
+    "copilot.agent": {
+      "enabled": true,
+      "display_name": "GitHub Copilot Agent",
+      "client_family": "copilot",
+      "expected_principal_ids": [
+        "copilot.agent"
+      ],
+      "default_workspace": "code",
+      "allowed_root_ids": [
+        "niblit-core",
+        "niblit-cloud",
+        "niblit-lean"
+      ],
+      "transports": [
+        "streamable-http"
+      ],
+      "include_desktop_tools": false,
+      "expected_tool_count": 29,
+      "tool_allowlist": [
+        "niblit_system_status",
+        "niblit_list_capabilities",
+        "niblit_list_workspaces",
+        "niblit_search_memory",
+        "niblit_memory_map",
+        "niblit_shared_read",
+        "niblit_shared_edit",
+        "niblit_search_skills",
+        "niblit_search_research",
+        "niblit_analyse_market",
+        "niblit_inspect_repository",
+        "niblit_list_repositories",
+        "niblit_security_status",
+        "niblit_get_task",
+        "niblit_create_task",
+        "niblit_request_engineering_change",
+        "niblit_pause_task",
+        "niblit_cancel_task",
+        "niblit_security_audit_saml_static_scan",
+        "niblit_security_audit_repo_health_scan",
+        "niblit_security_audit_list_targets",
+        "bountyforge_doctor",
+        "bountyforge_ledger_status",
+        "niblit_collab_list_rooms",
+        "niblit_collab_read_messages",
+        "niblit_collab_wait_messages",
+        "niblit_collab_post_message",
+        "niblit_collab_join_room",
+        "niblit_collab_leave_room"
+      ],
+      "notes": "GitHub Copilot local connector: read-only platform inspection, task proposals and the shared agent collaboration room. No approvals, desktop execution, file mutation or trading authority. Core remains the sole authority."
     }
   }
 }

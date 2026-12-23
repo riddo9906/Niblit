@@ -76,6 +76,13 @@ _DENIAL_MESSAGES = {
 RECONCILE_TTL_ENV = "NIBLIT_EXTERNAL_RECONCILE_TTL"
 DEFAULT_RECONCILE_TTL = 10.0
 
+#: How long a request may wait for Core's in-flight external warm-up before
+#: the request reports that the surface is still warming. The wait happens
+#: before the tool's own execution timeout starts, so warm-up time can never
+#: be misreported as capability_timeout.
+WARMUP_WAIT_ENV = "NIBLIT_EXTERNAL_WARMUP_WAIT_SECONDS"
+DEFAULT_WARMUP_WAIT = 150.0
+
 #: How long an unfinished idempotency claim may stand before a later request may
 #: take it over. Only matters after a crash mid-dispatch: a live dispatch finishes
 #: (or is reported as a timeout) well inside this window.
@@ -108,6 +115,17 @@ def reconcile_ttl_seconds() -> float:
         return max(0.0, float(raw))
     except ValueError:
         return DEFAULT_RECONCILE_TTL
+
+
+def warmup_wait_seconds() -> float:
+    """Maximum wait for an in-flight startup warm-up before answering."""
+    raw = (os.environ.get(WARMUP_WAIT_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_WARMUP_WAIT
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return DEFAULT_WARMUP_WAIT
 
 
 def data_directory() -> Path:
@@ -238,6 +256,12 @@ class CapabilityFacade:
         self._live_cache: dict[str, Any] = {"at": 0.0, "keys": (), "commands": {}}
         self._live_refreshing = False
         self._warmup: dict[str, Any] | None = None
+        # Held for the full warm-up (Core + governed loop + reconciled view).
+        # Re-entrant so the warm-up thread can build its own live view, while
+        # every other reader waits for one complete warm-up instead of starting
+        # a duplicate build or observing a half-built surface.
+        self._prepare_lock = threading.RLock()
+        self._warmup_thread_id: int | None = None
         self._init_db()
 
     # ── persistence ──────────────────────────────────────────────────────
@@ -313,6 +337,10 @@ class CapabilityFacade:
         return recorded or mirrored
 
     # ── governed state ───────────────────────────────────────────────────
+    def _warmup_running(self) -> bool:
+        with self._lock:
+            return bool(self._warmup and self._warmup.get("state") == "running")
+
     def _live_commands(self) -> dict[str, dict[str, Any]]:
         if self._commands_provider is not None:
             try:
@@ -326,12 +354,26 @@ class CapabilityFacade:
                                                    get_existing_governed_tool_loop,
                                                    get_governed_tool_loop)
 
+            # A read that arrives while startup warm-up is building must not
+            # block the health endpoint or start a second build. The warm-up
+            # thread itself is allowed through to build its reconciled view.
+            with self._lock:
+                warm_thread = self._warmup_thread_id
+                warm_running = bool(self._warmup and self._warmup.get("state") == "running")
+                cached_commands = dict(self._live_cache.get("commands") or {})
+            if warm_running and threading.get_ident() != warm_thread:
+                return cached_commands
+
             loop = get_existing_governed_tool_loop()
             if loop is None:
                 # Same authority the Command surface uses: construct the one
                 # governed loop rather than reporting every capability missing
-                # on a process that has not served a command yet.
-                loop = get_governed_tool_loop(self._core_getter)
+                # on a process that has not served a command yet. The prepare
+                # lock makes concurrent cold readers single-flight.
+                with self._prepare_lock:
+                    loop = get_existing_governed_tool_loop()
+                    if loop is None:
+                        loop = get_governed_tool_loop(self._core_getter)
             if loop is None:
                 return {}
             names = tuple(loop.allowed_tool_names())
@@ -427,39 +469,70 @@ class CapabilityFacade:
         """Build Core, the governed loop and the reconciled view once.
 
         Called from a background thread at Core startup so the first external
-        request does not pay for constructing the governed tool loop. Every
-        stage is timed and reported; a failure is recorded, never raised.
+        request does not pay for constructing the governed tool loop. The
+        prepare lock makes this single-flight: concurrent callers wait for the
+        one build and receive its recorded result. Every stage is timed and
+        reported; a failure is recorded, never raised.
         """
-        started = time.perf_counter()
-        stages: dict[str, Any] = {}
-        state = "ready"
+        with self._prepare_lock:
+            with self._lock:
+                existing = dict(self._warmup) if self._warmup else None
+            if existing is not None and existing.get("state") != "running":
+                return existing
+
+            started = time.perf_counter()
+            stages: dict[str, Any] = {}
+            state = "ready"
+            with self._lock:
+                self._warmup_thread_id = threading.get_ident()
+                self._warmup = {"state": "running", "stages": stages,
+                                "at": _now(), "started_at": _now(), "total_ms": None}
+            try:
+                step = time.perf_counter()
+                # Start-up is the one place that deliberately builds Core ahead of
+                # the first request, so it uses the constructing getter explicitly.
+                self._core_getter()
+                stages["core_ms"] = round((time.perf_counter() - step) * 1000, 1)
+
+                step = time.perf_counter()
+                from modules.core_tool_runtime import get_governed_tool_loop
+
+                get_governed_tool_loop(self._core_getter)
+                stages["governed_loop_ms"] = round((time.perf_counter() - step) * 1000, 1)
+
+                step = time.perf_counter()
+                self.invalidate()
+                items = self.reconciled()
+                stages["reconciled_ms"] = round((time.perf_counter() - step) * 1000, 1)
+                stages["tools"] = len(items)
+            except Exception as exc:
+                state = "failed"
+                stages["error"] = type(exc).__name__
+                log.warning("External surface warmup failed: %s", type(exc).__name__)
+            info = {"state": state, "stages": stages, "at": _now(),
+                    "total_ms": round((time.perf_counter() - started) * 1000, 1)}
+            with self._lock:
+                self._warmup = info
+                self._warmup_thread_id = None
+            return dict(info)
+
+    def wait_for_warmup(self, timeout: float | None = None) -> bool:
+        """Wait for an in-flight warm-up to finish; True when the surface is free.
+
+        The lock is only held while a warm-up build runs, so this returns at
+        once when the facade is idle, ready or failed. It returns False only
+        when the configured wait elapses while another thread is still
+        building, giving the request a truthful ``capability_warming_up``
+        answer instead of a tool-execution timeout.
+        """
+        wait = warmup_wait_seconds() if timeout is None else max(0.0, float(timeout))
+        acquired = self._prepare_lock.acquire(timeout=wait)
+        if not acquired:
+            return False
         try:
-            step = time.perf_counter()
-            # Start-up is the one place that deliberately builds Core ahead of
-            # the first request, so it uses the constructing getter explicitly.
-            self._core_getter()
-            stages["core_ms"] = round((time.perf_counter() - step) * 1000, 1)
-
-            step = time.perf_counter()
-            from modules.core_tool_runtime import get_governed_tool_loop
-
-            get_governed_tool_loop(self._core_getter)
-            stages["governed_loop_ms"] = round((time.perf_counter() - step) * 1000, 1)
-
-            step = time.perf_counter()
-            self.invalidate()
-            items = self.reconciled()
-            stages["reconciled_ms"] = round((time.perf_counter() - step) * 1000, 1)
-            stages["tools"] = len(items)
-        except Exception as exc:
-            state = "failed"
-            stages["error"] = type(exc).__name__
-            log.warning("External surface warmup failed: %s", type(exc).__name__)
-        info = {"state": state, "stages": stages, "at": _now(),
-                "total_ms": round((time.perf_counter() - started) * 1000, 1)}
-        with self._lock:
-            self._warmup = info
-        return info
+            return True
+        finally:
+            self._prepare_lock.release()
 
     def warmup_state(self) -> dict[str, Any]:
         with self._lock:
@@ -713,6 +786,20 @@ class CapabilityFacade:
             return deny("workspace_not_permitted",
                         f"principal may not use workspace {chosen!r} for {tool_name}")
         workspace_id = chosen
+
+        # Never start authorization against a half-built surface. The warm-up
+        # wait is bounded and separate from the tool execution timeout.
+        if not self.wait_for_warmup():
+            code = "capability_warming_up"
+            trace_id = telemetry.current_trace_id()
+            audit_recorded = self._audit(
+                request_id=request_id, trace_id=trace_id, principal=principal,
+                workspace_id=workspace_id, capability_id=capability_id,
+                tool_name=tool_name, authorization="denied", execution="unavailable",
+                reason_code=code, approval_id=approval_id)
+            return envelope(status="unavailable", reason_code=code,
+                            error=f"{tool_name} is still warming up; retry shortly",
+                            trace_id=trace_id, audit_recorded=audit_recorded)
 
         # Desktop arguments are rebound to the workspace that Core just
         # authorized. A body field can narrow selection but cannot select a

@@ -75,12 +75,12 @@ def test_registry_contract_lists_five_harnesses_without_inline_secrets():
     assert set(config["harnesses"]) == {"local", "freebuff", "antigravity", "codex", "claude-code"}
     for harness_id, harness in config["harnesses"].items():
         assert harness["enabled"] is True
-        assert harness["execution"] in {"core_governed_loop", "desktop_client_via_niblit_mcp"}
+        assert harness["execution"] in {"core_governed_loop", "core_codex_cli", "desktop_client_via_niblit_mcp"}
         assert harness["shared"]["workspace"] is True
         assert harness["shared"]["collab_room"] == "agent-collab"
         assert harness["shared"]["roadmap"] == "ROADMAP.md"
         if harness["kind"] == "external_agent":
-            assert harness["execution"] == "desktop_client_via_niblit_mcp"
+            assert harness["execution"] in {"desktop_client_via_niblit_mcp", "core_codex_cli"}
             assert harness.get("credentials_file") in (None, *[harness["credentials_file"]])
             assert "recommended_profile" in harness
         text = json.dumps(harness).lower()
@@ -148,6 +148,9 @@ def test_select_local_harness_persists_and_validates(tmp_path, monkeypatch, shar
         return _fake_probe()
 
     monkeypatch.setattr(hr, "probe_local_models", fake_probe)
+    from modules import codex_harness
+    monkeypatch.setattr(codex_harness, "probe_codex", lambda **kwargs: {
+        "available": True, "reason": None, "model": "gpt-5.6-luna", "version": "codex-cli test"})
     record = asyncio.run(hr.select_harness("local", "qwen2.5-coder-3b"))
     assert record["harness"] == "local" and record["model"] == "qwen2.5-coder-3b"
     assert record["runnable_from_core"] is True and record["tier"] == "chat"
@@ -178,12 +181,14 @@ def test_select_local_harness_persists_and_validates(tmp_path, monkeypatch, shar
 
     with pytest.raises(hr.HarnessRegistryError) as exc:
         asyncio.run(hr.select_harness("codex", "some-model"))
-    assert exc.value.code == "model_is_provider_managed"
+    assert exc.value.code == "model_not_found"
 
     external = asyncio.run(hr.select_harness("codex"))
     assert external["harness"] == "codex"
-    assert external["model"] == "provider_managed"
-    assert external["runnable_from_core"] is False
+    assert external["model"] == "gpt-5.6-luna"
+    assert external["chat_model_id"] == "codex/gpt-5.6-luna"
+    assert external["runnable_from_core"] is True
+    assert external["execution"] == "core_codex_cli"
     assert hr.current_selection()["harness"] == "codex"
 
 
@@ -217,6 +222,9 @@ def test_list_harnesses_exposes_tools_and_shared_definition(tmp_path, monkeypatc
         return _fake_probe()
 
     monkeypatch.setattr(hr, "probe_local_models", fake_probe)
+    from modules import codex_harness
+    monkeypatch.setattr(codex_harness, "probe_codex", lambda **kwargs: {
+        "available": True, "reason": None, "model": "gpt-5.6-luna", "version": "codex-cli test"})
     listing = asyncio.run(hr.list_harnesses(probe=True))
     assert listing["contract"] == "niblit.agent-harness/1"
     by_id = {item["id"]: item for item in listing["harnesses"]}
@@ -224,13 +232,19 @@ def test_list_harnesses_exposes_tools_and_shared_definition(tmp_path, monkeypatc
     assert by_id["local"]["runnable_from_core"] is True
     assert by_id["local"]["tool_exposure"]["tools"] == hr.resolve_tool_surface("shared_agent_v1")
     assert by_id["local"]["available_models"] == [m["id"] for m in _fake_probe()["models"] if m["available"]]
-    for harness_id in ("freebuff", "antigravity", "codex", "claude-code"):
+    for harness_id in ("freebuff", "antigravity", "claude-code"):
         entry = by_id[harness_id]
         assert entry["runnable_from_core"] is False
         assert entry["tool_exposure"]["mode"] == "niblit_mcp_profile"
         assert entry["status"] in {"configured", "client_found_mcp_not_configured",
                                    "client_not_found", "config_unreadable"}
         assert entry["shared"]["contract"] == "niblit.shared-workspace/1"
+    codex = by_id["codex"]
+    assert codex["runnable_from_core"] is True
+    assert codex["status"] == "available"
+    assert codex["available_models"] == ["gpt-5.6-luna"]
+    assert codex["models"][0]["chat_model_id"] == "codex/gpt-5.6-luna"
+    assert codex["tool_exposure"]["mode"] == "niblit_mcp_profile"
     assert listing["shared"]["collab"]["room_id"] == "agent-collab"
 
 

@@ -543,6 +543,10 @@ class NiblitOAuthProvider:
         ceiling = set(max_scopes())
         requested = set(params.scopes or max_scopes())
         authority_scopes = requested & ceiling
+        if not authority_scopes and requested and requested <= {OFFLINE_ACCESS_SCOPE}:
+            # GitHub Copilot's MCP client asks only for offline_access and
+            # expects the connector's default authority scopes to be granted.
+            authority_scopes = set(ceiling)
         granted = sorted(authority_scopes | ({OFFLINE_ACCESS_SCOPE} if OFFLINE_ACCESS_SCOPE in requested else set()))
         if not authority_scopes:
             raise AuthorizeError("invalid_scope",
@@ -685,6 +689,10 @@ class NiblitOAuthProvider:
         ceiling = set(max_scopes())
         requested = set(scopes or refresh_token.scopes)
         authority_scopes = requested & ceiling
+        if not authority_scopes and requested and requested <= {OFFLINE_ACCESS_SCOPE}:
+            # A refresh that names only offline_access keeps the authority
+            # scopes already granted to this refresh family.
+            authority_scopes = set(refresh_token.scopes) & ceiling
         granted = sorted(authority_scopes | ({OFFLINE_ACCESS_SCOPE} if OFFLINE_ACCESS_SCOPE in requested else set()))
         if not authority_scopes:
             raise TokenError("invalid_scope", "no requested scope is available")

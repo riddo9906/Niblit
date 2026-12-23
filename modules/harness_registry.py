@@ -89,6 +89,11 @@ def validate_config(document: Any) -> None:
             if harness.get("tool_surface") not in surfaces:
                 raise HarnessRegistryError("harness_registry_invalid",
                                            f"unknown tool surface for {harness_id}")
+        elif harness["execution"] == "core_codex_cli":
+            models = harness.get("models") or {}
+            if models.get("mode") != "codex_cli":
+                raise HarnessRegistryError("harness_registry_invalid",
+                                           f"codex_cli models mode required for {harness_id}")
         elif harness["execution"] != "desktop_client_via_niblit_mcp":
             raise HarnessRegistryError("harness_registry_invalid",
                                        f"unknown execution mode for {harness_id}")
@@ -396,6 +401,7 @@ async def list_harnesses(*, probe: bool = True, selection: dict[str, Any] | None
     shared_doc = shared_workspace.describe()
     current = selection if isinstance(selection, dict) else current_selection()
     local_probe = await probe_local_models(path=path) if probe else None
+    codex_probe = await asyncio.to_thread(__import__("modules.codex_harness", fromlist=["probe_codex"]).probe_codex) if probe else None
     items: list[dict[str, Any]] = []
     for harness_id, harness in config["harnesses"].items():
         entry = {"id": harness_id, **harness}
@@ -424,6 +430,29 @@ async def list_harnesses(*, probe: bool = True, selection: dict[str, Any] | None
             else:
                 entry["models_probed"] = False
                 entry["status"] = "enabled_not_probed"
+        elif harness.get("execution") == "core_codex_cli":
+            runnable = bool(codex_probe and codex_probe.get("available"))
+            entry["runnable_from_core"] = runnable
+            entry["tool_exposure"] = {
+                "mode": "niblit_mcp_profile",
+                "recommended_profile": harness.get("recommended_profile"),
+                "sandbox": "read-only",
+                "note": "Core runs codex exec with only niblit_mcp; Core still authorizes every MCP call.",
+            }
+            offered = [str(m) for m in ((harness.get("models") or {}).get("available_models") or []) if str(m).strip()]
+            default_model = str((harness.get("models") or {}).get("default_model") or "")
+            entry["model_count"] = len(offered) if runnable else 0
+            entry["available_models"] = offered if runnable else []
+            entry["models"] = [
+                {"id": m, "available": runnable, "provider_managed": False,
+                 "harness_backed": True, "chat_model_id": "codex/" + m,
+                 "selected": m == default_model}
+                for m in offered
+            ]
+            detection = detect_external(harness)
+            detection["codex_cli"] = codex_probe or {"available": False, "reason": "not_probed"}
+            entry["detection"] = detection
+            entry["status"] = "available" if runnable else str((codex_probe or {}).get("reason") or "unavailable")
         else:
             entry["runnable_from_core"] = False
             entry["tool_exposure"] = {
@@ -544,6 +573,34 @@ async def select_harness(harness_id: str, model: str | None = None, *,
             "execution": harness["execution"],
             "tier": entry.get("tier"),
             "routes": entry.get("routes") or [],
+        }
+    elif harness["execution"] == "core_codex_cli":
+        from modules.codex_harness import probe_codex
+
+        probe = await asyncio.to_thread(probe_codex)
+        offered = [str(m) for m in ((harness.get("models") or {}).get("available_models") or []) if str(m).strip()]
+        default_model = str((harness.get("models") or {}).get("default_model") or "")
+        wanted = str(model or default_model or "").strip()
+        if wanted.startswith("codex/"):
+            wanted = wanted[len("codex/"):]
+        if wanted not in offered:
+            raise HarnessRegistryError("model_not_found",
+                                       f"model is not offered by {harness_id}: {model!r}", 404)
+        if not probe.get("available"):
+            raise HarnessRegistryError(
+                "codex_harness_unavailable",
+                f"Codex CLI is not runnable: {probe.get('reason') or 'unavailable'}", 503)
+        selected = {
+            "harness": harness_id,
+            "model": wanted,
+            "chat_model_id": "codex/" + wanted,
+            "runnable_from_core": True,
+            "execution": harness["execution"],
+            "tier": "external_subscription",
+            "sandbox": "read-only",
+            "routes": [{"backend": "codex_cli", "transport": "core_codex_cli",
+                        "model": wanted, "chat_model_id": "codex/" + wanted,
+                        "available": True}],
         }
     else:
         offered = [str(m) for m in ((harness.get("models") or {}).get("available_models") or []) if str(m).strip()]

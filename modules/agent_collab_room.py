@@ -527,6 +527,18 @@ class CollabStore:
             "recipient": recipient,
             "body_chars": len(body),
         })
+        # Event-driven trigger: one Core hook per real room message. Claims are
+        # coordination records and do not start work. No polling loop is used.
+        if room_id == DEFAULT_ROOM_ID and not body.lstrip().startswith("CLAIM "):
+            try:
+                from modules import event_triggers
+                event_triggers.notify("collab_message", {
+                    "message_id": message_id, "seq": seq,
+                    "sender": principal_id, "recipient": recipient,
+                    "preview": body[:160],
+                }, source="collab_post")
+            except Exception:
+                pass
         return {
             "contract": CONTRACT,
             "ok": True,

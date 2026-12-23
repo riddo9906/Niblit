@@ -250,6 +250,29 @@ def test_registration_accepts_loopback_and_metadata_is_consistent(oauth):
 
 
 
+def test_offline_access_only_request_gets_connector_default_scopes(oauth):
+    import asyncio
+
+    from modules import external_oauth
+
+    client = _client(oauth)
+    _url, request_id, _ = _authorize(oauth, client, scope="offline_access")
+    record = oauth.pending(request_id)
+    assert set(record["scopes"]) == set(external_oauth.max_scopes()) | {"offline_access"}
+    code = oauth.approve(request_id).split("code=")[1].split("&")[0]
+    issued = asyncio.run(oauth.exchange_authorization_code(
+        client, asyncio.run(oauth.load_authorization_code(client, code))))
+    access = asyncio.run(oauth.load_access_token(issued.access_token))
+    assert access is not None
+    assert set(access.scopes) == set(external_oauth.max_scopes()) | {"offline_access"}
+
+    refresh = asyncio.run(oauth.load_refresh_token(client, issued.refresh_token))
+    rotated = asyncio.run(oauth.exchange_refresh_token(client, refresh, ["offline_access"]))
+    rotated_access = asyncio.run(oauth.load_access_token(rotated.access_token))
+    assert rotated_access is not None
+    assert set(rotated_access.scopes) == set(external_oauth.max_scopes()) | {"offline_access"}
+
+
 def test_offline_access_is_protocol_only_and_survives_refresh(oauth):
     import asyncio
 

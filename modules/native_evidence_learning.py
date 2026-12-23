@@ -20,16 +20,26 @@ TOPICS = ('Niblit memory and runtime', 'durable SQLite outbox', 'software progra
 class NativeMemoryBridge:
     """Use the running gateway; never load another embedding model here."""
 
-    def request(self, path, body, timeout=90):
+    def request(self, path, body, timeout=90, retries_on_timeout=0):
         keypath = os.getenv('NIBLIT_PORTAL_GGUF_KEY_FILE', str(Path(__file__).resolve().parents[1] / 'runtime/client-portal/gguf-api-key'))
         key = Path(keypath).read_text().strip()
         if len(key) < 32:
             raise ValueError('Local memory bridge authentication unavailable')
-        with httpx.Client(trust_env=False, timeout=timeout) as client:
-            response = client.post('http://127.0.0.1:8772/api/local-tutor/' + path,
-                                   headers={'Authorization': 'Bearer ' + key}, json=body)
-            response.raise_for_status()
-            return response.json()
+        attempts = 1 + max(0, int(retries_on_timeout))
+        for attempt in range(attempts):
+            try:
+                with httpx.Client(trust_env=False, timeout=timeout) as client:
+                    response = client.post('http://127.0.0.1:8772/api/local-tutor/' + path,
+                                           headers={'Authorization': 'Bearer ' + key}, json=body)
+                    response.raise_for_status()
+                    return response.json()
+            except httpx.TimeoutException:
+                # A slow cold write can exceed the client timeout while the
+                # desk still stores the record. Both write routes are keyed by
+                # request_id and idempotent, so one retry returns that record
+                # instead of losing it.
+                if attempt + 1 >= attempts:
+                    raise
 
     def retrieve(self, query, **kwargs):
         return self.request('recall', {'query': query, 'limit': 3})
@@ -42,7 +52,7 @@ class NativeMemoryBridge:
         return self.request('chat-turn', {
             'request_id': request_id, 'source': source, 'model': model,
             'user': user, 'assistant': assistant,
-        }, timeout=15)
+        }, timeout=30, retries_on_timeout=1)
 
     def write_note(self, *, request_id, source, model, kind, subject, content, sources=()):
         """Save one model-written task summary or workspace note."""
@@ -50,7 +60,7 @@ class NativeMemoryBridge:
             'request_id': request_id, 'source': source, 'model': model,
             'kind': kind, 'subject': subject, 'content': content,
             'sources': list(sources or []),
-        }, timeout=15)
+        }, timeout=30, retries_on_timeout=1)
 
     def memory_map(self, *, query, limit=5):
         """Retrieve saved task summaries and workspace notes."""

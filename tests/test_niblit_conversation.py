@@ -12,7 +12,7 @@ import pytest
 
 def functions():
     tree=ast.parse((Path(__file__).parents[1]/'server.py').read_text('utf-8'))
-    wanted={'chat','_chat_endpoint','_niblit_assistant_chat','_model_backed_chat','_niblit_local_completion','_niblit_response_validation','_assembled_chat_prompt'}
+    wanted={'chat','_chat_endpoint','_niblit_assistant_chat','_model_backed_chat','_niblit_local_completion','_niblit_response_validation','_assembled_chat_prompt','_reconcile_tool_reply','_tool_receipt_summary'}
     nodes=[node for node in tree.body if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)) and node.name in wanted]
     for node in nodes:node.decorator_list=[]
     scope={'ChatBody':object,'_json':json,'os':os,'asyncio':asyncio,'logging':__import__('logging'),'re':__import__('re'),'JSONResponse':__import__('fastapi.responses',fromlist=['JSONResponse']).JSONResponse,'_artifact_owner':lambda req: None,'_artifact_handle':lambda *a, **k: None,'_local_operator_principal_context':lambda req: None,'_trace_chat_response':lambda *a, **k: None,'_record_chat_memory_turn':lambda *a, **k: None}

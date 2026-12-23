@@ -157,21 +157,28 @@
       "display_name": "Codex / OpenAI",
       "kind": "external_agent",
       "enabled": true,
-      "execution": "desktop_client_via_niblit_mcp",
-      "description": "Codex Desktop/CLI runs on this PC. It already has a Niblit MCP server entry in its own config, so its model can use Niblit's governed tools, memory and collab room during a task.",
-      "account": "OpenAI/Codex account on this PC",
+      "execution": "core_codex_cli",
+      "description": "Codex runs from Core through the official non-interactive Codex CLI with gpt-5.6-luna and the existing ChatGPT login. Core uses --ignore-user-config, a read-only sandbox and only the niblit_mcp server so every Niblit action goes through the governed MCP gateway.",
+      "account": "OpenAI ChatGPT subscription login on this PC",
       "credentials_file": "~/.codex/auth.json",
       "config_file": "~/.codex/config.toml",
       "detect": "codex_toml",
       "recommended_profile": "chatgpt.user",
+      "mcp_url": "https://win-vi96ovqi4i6.tail9bfde8.ts.net:10000/mcp",
       "launch": {
-        "mode": "desktop_app",
+        "mode": "core_codex_cli",
         "command": null,
-        "note": "The Codex app is launched by Riyaad, not by Core. Core does not spawn or drive it."
+        "note": "Core runs the official codex exec CLI directly. Riyaad does not need to launch the desktop app for a Core chat turn."
       },
       "models": {
-        "mode": "provider_managed",
-        "note": "Codex chooses its own model (currently configured to a local Ollama model via its own openai_base_url); Niblit does not route it."
+        "mode": "codex_cli",
+        "available_models": [
+          "gpt-5.6-luna"
+        ],
+        "default_model": "gpt-5.6-luna",
+        "chat_model_id": "codex/gpt-5.6-luna",
+        "sandbox": "read-only",
+        "note": "Subscription model exposed through the Codex CLI harness, not as a raw model API or Cloud GGUF model."
       },
       "tool_surface": "niblit_mcp_profile",
       "shared": {
@@ -180,7 +187,7 @@
         "memory_api": true,
         "collab_room": "agent-collab"
       },
-      "notes": "Detected [mcp_servers.niblit_mcp] in ~/.codex/config.toml. Its OAuth token must include the needed scopes (including niblit.collab for the collab room)."
+      "notes": "The CLI override passes only mcp_servers.niblit_mcp and ignores the user config base URL. Auth comes from the existing ChatGPT login; auth.json is never read or copied. Writes, sends, deletes and orders wait for one-time operator approval in the single Core approval store."
     },
     "claude-code": {
       "display_name": "Claude Code",

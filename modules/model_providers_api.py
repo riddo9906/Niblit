@@ -15,6 +15,7 @@ import httpx
 from fastapi import APIRouter, Request
 
 from modules import control_api as control
+from modules.codex_harness import probe_codex
 
 router = APIRouter(prefix="/api/models", tags=["models"])
 
@@ -90,6 +91,25 @@ def _cloud() -> dict[str, Any]:
     }
 
 
+def _codex() -> dict[str, Any]:
+    probe = probe_codex()
+    model = str(probe.get("model") or "gpt-5.6-luna")
+    available = bool(probe.get("available"))
+    return {
+        "available": available,
+        "reason": None if available else (probe.get("reason") or "unavailable"),
+        "kind": "external_subscription_harness",
+        "models": ["codex/" + model] if available else [],
+        "raw_models": [model] if available else [],
+        "chat_model_id": "codex/" + model,
+        "version": probe.get("version"),
+        "login_status": probe.get("login_status"),
+        "harness_backed": True,
+        "raw_model_api": False,
+        "note": "Subscription model runs through the official Codex CLI harness with the existing ChatGPT login; it is not a raw model API or a Cloud GGUF model.",
+    }
+
+
 @router.get("/providers")
 def model_providers(request: Request) -> dict[str, Any]:
     control.guard(request)
@@ -106,6 +126,7 @@ def model_providers(request: Request) -> dict[str, Any]:
             "local_gguf": _local_gguf(),
             "ollama": ollama,
             "cloud": _cloud(),
+            "codex": _codex(),
         },
-        "precedence": ["niblit", "local_gguf", "ollama_a", "ollama_b", "cloud"],
+        "precedence": ["niblit", "local_gguf", "ollama_a", "ollama_b", "cloud", "codex"],
     }

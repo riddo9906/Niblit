@@ -165,3 +165,67 @@ def test_memory_desk_outage_does_not_break_the_chat_reply(tmp_path, monkeypatch,
         from modules.capability_registry import reset_capability_registry
 
         reset_capability_registry()
+
+
+def test_chat_turn_record_retries_once_on_timeout_and_keeps_one_record(tmp_path, monkeypatch):
+    """A slow cold memory write must not lose the turn's record."""
+    import httpx
+
+    g, desk = _desk(tmp_path, monkeypatch)
+    calls = {"n": 0}
+
+    class _FlakyTransport:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise httpx.ReadTimeout("slow memory desk write")
+            return desk.post(urlsplit(url).path, json=json, headers=headers or {})
+
+    monkeypatch.setattr("modules.native_evidence_learning.httpx.Client",
+                        lambda **kwargs: _FlakyTransport())
+    from modules.native_evidence_learning import NativeMemoryBridge
+
+    request_id = "e" * 32
+    receipt = NativeMemoryBridge().record_chat_turn(
+        request_id=request_id, source="cloud_managed_gguf", model="qwen2.5-coder-3b",
+        user="hello retry-marker", assistant="reply retry-marker")
+    assert receipt["stored"] is True
+    assert calls["n"] == 2
+    with g.db() as db:
+        rows = db.execute("SELECT id FROM records WHERE active=1").fetchall()
+    assert len(rows) == 1
+
+
+def test_chat_turn_record_gives_up_after_second_timeout(tmp_path, monkeypatch):
+    import httpx
+    import pytest
+
+    _desk(tmp_path, monkeypatch)
+    calls = {"n": 0}
+
+    class _AlwaysSlow:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            calls["n"] += 1
+            raise httpx.ReadTimeout("memory desk still slow")
+
+    monkeypatch.setattr("modules.native_evidence_learning.httpx.Client",
+                        lambda **kwargs: _AlwaysSlow())
+    from modules.native_evidence_learning import NativeMemoryBridge
+
+    with pytest.raises(httpx.TimeoutException):
+        NativeMemoryBridge().record_chat_turn(
+            request_id="f" * 32, source="cloud_managed_gguf", model="qwen2.5-coder-3b",
+            user="hello slow", assistant="reply slow")
+    assert calls["n"] == 2

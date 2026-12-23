@@ -353,7 +353,7 @@ def test_stream_turn_carries_work_cycle_in_done_frame_and_trace(isolated_chat, m
     monkeypatch.setattr(server, "get_core", lambda: _core())
 
     result = TestClient(server.app).post("/chat/stream", json={
-        "text": "Research stream durability", "model": "niblit", "request_id": request_id,
+        "text": "Investigate stream durability", "model": "niblit", "request_id": request_id,
     })
     assert result.status_code == 200
     assert '"work_cycle"' in result.text

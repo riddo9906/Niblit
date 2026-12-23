@@ -2476,6 +2476,84 @@ def _configured_openai_models():
              "availability": "configured_not_verified", "source": "openai_api"}]
 
 
+def _configured_codex_models():
+    from modules.codex_harness import probe_codex
+    probe = probe_codex()
+    if not probe.get("available"):
+        return []
+    model = str(probe.get("model") or "gpt-5.6-luna")
+    return [{
+        "id": "codex/" + model,
+        "object": "model",
+        "owned_by": "codex",
+        "availability": "available",
+        "source": "codex_cli",
+        "harness_backed": True,
+        "raw_model_api": False,
+        "chat_model_id": "codex/" + model,
+    }]
+
+
+def _codex_chat_run(text, model, *, workspace_id=None, request_id=None):
+    from modules.harness_runtime import run_task
+    result = run_task(
+        task=text,
+        harness_id="codex",
+        model=str(model or "").removeprefix("codex/"),
+        workspace_id=workspace_id,
+        request_id=request_id,
+    )
+    if isinstance(result, dict) and result.get("pending_approvals"):
+        try:
+            from modules.codex_approval_retry import remember_pending_approvals
+            remember_pending_approvals(
+                result, task=text, model=str(model or ""),
+                workspace_id=str(workspace_id or ""),
+                request_id=str(request_id or ""),
+            )
+        except Exception as exc:
+            logging.getLogger("NiblitServer").warning(
+                "Codex retry context was not saved: %s", type(exc).__name__)
+    return result
+
+
+def _codex_chat_payload(result, *, request_id=None):
+    pending = [dict(item) for item in (result.get("pending_approvals") or []) if isinstance(item, dict)]
+    chat_model = str(result.get("chat_model_id") or ("codex/" + str(result.get("model") or "")))
+    reply = str(result.get("reply") or "")
+    if pending and "approval" not in reply.lower():
+        names = ", ".join(sorted({str(item.get("tool")) for item in pending if item.get("tool")}))
+        note = f"Core needs your approval before it can run: {names}."
+        reply = (reply.strip() + "\n\n" + note) if reply.strip() else note
+    return {
+        "request_id": request_id or result.get("request_id"),
+        "reply": reply,
+        "text": reply,
+        "model": chat_model,
+        "source": "codex_cli",
+        "harness": "codex",
+        "tool_trace": result.get("tool_trace") or [],
+        "pending_approvals": pending,
+        "approvals_required": bool(pending),
+        "niblit_model": {
+            "requested_model": chat_model,
+            "resolved_model": chat_model,
+            "executed_model": chat_model,
+            "selection": "explicit",
+            "fallback": False,
+            "harness_backed": True,
+            "raw_model_api": False,
+        },
+        "governance": {
+            "governed": True,
+            "executor": result.get("executor"),
+            "sandbox": "read-only",
+            "approval_store": "modules.approval_authority",
+        },
+        "shared": result.get("shared"),
+    }
+
+
 def _openai_chat_completion(payload):
     from modules.openai_adapter import OpenAIAdapter
     selected = str(payload.get("model", ""))
@@ -2823,10 +2901,11 @@ async def _harness_run(harness_id: str | None, body: HarnessRunBody, request: Re
             status_code=502)
     trace = result.get("tool_trace") or []
     workspace_id = result["workspace"]["workspace_id"]
-    _register_agent_tool_approvals(
-        resolved_request_id, trace, principal_context=agent_context,
-        workspace_id=workspace_id)
-    _attach_command_approval_display(trace, workspace_id=workspace_id)
+    if str(result.get("execution") or "") != "core_codex_cli":
+        _register_agent_tool_approvals(
+            resolved_request_id, trace, principal_context=agent_context,
+            workspace_id=workspace_id)
+        _attach_command_approval_display(trace, workspace_id=workspace_id)
     pending = [item for item in trace if item.get("status") == "authorization_required"]
     reply_text = str(result.get("reply") or "")
     if pending and "approval" not in reply_text.lower():
@@ -3851,6 +3930,71 @@ def _chat_work_turn(core, body, text: str):
     }
 
 
+_DEFAULT_PROJECT_SCOPE = re.compile(
+    r"\b(?:in|from|inside|within)\s+(?:the\s+|this\s+|our\s+|my\s+)?"
+    r"(?:repo|repository|codebase|project|workspace|module|directory|folder)\b",
+    re.IGNORECASE,
+)
+_DEFAULT_DESKTOP_WORK_CUE = re.compile(
+    r"\b(?:command|terminal|shell|powershell|docker|desktop|computer|"
+    r"tool|tools|capabilities|api|server|service)\b",
+    re.IGNORECASE,
+)
+
+
+def _route_default_local_tools(core, body, text: str, principal_context=None):
+    """Route real work and project-file questions from the default local chat
+    into the governed tool loop. The loop sends native tool schemas to the
+    selected local model through Cloud; Core still validates, authorises and
+    executes. Plain chat keeps the existing fast path."""
+    if getattr(body, "attachment_ids", None):
+        return None
+    from modules.chat_tools import chat_tool_need
+
+    has_file_reference = bool(_PROJECT_TEXT_REFERENCE.search(text or "")
+                              or _PROJECT_PDF_REFERENCE.search(text or ""))
+    project_question = bool(
+        has_file_reference
+        or (_has_project_file_cue(text) and _DEFAULT_PROJECT_SCOPE.search(text or ""))
+    )
+    followup_candidate = bool(
+        _PROJECT_FILE_FOLLOWUP_START.search(text or "")
+        and (_PROJECT_FILE_FOLLOWUP.search(text or "")
+             or re.match(r"^\s*and\s+(why|how|what|where|which)\b", text or "", re.I))
+    )
+    if project_question or followup_candidate:
+        try:
+            from modules.llm_chat_memory import get_llm_chat_memory
+
+            recent_history = get_llm_chat_memory().load_messages(limit=16)
+            if project_question or _is_project_file_followup(text, recent_history):
+                return _answer_project_file_question(core, text, recent_history, model=None)
+        except Exception as exc:
+            logging.getLogger("NiblitServer").exception(
+                "project file request failed: %s", exc)
+            return JSONResponse(
+                {"error": {"code": "project_file_request_failed",
+                           "message": "The project-file workflow failed before it could verify an answer."},
+                 "reply": "I couldn't complete a verified project-source explanation."},
+                status_code=502,
+            )
+    if (len(text) > 12 and _TASK_CUE.match(text)
+            and chat_tool_need(text) is None
+            and (_CODE_WORK_CUE.search(text) or _DEFAULT_DESKTOP_WORK_CUE.search(text))):
+        try:
+            routed = _run_governed_agent_chat(
+                core, text, None,
+                workspace_id="code" if _CODE_WORK_CUE.search(text) else "chat",
+                request_id=getattr(body, "request_id", None),
+                principal_context=principal_context)
+            if not isinstance(routed, JSONResponse) or routed.status_code < 400:
+                return routed
+        except Exception as exc:
+            logging.getLogger("NiblitServer").warning(
+                "task routed chat failed, using model reply: %s", type(exc).__name__)
+    return None
+
+
 def _chat_sync(body: ChatBody, principal_context: dict | None = None):
     n = get_core()
     text = body.text.strip()
@@ -3858,6 +4002,21 @@ def _chat_sync(body: ChatBody, principal_context: dict | None = None):
         return JSONResponse({"error": "no text provided"}, status_code=400)
     if not n:
         return JSONResponse({"error": "core unavailable"}, status_code=500)
+    if (body.model or "").strip().lower().startswith("codex/"):
+        from modules.harness_registry import HarnessRegistryError
+        from modules.harness_runtime import HarnessRunError
+        try:
+            result = _codex_chat_run(
+                text, body.model, workspace_id=body.workspace_id,
+                request_id=body.request_id,
+            )
+        except (HarnessRegistryError, HarnessRunError) as exc:
+            return JSONResponse(
+                {"reply": "", "error": {"code": exc.code, "message": str(exc)},
+                 "error_code": exc.code},
+                status_code=exc.status,
+            )
+        return _codex_chat_payload(result, request_id=body.request_id)
     # A plain "search the web / research ..." request is the chat web_search
     # tool (internet manager authority), not the shell `search` command.
     if (not body.attachment_ids
@@ -3897,6 +4056,9 @@ def _chat_sync(body: ChatBody, principal_context: dict | None = None):
             principal_context=principal_context)
     if body.model == 'niblit':
         if os.getenv('NIBLIT_CHAT_COMMANDS_ENABLED', '1') == '0' or not _is_registered_chat_command(n, text):
+            tool_response = _route_default_local_tools(n, body, text, principal_context)
+            if tool_response is not None:
+                return tool_response
             work_response = _chat_work_turn(n, body, text)
             if work_response is not None:
                 return work_response
@@ -4024,7 +4186,8 @@ async def _build_model_list_payload() -> dict:
             **inventory,
             "data": [*inventory.get("data", []),
                      *(m for m in extra if m['id'] not in known),
-                     *_configured_openai_models()],
+                     *_configured_openai_models(),
+                     *_configured_codex_models()],
             "schema": MODEL_LIST_SCHEMA,
         }
     except RuntimeError:
@@ -4094,6 +4257,37 @@ async def inference_chat(body: InferenceChatBody, request: Request = None):
             return StreamingResponse(iter(["data: " + _json.dumps(event) + "\n\n", "data: [DONE]\n\n"]),
                                      media_type="text/event-stream", headers={"X-Niblit-Stream-Mode": "buffered", "Cache-Control": "no-cache"})
         return JSONResponse(result)
+    if body.model.startswith("codex/"):
+        from modules.harness_registry import HarnessRegistryError
+        from modules.harness_runtime import HarnessRunError
+        incoming = [message.model_dump() for message in body.messages]
+        last_user_index = max((index for index, item in enumerate(incoming)
+                               if item.get("role") == "user"), default=len(incoming) - 1)
+        user_text = str(incoming[last_user_index].get("content") or "") if incoming else ""
+        if not user_text.strip():
+            return JSONResponse({"error": {"code": "invalid_request", "message": "a user message is required"}},
+                                status_code=400)
+        try:
+            result = await asyncio.to_thread(
+                _codex_chat_run, user_text, body.model,
+                workspace_id=body.workspace_id, request_id=request_id,
+            )
+        except (HarnessRegistryError, HarnessRunError) as exc:
+            return JSONResponse({"error": {"code": exc.code, "message": str(exc)}},
+                                status_code=exc.status)
+        response_body = _codex_chat_payload(result, request_id=request_id)
+        response_body["tools_enabled"] = True
+        _record_chat_memory_turn(user_text, response_body, request_id, source="codex_cli")
+        if body.stream:
+            event = {"model": response_body["model"], "niblit_model": response_body["niblit_model"],
+                     "choices": [{"delta": {"content": response_body["text"]}}],
+                     "tool_trace": response_body["tool_trace"],
+                     "pending_approvals": response_body["pending_approvals"]}
+            return StreamingResponse(iter(["data: " + _json.dumps(event) + "\n\n", "data: [DONE]\n\n"]),
+                                     media_type="text/event-stream",
+                                     headers={"X-Niblit-Stream-Mode": "buffered", "Cache-Control": "no-cache",
+                                              "X-Request-ID": request_id})
+        return JSONResponse(response_body, headers={"X-Request-ID": request_id})
     from modules.local_large_inference import LARGE_MODEL_ID, selected_cloud_brain
     client = selected_cloud_brain(body.model)
     if body.enable_tools and body.model == LARGE_MODEL_ID:
@@ -4350,6 +4544,91 @@ async def approve_agent_tool_once(body: AgentToolApprovalBody, request: Request)
         "approval_recorded": True,
         "persistent_permission_changed": False,
     }
+
+
+class OperatorApprovalDecisionBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    decision: Literal["approve_once", "deny"] = "approve_once"
+
+
+@app.post("/api/operator/approvals/{approval_id}/decision")
+async def operator_approval_decision(approval_id: str, body: OperatorApprovalDecisionBody,
+                                      request: Request):
+    """Record one human decision for an external pending approval; never execute a tool."""
+    from modules.approval_authority import ApprovalAuthorityError, decide_agent_tool_approval
+
+    if not _agent_operator_origin_allowed(request):
+        raise HTTPException(403, "Trusted local or Tailscale Niblit UI required")
+    operator = _local_operator_principal_context(request)
+    if not isinstance(operator, dict) or operator.get("role") != "niblit.operator":
+        raise HTTPException(403, "Human operator role required")
+    try:
+        result = await asyncio.to_thread(
+            decide_agent_tool_approval,
+            approval_id,
+            approve=body.decision == "approve_once",
+            approved_by=str(operator.get("principal_id") or "human.local_operator"),
+            approver_role="niblit.operator",
+            channel="operator_ui",
+        )
+    except ApprovalAuthorityError as exc:
+        status = 404 if exc.code == "approval_unavailable" else (
+            409 if exc.code in {
+                "approval_expired", "approval_already_decided",
+                "approval_digest_mismatch", "approval_principal_mismatch",
+                "approval_tool_mismatch", "approval_workspace_mismatch",
+                "approval_binding_invalid",
+            } else 503
+        )
+        raise HTTPException(status, f"Approval decision was not recorded: {exc.code}") from exc
+    return {
+        "status": "approved" if body.decision == "approve_once" else "denied",
+        "decision": body.decision,
+        "approval_id": approval_id,
+        "approval_recorded": True,
+        "executed": False,
+        "retry_required": body.decision == "approve_once",
+        "approval_scope": "single invocation",
+        "persistent_permission_changed": False,
+        "record": result,
+    }
+
+
+@app.post("/api/operator/approvals/{approval_id}/retry")
+async def operator_approval_retry(approval_id: str, request: Request):
+    """Run the automatic Retry Codex action for one decided external approval.
+
+    Codex retries the same MCP call with the approval id. Core's approval
+    authority and the MCP handler still enforce the single-use binding; this
+    route never executes a tool directly.
+    """
+    from modules.codex_approval_retry import CodexRetryError, run_codex_approval_retry
+
+    if not _agent_operator_origin_allowed(request):
+        raise HTTPException(403, "Trusted local or Tailscale Niblit UI required")
+    operator = _local_operator_principal_context(request)
+    if not isinstance(operator, dict) or operator.get("role") != "niblit.operator":
+        raise HTTPException(403, "Human operator role required")
+    try:
+        outcome = await asyncio.to_thread(run_codex_approval_retry, approval_id)
+    except CodexRetryError as exc:
+        raise HTTPException(exc.status, f"{exc.code}: {exc.message}") from exc
+    result = outcome.get("result") if isinstance(outcome.get("result"), dict) else {}
+    payload = _codex_chat_payload(result, request_id=result.get("request_id"))
+    payload.update({
+        "approval_id": outcome.get("approval_id"),
+        "decision": outcome.get("decision"),
+        "approval_status": outcome.get("approval_status"),
+        "approval_recorded": True,
+        "tools_enabled": True,
+        "retry": {
+            "approval_id": outcome.get("approval_id"),
+            "tool": outcome.get("tool"),
+            "decision": outcome.get("decision"),
+            "automatic": True,
+        },
+    })
+    return JSONResponse(payload, headers={"X-Request-ID": str(payload.get("request_id") or "")})
 
 
 @app.get("/memory")
@@ -6027,6 +6306,14 @@ from modules.observability_api import router as observability_api_router
 # governed trade-intent lifecycle. Core remains the only authorization authority.
 from modules.venue_desk import router as venue_desk_router
 from modules.access_approval_api import router as access_approval_router
+from modules.stack_health import router as stack_health_router
+from modules.service_actions import router as stack_apps_router
+from modules.event_triggers import router as stack_triggers_router
+from modules.event_triggers import ensure_started as start_event_triggers
+app.include_router(stack_health_router)
+app.include_router(stack_apps_router)
+app.include_router(stack_triggers_router)
+start_event_triggers()
 app.include_router(control_api_router)
 # Desktop boot contract: /api/control-plane/routers reports which control-plane
 # surfaces this build actually mounted (derived from app.routes, not asserted).
@@ -6252,19 +6539,25 @@ def guff_metrics_endpoint():
     }
 
 
-# External-surface warm-up is opt-in. The heavy build (Core + governed tool
-# loop + reconciled view) measured 75-81 seconds on this machine at boot in
-# December 2026, so the default is on-demand on the first external request.
-# Set NIBLIT_EXTERNAL_WARMUP=1 to opt into the old startup pre-warm. The thread
-# is daemonised and never raises: a failed warm-up leaves on-demand behaviour.
-def start_external_warmup() -> bool:
-    """Start the optional background warm-up. Returns whether it was started."""
+# External-surface warm-up runs by default so the first external request
+# after a Core restart does not have to build the governed loop itself. The
+# facade single-flights the build and waits for it before starting the tool's
+# execution timeout. Set NIBLIT_EXTERNAL_WARMUP=0 to opt out and keep on-demand
+# construction. The thread is daemonised and never raises: a failed warm-up
+# leaves the on-demand behaviour.
+def _external_warmup_enabled() -> bool:
+    """Whether startup external warm-up is enabled for this process."""
     import sys as _sys
 
     if "pytest" in _sys.modules:
         return False
-    if (os.environ.get("NIBLIT_EXTERNAL_WARMUP") or "1").strip().lower() in {
-            "0", "false", "off", "no", "disabled"}:
+    raw = (os.environ.get("NIBLIT_EXTERNAL_WARMUP") or "1").strip().lower()
+    return raw not in {"0", "false", "off", "no", "disabled"}
+
+
+def start_external_warmup() -> bool:
+    """Start the background warm-up. Returns whether it was started."""
+    if not _external_warmup_enabled():
         return False
 
     import threading as _threading
@@ -6295,12 +6588,7 @@ def start_external_warmup() -> bool:
     return True
 
 
-_EXTERNAL_WARMUP_ENABLED = (
-    os.environ.get("NIBLIT_EXTERNAL_WARMUP") or ""
-).strip().lower() in {"1", "true", "on", "yes"}
-_EXTERNAL_WARMUP_STARTED = (
-    start_external_warmup() if _EXTERNAL_WARMUP_ENABLED else False
-)
+_EXTERNAL_WARMUP_STARTED = start_external_warmup()
 
 
 # ── external-surface retention ───────────────────────────────────────────────

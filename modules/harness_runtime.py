@@ -162,6 +162,92 @@ def _base_agent_prompt() -> str:
     return text
 
 
+def _run_codex_task(*, task: str, harness_id: str, harness: dict[str, Any], model: str | None,
+                    request_id: str | None = None) -> dict[str, Any]:
+    from modules.codex_harness import CodexHarnessError, DEFAULT_MCP_URL, run_codex, probe_codex
+
+    models_cfg = harness.get("models") or {}
+    offered = [str(m) for m in (models_cfg.get("available_models") or []) if str(m).strip()]
+    default_model = str(models_cfg.get("default_model") or "").strip()
+    wanted = str(model or default_model or "").strip()
+    if wanted.startswith("codex/"):
+        wanted = wanted[len("codex/"):]
+    if wanted not in offered:
+        raise HarnessRunError("model_not_found",
+                              f"model is not offered by the Codex harness: {model!r}", 404)
+    probe = probe_codex()
+    if not probe.get("available"):
+        raise HarnessRunError("codex_harness_unavailable",
+                              f"Codex CLI is not runnable: {probe.get('reason') or 'unavailable'}", 503)
+    shared = shared_workspace.describe()
+    harness_with_id = {**harness, "id": harness_id}
+    guidance = shared_prompt_block(shared, harness_with_id, wanted)
+    guidance += (
+        "- Codex runs in a read-only local sandbox with only the niblit_mcp server. Use the Niblit MCP "
+        "tools for Niblit actions: niblit_shared_read and niblit_memory_map for shared reads; "
+        "niblit_read_repository_file for bounded source reads from registered repositories "
+        "(for example niblit-core, niblit-ui); niblit_collab_* for the collaboration room; "
+        "niblit_shared_edit for shared document changes. Do not use local "
+        "shell commands to read or change Niblit state.\n"
+        "- If an MCP tool returns approval_required, stop immediately, include the exact approval_id and "
+        "proposed action in the final answer, and do not retry until the human operator approves.\n"
+        "- Do not invent tool results, secrets, approvals or completed actions.\n"
+    )
+    prompt = guidance + "\nTASK:\n" + task
+    root = str(shared.get("workspace_root") or r"D:\NiblitAIOS\workspace")
+    try:
+        outcome = run_codex(
+            prompt,
+            model=wanted,
+            workspace_root=root,
+            mcp_url=str(harness.get("mcp_url") or DEFAULT_MCP_URL),
+        )
+    except CodexHarnessError as exc:
+        raise HarnessRunError(exc.code, exc.message, exc.status) from exc
+    trace = [dict(item) for item in (outcome.get("tool_trace") or [])]
+    target_workspace = str(shared.get("workspace_id") or "chat")
+    for item in trace:
+        if item.get("status") == "authorization_required":
+            item.setdefault("workspace_id", target_workspace)
+    pending = [dict(item) for item in (outcome.get("pending_approvals") or []) if isinstance(item, dict)]
+    request_id = str(request_id or "").strip() or uuid.uuid4().hex
+    return {
+        "contract": "niblit.harness-run/1",
+        "request_id": request_id,
+        "harness": harness_id,
+        "harness_display_name": harness.get("display_name"),
+        "harness_kind": harness.get("kind"),
+        "execution": harness.get("execution"),
+        "model": wanted,
+        "chat_model_id": "codex/" + wanted,
+        "model_tier": "external_subscription",
+        "model_routes": [{"backend": "codex_cli", "transport": "core_codex_cli",
+                          "model": wanted, "chat_model_id": "codex/" + wanted,
+                          "available": True}],
+        "workspace": {
+            "workspace_id": target_workspace,
+            "root_id": shared.get("root_id"),
+            "workspace_root": root,
+        },
+        "shared": shared,
+        "tool_surface": {"surface_id": "niblit_mcp_profile",
+                         "profile": harness.get("recommended_profile")},
+        "reply": outcome.get("reply", "") or "",
+        "tool_trace": trace,
+        "pending_approvals": pending,
+        "receipts": [],
+        "delegations": [],
+        "budget_report": None,
+        "persona_version": None,
+        "memory_retrieval": None,
+        "governed": True,
+        "executor": "modules.codex_harness + Niblit MCP gateway + Core governed executor",
+        "source": "codex_cli",
+        "sandbox": "read-only",
+        "stopped": None,
+    }
+
+
 def run_task(*, task: str, harness_id: str | None = None, model: str | None = None,
              workspace_id: str | None = None, request_id: str | None = None,
              principal_context: dict[str, Any] | None = None,
@@ -181,6 +267,14 @@ def run_task(*, task: str, harness_id: str | None = None, model: str | None = No
         candidate = selection.get("model")
         if candidate and candidate != "provider_managed":
             chosen_model = candidate
+    harness_cfg = config["harnesses"].get(chosen_harness)
+    if harness_cfg is None:
+        raise HarnessRegistryError("unknown_harness", f"unknown harness: {chosen_harness}", 404)
+    if not harness_cfg.get("enabled"):
+        raise HarnessRegistryError("harness_disabled", f"harness is disabled: {chosen_harness}", 409)
+    if harness_cfg.get("execution") == "core_codex_cli":
+        return _run_codex_task(task=task, harness_id=chosen_harness, harness=harness_cfg,
+                               model=chosen_model, request_id=request_id)
     probe = asyncio.run(probe_local_models())
     harness, entry, transport = _resolve_target(config, chosen_harness, chosen_model, probe)
     model_id = entry["id"]

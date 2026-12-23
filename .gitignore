@@ -232,3 +232,4 @@ diagnostics/native-llm-live-20261208/
 
 # Local runtime state files
 /runtime-state/
+/data/harness_selection.json

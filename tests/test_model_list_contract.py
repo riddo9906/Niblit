@@ -48,6 +48,11 @@ def _client(monkeypatch, cloud):
 def test_model_list_alias_and_canonical_paths_share_status_schema_ids_and_builder(monkeypatch):
     import jsonschema
 
+    monkeypatch.setattr(server, "_configured_codex_models", lambda: [{
+        "id": "codex/gpt-5.6-luna", "object": "model", "owned_by": "codex",
+        "availability": "available", "source": "codex_cli", "harness_backed": True,
+        "raw_model_api": False, "chat_model_id": "codex/gpt-5.6-luna",
+    }])
     client = _client(monkeypatch, FourModelCloud())
     calls = []
     original = server._build_model_list_payload
@@ -66,7 +71,7 @@ def test_model_list_alias_and_canonical_paths_share_status_schema_ids_and_builde
         payload = response.json()
         assert payload["schema"] == "niblit.model-list/1"
         jsonschema.validate(payload, schema)
-        assert [item["id"] for item in payload["data"]] == CLOUD_MODELS
+        assert [item["id"] for item in payload["data"]] == CLOUD_MODELS + ["codex/gpt-5.6-luna"]
     assert canonical.json() == alias.json()
 
 

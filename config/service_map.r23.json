@@ -1,0 +1,87 @@
+{
+  "revision": "r23.8",
+  "description": "One service map for Niblit: ports come from config/runtime.r23.json. This file adds probe endpoints, model ids, enabled apps, one gateway per job and secret file names only (never values).",
+  "runtime_descriptor": "config/runtime.r23.json",
+  "secrets_directory": "D:/NiblitAIOS/secrets",
+  "default_model_id": "qwen3-4b",
+  "models": {
+    "default": "qwen3-4b",
+    "cloud_health_url": "http://127.0.0.1:8791/health",
+    "cloud_models_url": "http://127.0.0.1:8791/v1/models",
+    "core_chat_url": "http://127.0.0.1:8801/v1/inference/chat",
+    "local_model_mcp_note": "Local Model MCP (8797) uses llama.cpp on 8766 with qwen2.5-coder-3b; it is not the default model."
+  },
+  "probes": {
+    "memory_desk": {
+      "health_url": "http://127.0.0.1:8772/api/health",
+      "status_url": "http://127.0.0.1:8772/api/status"
+    },
+    "mt5_adapter": {
+      "health_url": "http://127.0.0.1:8793/health",
+      "mode": "demo-read-only"
+    },
+    "gateways": [
+      {"name": "mcp_gateway", "url": "http://127.0.0.1:8794/healthz"},
+      {"name": "mcp_gateway_gemini", "url": "http://127.0.0.1:8795/healthz"},
+      {"name": "desktop_commander", "url": "http://127.0.0.1:8796/healthz"},
+      {"name": "local_model_mcp", "url": "http://127.0.0.1:8797/healthz"},
+      {"name": "mcs", "url": "http://127.0.0.1:8798/mcs/health"},
+      {"name": "buffy_mcp", "url": "http://127.0.0.1:8806/healthz"},
+      {"name": "gordon_mcp", "url": "http://127.0.0.1:8807/healthz"},
+      {"name": "unity_mcp", "url": "http://127.0.0.1:8808/healthz"},
+      {"name": "unity_webhook", "url": "http://127.0.0.1:8809/healthz"},
+      {"name": "copilot_mcp", "url": "http://127.0.0.1:8814/healthz"}
+    ]
+  },
+  "gateway_jobs": [
+    {"job": "ChatGPT and Freebuff MCP clients", "service": "mcp_gateway", "port": 8794, "principal_profile": "chatgpt.user"},
+    {"job": "Gemini collaborator", "service": "mcp_gateway_gemini", "port": 8795, "principal_profile": "gemini.collaborator"},
+    {"job": "Buffy beta agent", "service": "buffy_mcp", "port": 8806, "principal_profile": "buffy.agent"},
+    {"job": "Gordon collaborator", "service": "gordon_mcp", "port": 8807, "principal_profile": "gordon.collaborator"},
+    {"job": "Copilot agent (leave paused)", "service": "copilot_mcp", "port": 8814, "principal_profile": "copilot.agent"},
+    {"job": "Unity agent and webhook", "service": "unity_mcp", "port": 8808, "principal_profile": "unity.agent"},
+    {"job": "Desktop Commander", "service": "desktop_commander", "port": 8796},
+    {"job": "Local model edge", "service": "local_model_mcp", "port": 8797},
+    {"job": "Market Cognition System", "service": "mcs", "port": 8798}
+  ],
+  "enabled_apps": {
+    "github": {
+      "enabled": true,
+      "official_api": "https://api.github.com",
+      "secret_files": ["github.token"],
+      "reads": ["repo_get", "issues_list", "pulls_list"],
+      "writes": ["issue_create", "issue_comment"],
+      "write_needs_approval": true
+    },
+    "shopify": {
+      "enabled": true,
+      "secret_files": ["shopify.env"],
+      "reads": ["status"],
+      "writes": ["draft_create"],
+      "write_needs_approval": true
+    },
+    "vercel": {
+      "enabled": true,
+      "official_api": "https://api.vercel.com",
+      "secret_files": ["vercel_api.key"],
+      "reads": ["projects_list", "deployments_list"],
+      "writes": ["deployment_create"],
+      "write_needs_approval": true
+    },
+    "google_calendar": {
+      "enabled": true,
+      "official_api": "https://www.googleapis.com/calendar/v3",
+      "secret_files": ["google-calendar.credentials.json"],
+      "reads": ["events_list"],
+      "writes": ["event_create", "event_update", "event_delete"],
+      "write_needs_approval": true
+    },
+    "mt5_demo": {
+      "enabled": true,
+      "read_only": true,
+      "live_execution": false,
+      "source": "mt5_adapter 8793 /health and existing Core demo read tools",
+      "write_needs_approval": "demo execution needs no approval; live orders need per-order approval and are not enabled in this work"
+    }
+  }
+}

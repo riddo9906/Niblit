@@ -149,6 +149,28 @@ class StopSession(BaseModel):
     id: str | None = Field(default=None,max_length=64)
 
 
+class StackApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    approve: bool
+    note: str = Field(default="", max_length=500)
+
+
+def stack_core_call(path: str, *, body: dict | None = None, timeout: float = 30.0) -> tuple[int, dict]:
+    with httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False) as client:
+        try:
+            if body is None:
+                r = client.get(core_url() + path)
+            else:
+                r = client.post(core_url() + path, json=body)
+            try:
+                data = r.json()
+            except ValueError:
+                data = {"error": "invalid_core_response"}
+            return r.status_code, data if isinstance(data, dict) else {"data": data}
+        except httpx.HTTPError as exc:
+            raise HTTPException(503, "Niblit Core is unavailable") from exc
+
+
 class DoctorRepair(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["reconcile-cloud-identity"]
@@ -167,6 +189,39 @@ def validated_scope(body: DemoConfiguration) -> dict:
             "risk_cash":body.risk_cash,
         },
     }
+
+
+@app.get("/mobile/stack/status")
+def mobile_stack_status(request: Request, authorization: str | None = Header(default=None)):
+    authorized(request, authorization)
+    sc, status = stack_core_call("/api/stack/status")
+    ac, approvals = stack_core_call("/api/stack/apps/approvals?state=pending")
+    return {"ok": sc == 200,
+            "status": status if sc == 200 else {"error": "core_status_unavailable", "code": sc},
+            "approvals": approvals if ac == 200 else {"error": "core_approvals_unavailable", "code": ac}}
+
+
+@app.get("/mobile/approvals")
+def mobile_approvals(request: Request, state: str = "pending", authorization: str | None = Header(default=None)):
+    authorized(request, authorization)
+    if state not in ("pending", "all"):
+        state = "pending"
+    code, data = stack_core_call("/api/stack/apps/approvals?state=" + state)
+    return JSONResponse(data, status_code=code)
+
+
+@app.post("/mobile/approvals/{request_id}/decision")
+def mobile_approval_decision(request_id: str, body: StackApprovalDecision, request: Request,
+                             authorization: str | None = Header(default=None)):
+    user = authorized(request, authorization, control=True)
+    if len(request_id) > 40 or not request_id.startswith("req-"):
+        raise HTTPException(400, "Invalid approval request id")
+    username = str(user.get("username") or user.get("name") or "operator")
+    code, data = stack_core_call(
+        f"/api/stack/apps/approvals/{request_id}/decision",
+        body={"approve": body.approve, "approver": "operator." + username[:60],
+              "channel": "phone", "note": body.note})
+    return JSONResponse(data, status_code=code)
 
 
 @app.get("/mobile/health")

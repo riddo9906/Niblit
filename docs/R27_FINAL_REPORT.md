@@ -289,6 +289,20 @@ supervised Core logs measured 74,979.1 ms and 81,461.3 ms of warm-up work at
 boot (governed loop 70–76 s). The heavy build now runs on demand on the first
 external request; set `NIBLIT_EXTERNAL_WARMUP=1` only if boot pre-warm is wanted.
 
+**Update 2026-12-23 (cold-start first-call fix)**: startup warm-up is on by
+default again (`NIBLIT_EXTERNAL_WARMUP=0` opts out), single-flighted by
+`CapabilityFacade`, and `/v1/external/invoke` waits for it before starting the
+per-tool execution timeout (`NIBLIT_EXTERNAL_WARMUP_WAIT_SECONDS`, default 150 s;
+expiry returns 503 `capability_warming_up`, not 504 `capability_timeout`).
+Live proof: after Core PID 26208 restarted, the first Codex
+`niblit_shared_edit` chat call began while warm-up was `running` and returned
+HTTP 200 in 106.7 s with pending approval
+`niblit-apr-7EhTNUtJGhaSU3OrpPMc-U0bNjLm-6mdTY97SFInx9o`; execution audit was
+38 ms `allowed`/`approval_required`, `ROADMAP.md` SHA-256 stayed unchanged, and
+the approval was denied with HTTP 200 (`executed=false`). Warm-up ready at
+117,802.5 ms (core 21,683.3 ms, governed loop 84,010.8 ms, reconciled
+12,108.4 ms, 65 tools).
+
 ## Amendment 2026-11-29 — review and simplification pass
 
 A read-through of the facade, gateway and authorization server with fresh eyes.

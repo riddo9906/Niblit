@@ -136,3 +136,69 @@ def test_governed_chat_registers_one_time_approval_for_artifact_mutation(monkeyp
     assert pending["arguments"]["path"] == "approval_test.xlsx"
     assert pending["workspace_id"] == "chat"
     server._AGENT_TOOL_APPROVALS.pop(trace["approval_id"], None)
+
+
+def test_default_niblit_build_task_enters_governed_tool_loop(monkeypatch):
+    import server
+
+    core = SimpleNamespace(command_registry=None)
+    calls = []
+    monkeypatch.setattr(server, "get_core", lambda: core)
+    monkeypatch.setattr(
+        server, "_run_governed_agent_chat",
+        lambda selected_core, prompt, model, workspace_id=None, request_id=None,
+               principal_context=None: (
+            calls.append((selected_core, prompt, model, workspace_id, request_id))
+            or {"reply": "governed", "tool_trace": []}
+        ),
+    )
+    result = server._chat_sync(server.ChatBody(
+        text="build a small python script that prints hello", model="niblit"
+    ))
+    assert result["reply"] == "governed"
+    assert calls == [(core, "build a small python script that prints hello",
+                      None, "code", None)]
+
+
+def test_default_niblit_project_file_question_uses_verified_reader(monkeypatch):
+    import server
+    from modules import llm_chat_memory
+
+    core = SimpleNamespace(command_registry=None)
+    calls = []
+    memory = SimpleNamespace(load_messages=lambda limit=16: [])
+    monkeypatch.setattr(server, "get_core", lambda: core)
+    monkeypatch.setattr(llm_chat_memory, "get_llm_chat_memory", lambda: memory)
+    monkeypatch.setattr(
+        server, "_answer_project_file_question",
+        lambda selected_core, text, history, model=None: (
+            calls.append((selected_core, text, history, model))
+            or {"reply": "verified source answer", "tool_trace": []}
+        ),
+    )
+    result = server._chat_sync(server.ChatBody(
+        text="explain the function test_x in server.py", model="niblit"
+    ))
+    assert result["reply"] == "verified source answer"
+    assert calls == [(core, "explain the function test_x in server.py", [], None)]
+
+
+def test_default_niblit_plain_chat_skips_the_tool_loop(monkeypatch):
+    import server
+
+    core = SimpleNamespace(command_registry=None)
+    monkeypatch.setattr(server, "get_core", lambda: core)
+    monkeypatch.setattr(
+        server, "_run_governed_agent_chat",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("plain chat must not enter the governed tool loop")),
+    )
+    monkeypatch.setattr(server, "_chat_work_turn", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        server, "_niblit_assistant_chat",
+        lambda *args, **kwargs: {"reply": "a short poem"},
+    )
+    result = server._chat_sync(server.ChatBody(
+        text="write a short poem about rain", model="niblit"
+    ))
+    assert result["reply"] == "a short poem"

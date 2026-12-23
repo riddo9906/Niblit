@@ -228,3 +228,12 @@ def test_exact_identifier_retrieval_preserves_split_chunk_anchor(tmp_path):
     assert {item["citation"] for item in result["results"]} == {
         "fixture.txt#offset=0", f"fixture.txt#offset={split_at}"
     }
+
+
+def test_ledger_waits_up_to_sixty_seconds_for_a_busy_writer(tmp_path):
+    # A boot-time WAL checkpoint can hold the ledger write lock for more than
+    # the old 15 s wait. A chat-turn write must wait long enough to finish so
+    # the turn's memory record is not lost.
+    g = gateway(tmp_path, Backend())
+    with g.db() as db:
+        assert db.execute("PRAGMA busy_timeout").fetchone()[0] == 60000

@@ -20,13 +20,17 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import Field
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from mcp.server import MCPServer  # noqa: E402  (official SDK, v2 API)
+from mcp.types import ToolAnnotations  # noqa: E402
+from modules import repository_read  # noqa: E402
 
 SERVER_ID = "mcp.niblit.repository"
 SERVER_VERSION = "1.0.0"
@@ -112,6 +116,68 @@ def inspect_resolved_repository(repository_id: str, include_diff_summary: bool =
             "note": "Porcelain status summary only; no diff content is executed or returned.",
         }
     return payload
+
+
+def read_registered_repository_file(repository_id: str, rel_path: str, *,
+                                    start_line: int | None = None,
+                                    end_line: int | None = None,
+                                    max_chars: int | None = None) -> dict[str, Any]:
+    """Read a bounded file from one registered repository through the policy."""
+    try:
+        repositories = registered_repositories()
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return {
+            "ok": False, "status": "error",
+            "reason_code": "repository_registry_unavailable",
+            "error": type(exc).__name__, "contract": repository_read.CONTRACT,
+            "read_only": True, "repository_id": str(repository_id or ""),
+            "path": str(rel_path or ""),
+        }
+    rid = str(repository_id or "").strip()
+    repo_root = repositories.get(rid)
+    if repo_root is None:
+        return {
+            "ok": False, "status": "denied", "reason_code": "unknown_repository_id",
+            "error": "repository_id is not one of the registered repositories",
+            "registered_ids": sorted(repositories), "contract": repository_read.CONTRACT,
+            "read_only": True, "repository_id": rid, "path": str(rel_path or ""),
+        }
+    if not repo_root.is_dir():
+        return {
+            "ok": False, "status": "error", "reason_code": "repository_unavailable",
+            "error": "registered repository root is not a directory",
+            "contract": repository_read.CONTRACT, "read_only": True,
+            "repository_id": rid, "path": str(rel_path or ""),
+        }
+    return repository_read.read_repository_file(
+        repo_root, rel_path, repository_id=rid, start_line=start_line,
+        end_line=end_line, max_chars=max_chars,
+    )
+
+
+@server.tool(
+    description=(
+        "Read a text or source file from a registered Niblit repository. Read-only; "
+        "bounded by line range and character limit. repository_id must be a "
+        "registered id (for example niblit-core or niblit-ui), and path must be "
+        "relative to that repository root. Secret and credential files are refused."
+    ),
+    title="Read a repository file",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                idempotentHint=True, openWorldHint=False),
+)
+def read_repository_file(
+    repository_id: Annotated[str, Field(min_length=1, max_length=120, description="Registered Niblit repository id, for example niblit-core.")],
+    path: Annotated[str, Field(min_length=1, max_length=500, description="File path relative to the registered repository root, for example modules/server.py.")],
+    start_line: Annotated[int | None, Field(ge=1, description="Optional first line, 1-based.")] = None,
+    end_line: Annotated[int | None, Field(ge=1, description="Optional last line, inclusive.")] = None,
+    max_chars: Annotated[int | None, Field(ge=1, description="Maximum characters to return; Core bounds the value.")] = None,
+) -> dict[str, Any]:
+    """Return bounded source text from one registered repository file."""
+    return read_registered_repository_file(
+        repository_id, path, start_line=start_line, end_line=end_line,
+        max_chars=max_chars,
+    )
 
 
 @server.tool(

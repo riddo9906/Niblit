@@ -305,6 +305,43 @@
       ]
     },
     {
+      "tool_name": "niblit_read_repository_file",
+      "capability_id": "niblit.repository.read_file",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_repository_read_repository_file",
+      "description": "Read a bounded text or source file from a registered Niblit repository through Core's governed read path. Read-only; registered repository id and relative path only; secret files refused.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "research",
+        "planning",
+        "code",
+        "architecture",
+        "command"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "repository",
+        "source",
+        "file",
+        "read",
+        "code",
+        "inspect"
+      ]
+    },
+    {
       "tool_name": "niblit_security_status",
       "capability_id": "niblit.security.status",
       "version": "1.0.0",

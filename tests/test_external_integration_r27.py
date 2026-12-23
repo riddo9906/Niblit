@@ -963,33 +963,194 @@ def test_warmup_records_stages_and_state(monkeypatch):
     assert facade.warmup_state()["state"] == "ready"
 
 
-def test_server_import_does_not_start_external_warmup_by_default(tmp_path):
+def test_warmup_is_single_flight_and_reports_running_state(monkeypatch, tmp_path):
+    from modules import core_tool_runtime, external_capability_facade as facade_module
+
+    entered = threading.Event()
+    release = threading.Event()
+    calls = {"core": 0, "loop": 0}
+
+    def core_getter():
+        calls["core"] += 1
+        return object()
+
+    def slow_loop(core_getter=None):
+        calls["loop"] += 1
+        entered.set()
+        assert release.wait(5), "the test did not release the warm-up"
+        return object()
+
+    monkeypatch.setattr(core_tool_runtime, "get_governed_tool_loop", slow_loop)
+    facade = facade_module.CapabilityFacade(
+        db_path=tmp_path / "warmup.sqlite3", core_getter=core_getter)
+    monkeypatch.setattr(facade, "reconciled", lambda: [])
+
+    results: list[dict[str, Any]] = []
+    first = threading.Thread(target=lambda: results.append(facade.warmup()))
+    second = threading.Thread(target=lambda: results.append(facade.warmup()))
+    first.start()
+    assert entered.wait(5), "the first warm-up never started"
+    second.start()
+    time.sleep(0.1)
+    assert facade.warmup_state()["state"] == "running"
+    assert facade.wait_for_warmup(0.05) is False
+    assert calls == {"core": 1, "loop": 1}
+
+    release.set()
+    first.join(10)
+    second.join(10)
+    assert not first.is_alive() and not second.is_alive()
+    assert calls == {"core": 1, "loop": 1}, "concurrent warm-up must build once"
+    assert len(results) == 2
+    assert all(item["state"] == "ready" for item in results)
+    assert results[0]["at"] == results[1]["at"]
+    assert facade.wait_for_warmup(1.0) is True
+    assert facade.warmup_state()["state"] == "ready"
+
+
+def test_first_shared_edit_call_waits_for_warmup_and_returns_pending_approval(
+        tmp_path, monkeypatch, signing):
+    """The first post-restart call must wait for warm-up outside its tool
+    timeout and return the pending approval, not capability_timeout."""
+    import types
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from modules import core_tool_runtime, external_api
+    from modules import external_capability_facade as facade_module
+
+    entered = threading.Event()
+    release = threading.Event()
+    loop = types.SimpleNamespace(
+        allowed_tool_names=lambda: ["shared_edit"],
+        _schemas={"shared_edit": {"type": "function", "function": {
+            "parameters": {"type": "object", "properties": {},
+                           "additionalProperties": False}}}},
+    )
+
+    def slow_loop(core_getter=None):
+        entered.set()
+        assert release.wait(5), "the test did not release the warm-up"
+        return loop
+
+    approval = {
+        "ok": False, "status": "approval_required",
+        "reason_code": "approval_required",
+        "error": "operator approval required; approve this request in Niblit and retry the same call with approval_id",
+        "approval_id": "apr-cold-start", "action_digest": "digest-1",
+        "approval_expires_at": "2026-12-23T00:00:00Z",
+        "target_path": "D:/NiblitAIOS/workspace/ROADMAP.md",
+    }
+    dispatched: list[tuple[str, dict[str, Any], str, str]] = []
+
+    def dispatch(*, command, arguments, workspace_id, actor_id, request_id):
+        dispatched.append((command, arguments, workspace_id, actor_id))
+        return {"status": "error", "result": approval, "error": approval["error"],
+                "duration_ms": 2.0}
+
+    monkeypatch.setattr(core_tool_runtime, "get_governed_tool_loop", slow_loop)
+    monkeypatch.setattr(core_tool_runtime, "get_existing_governed_tool_loop", lambda: loop)
+    facade = facade_module.CapabilityFacade(
+        db_path=tmp_path / "cold-start.sqlite3", dispatch=dispatch,
+        core_getter=lambda: types.SimpleNamespace())
+    original_tool = facade.tool
+
+    def short_timeout_tool(name):
+        record = original_tool(name)
+        if record and record.get("tool_name") == "niblit_shared_edit":
+            record = {**record, "timeout_seconds": 0.2}
+        return record
+
+    monkeypatch.setattr(facade, "tool", short_timeout_tool)
+    monkeypatch.setattr(external_api, "_facade", lambda: facade)
+    app = FastAPI()
+    app.include_router(external_api.router)
+    client = TestClient(app)
+
+    warm_thread = threading.Thread(target=facade.warmup)
+    warm_thread.start()
+    assert entered.wait(5), "startup warm-up never began"
+
+    def release_warmup_later() -> None:
+        time.sleep(0.6)
+        release.set()
+
+    releaser = threading.Thread(target=release_warmup_later, daemon=True)
+    releaser.start()
+    response = client.post(
+        "/v1/external/invoke",
+        json={"tool": "niblit_shared_edit", "arguments": {
+            "path": "ROADMAP.md", "old_text": "old", "new_text": "new"}},
+        headers={"Authorization": f"Bearer {token('freebuff.agent')}"},
+    )
+    warm_thread.join(10)
+    releaser.join(10)
+
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["code"] == "approval_required"
+    assert body["execution_status"] == "approval_required"
+    assert body["approval_id"] == "apr-cold-start"
+    assert body["action_digest"] == "digest-1"
+    assert body["governance"]["governed_command"] == "shared_edit"
+    assert len(dispatched) == 1
+    assert dispatched[0][0] == "shared_edit"
+    assert facade.warmup_state()["state"] == "ready"
+
+
+def test_external_warmup_is_on_by_default_and_can_be_disabled(tmp_path):
     import os
     import subprocess
     import sys
 
     root = __import__("pathlib").Path(__file__).resolve().parents[1]
-    env = os.environ.copy()
-    env.pop("NIBLIT_EXTERNAL_WARMUP", None)
-    env["NIBLIT_DATA_DIR"] = str(tmp_path)
-    env["NIBLIT_EXTERNAL_RETENTION"] = "0"
-    code = (
-        "import json, sys, threading, server; "
-        "print(json.dumps({'started': bool(server._EXTERNAL_WARMUP_STARTED), "
-        "'threads': [t.name for t in threading.enumerate() "
-        "if t.name == 'niblit-external-warmup'], "
-        "'heavy': [m for m in ('modules.vector_store', 'modules.trading_brain', "
-        "'sentence_transformers') if m in sys.modules]}))"
-    )
-    result = subprocess.run([sys.executable, "-c", code], cwd=str(root), env=env,
-                            capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stderr[-500:]
+    code = """
+import json, sys, threading, types
+import modules.external_capability_facade as f
+release = threading.Event()
+def warmup():
+    release.wait(5)
+    return {'state': 'ready', 'total_ms': 0.0, 'stages': {}}
+f.get_facade = lambda: types.SimpleNamespace(warmup=warmup)
+import server
+print(json.dumps({
+    'started': bool(server._EXTERNAL_WARMUP_STARTED),
+    'threads': [t.name for t in threading.enumerate() if t.name == 'niblit-external-warmup'],
+    'heavy': [m for m in ('modules.vector_store', 'modules.trading_brain',
+                          'sentence_transformers') if m in sys.modules],
+}))
+release.set()
+"""
+    base_env = os.environ.copy()
+    base_env["NIBLIT_DATA_DIR"] = str(tmp_path)
+    base_env["NIBLIT_EXTERNAL_RETENTION"] = "0"
+
+    default_env = dict(base_env)
+    default_env.pop("NIBLIT_EXTERNAL_WARMUP", None)
+    default_result = subprocess.run(
+        [sys.executable, "-c", code], cwd=str(root), env=default_env,
+        capture_output=True, text=True, timeout=60)
+    assert default_result.returncode == 0, default_result.stderr[-500:]
     payload = json.loads([
-        row for row in result.stdout.splitlines() if row.startswith("{")
+        row for row in default_result.stdout.splitlines() if row.startswith("{")
     ][-1])
-    assert payload["started"] is False
-    assert payload["threads"] == []
+    assert payload["started"] is True
+    assert payload["threads"] == ["niblit-external-warmup"]
     assert payload["heavy"] == []
+
+    disabled_env = dict(base_env)
+    disabled_env["NIBLIT_EXTERNAL_WARMUP"] = "0"
+    disabled_result = subprocess.run(
+        [sys.executable, "-c", code], cwd=str(root), env=disabled_env,
+        capture_output=True, text=True, timeout=60)
+    assert disabled_result.returncode == 0, disabled_result.stderr[-500:]
+    disabled_payload = json.loads([
+        row for row in disabled_result.stdout.splitlines() if row.startswith("{")
+    ][-1])
+    assert disabled_payload["started"] is False
+    assert disabled_payload["threads"] == []
+    assert disabled_payload["heavy"] == []
 
 
 def test_warmup_failure_is_recorded_not_raised(monkeypatch):
