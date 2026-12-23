@@ -155,6 +155,41 @@ def read_registered_repository_file(repository_id: str, rel_path: str, *,
     )
 
 
+def search_registered_repository(repository_id: str, *, query: str | None = None,
+                                 rel_path: str = "", max_results: int | None = None) -> dict[str, Any]:
+    """Search paths/content or list files in one registered repository."""
+    try:
+        repositories = registered_repositories()
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return {
+            "ok": False, "status": "error",
+            "reason_code": "repository_registry_unavailable",
+            "error": type(exc).__name__, "contract": repository_read.CONTRACT,
+            "read_only": True, "repository_id": str(repository_id or ""),
+            "path": str(rel_path or ""),
+        }
+    rid = str(repository_id or "").strip()
+    repo_root = repositories.get(rid)
+    if repo_root is None:
+        return {
+            "ok": False, "status": "denied", "reason_code": "unknown_repository_id",
+            "error": "repository_id is not one of the registered repositories",
+            "registered_ids": sorted(repositories), "contract": repository_read.CONTRACT,
+            "read_only": True, "repository_id": rid, "path": str(rel_path or ""),
+        }
+    if not repo_root.is_dir():
+        return {
+            "ok": False, "status": "error", "reason_code": "repository_unavailable",
+            "error": "registered repository root is not a directory",
+            "contract": repository_read.CONTRACT, "read_only": True,
+            "repository_id": rid, "path": str(rel_path or ""),
+        }
+    return repository_read.search_repository(
+        repo_root, repository_id=rid, query=query, rel_path=rel_path,
+        max_results=max_results,
+    )
+
+
 @server.tool(
     description=(
         "Read a text or source file from a registered Niblit repository. Read-only; "
@@ -177,6 +212,30 @@ def read_repository_file(
     return read_registered_repository_file(
         repository_id, path, start_line=start_line, end_line=end_line,
         max_chars=max_chars,
+    )
+
+
+@server.tool(
+    description=(
+        "Read-only repository search and file list for a registered Niblit repository. "
+        "Omit query to list permitted files under path; pass query to search file paths "
+        "and bounded UTF-8 text content. Secret and credential files and oversized files "
+        "are skipped. Use read_repository_file to read a matched path in detail."
+    ),
+    title="Search or list repository files",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                idempotentHint=True, openWorldHint=False),
+)
+def search_repository(
+    repository_id: Annotated[str, Field(min_length=1, max_length=120, description="Registered Niblit repository id, for example niblit-core.")],
+    query: Annotated[str | None, Field(max_length=200, description="Text to find in permitted paths and content; omit to list files.")] = None,
+    path: Annotated[str | None, Field(max_length=500, description="Optional directory path relative to the repository root; default root.")] = None,
+    max_results: Annotated[int | None, Field(ge=1, le=200, description="Maximum files or matches; Core bounds the value.")] = None,
+) -> dict[str, Any]:
+    """Return bounded file paths or search matches from one registered repository."""
+    return search_registered_repository(
+        repository_id, query=query, rel_path=str(path or ""),
+        max_results=max_results,
     )
 
 

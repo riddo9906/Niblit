@@ -908,9 +908,18 @@ class CapabilityFacade:
         result = outcome.get("result")
         reason_code = None
         approval_request: dict[str, Any] = {}
+        handler_result_code = (str(result.get("reason_code") or "")
+                               if isinstance(result, dict) else "")
         handler_approval = (isinstance(result, dict)
-                            and result.get("reason_code") == "approval_required"
+                            and handler_result_code == "approval_required"
                             and result.get("status") == "approval_required")
+        # A handler-enforced approval refusal is a structured decision, not an
+        # execution failure. Keep the exact approval reason code and the
+        # approval binding so the REST problem and MCP ToolError stay clean.
+        handler_denial = (isinstance(result, dict)
+                          and result.get("status") == "denied"
+                          and handler_result_code.startswith("approval_")
+                          and handler_result_code != "approval_required")
         if status == "success":
             mapped, ok = "success", True
         elif handler_approval:
@@ -918,6 +927,17 @@ class CapabilityFacade:
             approval_request = {key: result.get(key) for key in (
                 "approval_id", "action_digest", "approval_expires_at", "target_path",
             ) if result.get(key) is not None}
+        elif handler_denial:
+            mapped, ok, reason_code = "denied", False, handler_result_code
+            denied_id = result.get("approval_id")
+            if denied_id is None and isinstance(arguments, dict):
+                denied_id = arguments.get("approval_id")
+            if denied_id is None:
+                denied_id = approval_id
+            if denied_id is not None:
+                approval_request["approval_id"] = denied_id
+            if result.get("target_path") is not None:
+                approval_request["target_path"] = result.get("target_path")
         elif status == "authorization_required":
             mapped, ok, reason_code = "approval_required", False, "authorization_required"
         elif status == "rejected":
@@ -931,7 +951,8 @@ class CapabilityFacade:
             request_id=request_id, trace_id=trace_id, principal=principal,
             workspace_id=workspace_id, capability_id=capability_id, tool_name=tool_name,
             authorization="allowed", execution=mapped, reason_code=reason_code,
-            duration_ms=outcome.get("duration_ms") or duration, approval_id=approval_id)
+            duration_ms=outcome.get("duration_ms") or duration,
+            approval_id=approval_id or approval_request.get("approval_id"))
         payload = envelope(
             ok=ok, status=mapped,
             version=record["version"], authority=("evidence_only"

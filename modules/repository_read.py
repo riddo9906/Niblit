@@ -22,6 +22,12 @@ DEFAULT_REPO_READ_CHARS = 4000
 MAX_REPO_READ_CHARS = 4000
 MAX_REPO_READ_LINES = 2000
 MAX_REPO_FILE_BYTES = wt.MAX_FILE_BYTES
+MAX_REPO_LIST_FILES = wt.MAX_LIST_ENTRIES
+MAX_REPO_SEARCH_RESULTS = wt.MAX_SEARCH_RESULTS
+MAX_REPO_SEARCH_QUERY_CHARS = 200
+MAX_REPO_SEARCH_PREVIEW_CHARS = 240
+MAX_REPO_SCAN_FILES = wt.MAX_SCAN_FILES
+MAX_REPO_SCAN_DIRECTORIES = wt.MAX_SCAN_DIRECTORIES
 
 _PROTECTED_BASENAMES = frozenset({
     "auth.json", ".netrc", ".npmrc", ".pypirc", "credentials.json",
@@ -213,8 +219,199 @@ def read_repository_file(root: Path | str, rel_path: str, *,
     }
 
 
+def _collection_root(repo_root: Path, rel_path: str,
+                     repository_id: str) -> tuple[Path | None, str, dict[str, Any] | None]:
+    """Resolve an optional relative sub-path for listing or searching."""
+    raw = str(rel_path or "").strip()
+    if not raw or raw == ".":
+        return repo_root, "", None
+    if any(_is_protected_name(part) for part in Path(raw).parts):
+        return None, raw, _failure("path_refused", "path touches a protected or secret location",
+                                   repository_id=repository_id, path=raw)
+    try:
+        target = wt._safe_resolve(repo_root, raw)
+    except wt.WorkspacePolicyError as exc:
+        return None, raw, _failure("path_refused", str(exc),
+                                   repository_id=repository_id, path=raw)
+    try:
+        relative = target.relative_to(repo_root).as_posix()
+    except ValueError:
+        return None, raw, _failure("path_refused", "resolved path escapes the repository root",
+                                   repository_id=repository_id, path=raw)
+    if relative == ".":
+        relative = ""
+    if any(_is_protected_name(part) for part in Path(relative).parts):
+        return None, relative, _failure("path_refused", "path touches a protected or secret location",
+                                        repository_id=repository_id, path=relative)
+    if not target.exists():
+        return None, relative, _failure("not_found", "path does not exist in the registered repository",
+                                        status="error", repository_id=repository_id, path=relative)
+    if not target.is_dir():
+        return None, relative, _failure("not_a_directory", "path is not a directory",
+                                        status="error", repository_id=repository_id, path=relative)
+    return target, relative, None
+
+
+def _permitted_files(repo_root: Path, start_dir: Path,
+                     repository_id: str) -> tuple[list[tuple[Path, str, int]], bool, int, int]:
+    """Walk allowed text files under start_dir within the existing bounds."""
+    files: list[tuple[Path, str, int]] = []
+    visited: set[Path] = set()
+    stack: list[Path] = [start_dir]
+    hit_cap = False
+    skipped_large = 0
+    skipped_binary = 0
+    start_resolved = start_dir.resolve()
+    while stack and len(files) < MAX_REPO_SCAN_FILES:
+        current = stack.pop()
+        try:
+            current = current.resolve()
+            if current in visited:
+                continue
+            visited.add(current)
+        except (OSError, RuntimeError):
+            continue
+        if len(visited) > MAX_REPO_SCAN_DIRECTORIES:
+            hit_cap = True
+            break
+        try:
+            children = sorted(current.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for child in children:
+            if len(files) >= MAX_REPO_SCAN_FILES:
+                hit_cap = True
+                break
+            if _is_protected_name(child.name):
+                continue
+            try:
+                relative = child.relative_to(repo_root).as_posix()
+            except ValueError:
+                continue
+            try:
+                safe_child = wt._safe_resolve(repo_root, relative)
+            except (wt.WorkspacePolicyError, OSError):
+                continue
+            if safe_child != start_resolved and start_resolved not in safe_child.parents:
+                continue
+            if safe_child.is_dir():
+                stack.append(safe_child)
+                continue
+            if not safe_child.is_file() or not wt._is_allowed_text_name(safe_child.name):
+                continue
+            try:
+                size = safe_child.stat().st_size
+            except OSError:
+                continue
+            if size > MAX_REPO_FILE_BYTES:
+                skipped_large += 1
+                continue
+            try:
+                raw_bytes = safe_child.read_bytes()
+            except OSError:
+                continue
+            if b"\x00" in raw_bytes:
+                skipped_binary += 1
+                continue
+            files.append((safe_child, relative, size))
+    return files, hit_cap, skipped_large, skipped_binary
+
+
+def search_repository(root: Path | str, *, repository_id: str = "",
+                      query: Any = None, rel_path: str = "",
+                      max_results: Any = None) -> dict[str, Any]:
+    """List permitted files or search file paths and bounded text content.
+
+    Omitting ``query`` returns a bounded recursive file list. A non-empty
+    query matches paths and UTF-8 text lines, skipping protected names,
+    unsupported file types and oversized files under the same limits as reads.
+    """
+    repo_root = Path(root)
+    repository_id = str(repository_id or "")
+    try:
+        repo_root = repo_root.expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return _failure("repository_path_unavailable", "repository root could not be resolved",
+                        status="error", repository_id=repository_id, path=str(rel_path or ""))
+    if not repo_root.is_dir():
+        return _failure("repository_unavailable", "registered repository root is not a directory",
+                        status="error", repository_id=repository_id, path=str(rel_path or ""))
+    start_dir, relative_start, refusal = _collection_root(
+        repo_root, rel_path, repository_id)
+    if refusal is not None:
+        return refusal
+    query_text = str(query or "").strip()[:MAX_REPO_SEARCH_QUERY_CHARS]
+    listing = not query_text
+    cap = MAX_REPO_LIST_FILES if listing else MAX_REPO_SEARCH_RESULTS
+    try:
+        limit = int(max_results) if max_results is not None else cap
+    except (TypeError, ValueError):
+        limit = cap
+    limit = max(1, min(limit, cap))
+    files, hit_cap, skipped_large, skipped_binary = _permitted_files(
+        repo_root, start_dir, repository_id)
+    matches: list[dict[str, Any]] = []
+    files_scanned = 0
+    truncated = hit_cap
+    lowered = query_text.lower()
+    for file_path, relative, size in files:
+        files_scanned += 1
+        if listing:
+            matches.append({"path": relative, "size": size})
+            if len(matches) >= limit:
+                truncated = truncated or len(files) > files_scanned
+                break
+            continue
+        if lowered in relative.lower():
+            matches.append({"path": relative, "kind": "path", "size": size})
+            if len(matches) >= limit:
+                truncated = True
+                break
+        try:
+            raw_bytes = file_path.read_bytes()
+        except OSError:
+            continue
+        if len(raw_bytes) > MAX_REPO_FILE_BYTES:
+            skipped_large += 1
+            continue
+        if b"\x00" in raw_bytes:
+            skipped_binary += 1
+            continue
+        try:
+            text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        for line_no, line in enumerate(text.splitlines(), 1):
+            if lowered not in line.lower():
+                continue
+            matches.append({
+                "path": relative, "kind": "content", "line": line_no,
+                "preview": line.strip()[:MAX_REPO_SEARCH_PREVIEW_CHARS],
+                "size": size,
+            })
+            if len(matches) >= limit:
+                truncated = True
+                break
+        if len(matches) >= limit:
+            break
+    return {
+        "ok": True, "status": "ok", "contract": CONTRACT, "read_only": True,
+        "repository_id": repository_id, "path": relative_start,
+        "mode": "list" if listing else "search", "query": query_text,
+        "matches": matches, "count": len(matches), "files_scanned": files_scanned,
+        "truncated": bool(truncated), "skipped_large_files": skipped_large,
+        "skipped_binary_files": skipped_binary,
+        "limits": {
+            "max_results": cap, "max_file_bytes": MAX_REPO_FILE_BYTES,
+            "max_scan_files": MAX_REPO_SCAN_FILES,
+            "max_scan_directories": MAX_REPO_SCAN_DIRECTORIES,
+        },
+    }
+
+
 __all__ = [
     "CONTRACT", "DEFAULT_REPO_READ_CHARS", "MAX_REPO_READ_CHARS",
-    "MAX_REPO_READ_LINES", "MAX_REPO_FILE_BYTES", "RepositoryReadError",
-    "read_repository_file",
+    "MAX_REPO_READ_LINES", "MAX_REPO_FILE_BYTES", "MAX_REPO_LIST_FILES",
+    "MAX_REPO_SEARCH_RESULTS", "RepositoryReadError", "read_repository_file",
+    "search_repository",
 ]

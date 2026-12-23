@@ -185,8 +185,9 @@ def _run_codex_task(*, task: str, harness_id: str, harness: dict[str, Any], mode
     guidance += (
         "- Codex runs in a read-only local sandbox with only the niblit_mcp server. Use the Niblit MCP "
         "tools for Niblit actions: niblit_shared_read and niblit_memory_map for shared reads; "
-        "niblit_read_repository_file for bounded source reads from registered repositories "
-        "(for example niblit-core, niblit-ui); niblit_collab_* for the collaboration room; "
+        "niblit_search_repository to list permitted source paths or search repository paths "
+        "and content, and niblit_read_repository_file for bounded source reads from registered "
+        "repositories (for example niblit-core, niblit-ui); niblit_collab_* for the collaboration room; "
         "niblit_shared_edit for shared document changes. Do not use local "
         "shell commands to read or change Niblit state.\n"
         "- If an MCP tool returns approval_required, stop immediately, include the exact approval_id and "

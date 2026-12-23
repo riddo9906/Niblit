@@ -73,7 +73,7 @@
         "streamable-http"
       ],
       "include_desktop_tools": false,
-      "expected_tool_count": 30,
+      "expected_tool_count": 31,
       "tool_allowlist": [
         "niblit_system_status",
         "niblit_list_capabilities",
@@ -88,6 +88,7 @@
         "niblit_inspect_repository",
         "niblit_list_repositories",
         "niblit_read_repository_file",
+        "niblit_search_repository",
         "niblit_security_status",
         "niblit_get_task",
         "niblit_create_task",
@@ -106,7 +107,7 @@
         "niblit_collab_join_room",
         "niblit_collab_leave_room"
       ],
-      "notes": "Discovery surface includes read-only BountyForge diagnostics and niblit_read_repository_file for bounded source reads from registered repositories. chatgpt.user remains niblit.read only; Core controls visibility and denies writes. chatgpt.user keeps niblit.read for the existing read surface; the only added scope is the narrow niblit.collab scope for the agent collaboration room tools."
+      "notes": "Discovery surface includes read-only BountyForge diagnostics, niblit_read_repository_file for bounded source reads, and niblit_search_repository to list or search permitted source paths in registered repositories while niblit_list_repositories stays denied by role. chatgpt.user remains niblit.read only; Core controls visibility and denies writes. chatgpt.user keeps niblit.read for the existing read surface; the only added scope is the narrow niblit.collab scope for the agent collaboration room tools."
     },
     "freebuff.agent": {
       "enabled": true,

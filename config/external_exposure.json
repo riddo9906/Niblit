@@ -342,6 +342,45 @@
       ]
     },
     {
+      "tool_name": "niblit_search_repository",
+      "capability_id": "niblit.repository.search",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcp_repository_search_repository",
+      "description": "Read-only search and file listing in a registered Niblit repository through Core's governed read path. Omit query to list permitted source paths or pass query to search paths and bounded text content; secret and oversized files are skipped.",
+      "risk_class": "low",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "research",
+        "planning",
+        "code",
+        "architecture",
+        "command"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "repository",
+        "source",
+        "search",
+        "list",
+        "files",
+        "paths",
+        "grep",
+        "code"
+      ]
+    },
+    {
       "tool_name": "niblit_security_status",
       "capability_id": "niblit.security.status",
       "version": "1.0.0",

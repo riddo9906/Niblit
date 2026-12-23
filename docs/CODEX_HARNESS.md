@@ -58,8 +58,8 @@ required actions live without changing the default `qwen3-4b`, Gordon's
 - `modules/harness_runtime.py` adds `_run_codex_task` and returns the existing
   `niblit.harness-run/1` receipt with `pending_approvals`. It reuses the shared
   prompt block, workspace, roadmap, memory and collab definitions, and its Codex
-  guidance now names `niblit_read_repository_file` for bounded registered-repo
-  source reads.
+  guidance now names `niblit_search_repository` to discover source paths and
+  `niblit_read_repository_file` for bounded registered-repo source reads.
 - `modules/repository_read.py` (new, contract `niblit.repository-read/1`) owns the
   read-only file policy: registered repository id only (resolved from
   `config/repositories.json`: `niblit-core`, `niblit-cloud`, `niblit-ui`),
@@ -67,17 +67,22 @@ required actions live without changing the default `qwen3-4b`, Gordon's
   secret/auth/credential/.env/.git/dependency files refused, text/code
   extensions only, max file `400000` bytes, max request chars `4000` (kept under
   the capability bridge's 12000-char result cap), optional line range up to 2000
-  lines, SHA-256 and bounds metadata, structured refusals.
+  lines, SHA-256 and bounds metadata, structured refusals. The same module
+  also owns the read-only search/file-list policy: omit `query` to list up to
+  200 permitted files, pass `query` to match paths and UTF-8 text lines (up to
+  30 matches, 240-char previews), bounded by the same 400000-byte file cap,
+  600-file / 2000-directory scan caps, and secret/unsupported-file skips.
 - The first-party repository MCP server (`modules/mcp_servers/repository_server.py`)
-  adds `read_repository_file`; the first-party gateway
+  adds `read_repository_file` and `search_repository`; the first-party gateway
   (`modules/mcp_servers/niblit_gateway_server.py`) adds
-  `niblit_read_repository_file`; `config/mcp_servers/niblit.repository.json`
-  declares `read_repository_file` read-only; `config/external_exposure.json`
-  declares `niblit_read_repository_file` as capability
-  `niblit.repository.read_file` -> governed command
-  `mcp_repository_read_repository_file`, scope `niblit.read`, roles include
-  `niblit.external_agent`, no approval. Only `chatgpt.user` profile gains the
-  tool (`expected_tool_count` 29 -> 30).
+  `niblit_read_repository_file` and `niblit_search_repository`;
+  `config/mcp_servers/niblit.repository.json` declares both read-only;
+  `config/external_exposure.json` declares them as capabilities
+  `niblit.repository.read_file` -> `mcp_repository_read_repository_file` and
+  `niblit.repository.search` -> `mcp_repository_search_repository`, scope
+  `niblit.read`, roles include `niblit.external_agent`, no approval. Only
+  `chatgpt.user` profile gains the tools (`expected_tool_count` 29 -> 31);
+  `niblit_list_repositories` remains denied for `chatgpt.user` by role.
 - `modules/model_providers_api.py` adds provider `codex` with
   `kind=external_subscription_harness`, `harness_backed=true`,
   `raw_model_api=false`; model discovery reads the configured model from the
@@ -219,6 +224,25 @@ required actions live without changing the default `qwen3-4b`, Gordon's
   denied/unconsumed. `npx tsc --noEmit`, 5 focused UI tests and `npm run build`
   passed after the UI fixes. The approve button was visible but not clicked in
   this live check.
+- Live Approve once UI proof (2026-12-23 follow-up, real Niblit UI at
+  `http://127.0.0.1:5173/chat`, model `codex/gpt-5.6-luna`): a disposable
+  shared-workspace file `docs/ui-approve-once-live-20261223.md` started at
+  SHA-256 `6e8f634afc73375e2316b6dc5d9ff6f820298f2dcdb7881148b8077cd8c913e1`
+  with `before-ui-approve-20261223`. Codex called `niblit_shared_edit` and the
+  real UI displayed the pending card with Approve once and Deny for approval
+  `niblit-apr-iZTYGk8aWXyB2wP7XSNQx2OvQR5fGDTt8PMF8nZqdkg`; the file was still
+  unchanged before the click. Clicking Approve once in the UI posted
+  `POST /api/operator/approvals/<id>/decision` (HTTP 200) and automatically
+  posted `POST /api/operator/approvals/<id>/retry` (HTTP 200). The UI showed
+  `Decision recorded; Retry Codex finished`, a `niblit_shared_edit` trace with
+  `Success` carrying the approval ID, and Codex's final reply `Success:
+  replaced before-ui-approve-20261223 with after-ui-approve-20261223.` The
+  disposable file changed to `after-ui-approve-20261223` (SHA-256
+  `1a98d5043ba145114814cbaeb8cff14157ba19d4f92b8cd25a9bc364e66af30a`); the
+  approval row is `consumed`, approved by `human.local_operator`; `external_audit`
+  recorded `niblit_shared_edit` allowed/success for `chatgpt.user`. The
+  disposable file and its backup were removed afterwards; `ROADMAP.md` stayed
+  at SHA-256 `ff707c607c529fdb329184fdd4586e6674dc768a880dd5f74ac3019148ab00eb`.
 
 ## Cold-start first-call fix (2026-12-23)
 
@@ -254,9 +278,11 @@ required actions live without changing the default `qwen3-4b`, Gordon's
   only, relative paths, text/code extensions, secret/auth/.env/.git/dependency
   refusals, 400000-byte file cap and 4000-char request cap; large files require
   bounded line ranges (max 2000 lines). `niblit_list_repositories` remains
-  denied (`role_not_permitted`) for `niblit.external_agent`. There is no
-  repository search/glob tool yet, so Codex must know the path or inspect
-  filenames from another allowed source.
+  denied (`role_not_permitted`) for `niblit.external_agent`. Repository
+  discovery is through `niblit_search_repository` (file list when `query` is
+  omitted, bounded path/content search when supplied), then detailed reads go
+  through `niblit_read_repository_file`; both apply the same secret and size
+  limits.
 - Automatic retry needs saved context: if context is missing/expired, the
   approval has already been consumed, or the approval is expired/tool-mismatched,
   the retry route refuses with a structured error and the user must ask Codex to

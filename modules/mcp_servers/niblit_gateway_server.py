@@ -202,9 +202,16 @@ def _call(tool: str, arguments: dict[str, Any], *,
                    "http_status": response.status_code}
     if response.status_code >= 400 or not isinstance(payload, dict) or not payload.get("ok"):
         body = payload if isinstance(payload, dict) else {"error": str(payload)}
+        # REST problem documents carry the HTTP code in ``status`` and the
+        # capability outcome in ``execution_status`` (for example "denied").
+        # Prefer the outcome string so MCP callers see a stable status.
+        raw_status = body.get("execution_status") or body.get("status")
+        status_text = (raw_status.strip() if isinstance(raw_status, str) else "")
+        if not status_text:
+            status_text = "error"
         raise ToolError(json.dumps({
             "ok": False,
-            "status": body.get("status") or body.get("code") or "error",
+            "status": status_text,
             "reason_code": body.get("reason_code") or body.get("code"),
             "capability_id": body.get("capability_id"),
             "http_status": response.status_code,
@@ -582,6 +589,32 @@ def build_server(*, require_http_auth: bool = True,
         if max_chars is not None:
             arguments["max_chars"] = max_chars
         return _call("niblit_read_repository_file", arguments)
+
+    @server.tool(
+        description=(
+            "Read-only search and file listing in a registered Niblit repository. "
+            "Omit query to list permitted source files under path; pass query to "
+            "search file paths and bounded text content. Secret files and oversized "
+            "files are skipped. Use niblit_read_repository_file to read a matched path."
+        ),
+        title="Search or list repository files",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                    idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_search_repository(
+        repository_id: Annotated[str, Field(min_length=1, max_length=120, description="Registered Niblit repository id, for example niblit-core.")],
+        query: Annotated[str | None, Field(max_length=200, description="Text to find in permitted paths and content; omit to list files.")] = None,
+        path: Annotated[str | None, Field(max_length=500, description="Optional directory path relative to the repository root; default root.")] = None,
+        max_results: Annotated[int | None, Field(ge=1, le=200, description="Maximum files or matches; Core bounds the value.")] = None,
+    ) -> dict:
+        arguments: dict[str, Any] = {"repository_id": repository_id}
+        if query is not None:
+            arguments["query"] = query
+        if path is not None:
+            arguments["path"] = path
+        if max_results is not None:
+            arguments["max_results"] = max_results
+        return _call("niblit_search_repository", arguments)
 
     @server.tool(
         description=(

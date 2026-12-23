@@ -726,6 +726,78 @@ def test_rest_denial_uses_problem_details(api, signing):
     assert body["audit_recorded"] is True
 
 
+def test_denied_external_approval_is_structured_not_execution_failed(api, facade, monkeypatch, signing):
+    """A handler-enforced approval refusal stays 403/approval_denied end to end."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from modules.mcp_servers import niblit_gateway_server as gateway
+
+    approval_id = "niblit-apr-denied-test"
+    target_path = "D:/NiblitAIOS/workspace/ROADMAP.md"
+    facade.recorder.status = "error"
+    facade.recorder.error = "approval_denied"
+    facade.recorder.result = {
+        "ok": False, "status": "denied", "reason_code": "approval_denied",
+        "error": "approval_denied", "target_path": target_path,
+        "relative_path": "ROADMAP.md",
+    }
+    response = api.post(
+        "/v1/external/invoke",
+        json={"tool": "niblit_shared_edit",
+              "workspace_id": "chat",
+              "arguments": {"path": "ROADMAP.md", "old_text": "before",
+                            "new_text": "after", "approval_id": approval_id}},
+        headers={"Authorization": f"Bearer {token('chatgpt.user')}"},
+    )
+    assert response.status_code == 403
+    body = response.json()
+    assert body["code"] == "approval_denied"
+    assert body["execution_status"] == "denied"
+    assert body["approval_id"] == approval_id
+    assert body["target_path"] == target_path
+    assert body["detail"] == "approval_denied"
+    assert "execution_failed" not in response.text
+    audit = facade.recent_calls(1)[0]
+    assert audit["execution_outcome"] == "denied"
+    assert audit["reason_code"] == "approval_denied"
+
+    # The MCP gateway adapter receives that exact REST problem and raises a
+    # clean structured ToolError instead of a generic execution failure.
+    gateway_response = response
+    monkeypatch.setenv("NIBLIT_EXTERNAL_TOKEN", token("chatgpt.user"))
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def post(self, *args, **kwargs):
+            return gateway_response
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    with pytest.raises(ToolError) as excinfo:
+        gateway._call("niblit_shared_edit", {
+            "path": "ROADMAP.md", "old_text": "before", "new_text": "after",
+            "approval_id": approval_id,
+        })
+    mcp_body = json.loads(str(excinfo.value))
+    assert mcp_body["ok"] is False
+    assert mcp_body["status"] == "denied"
+    assert mcp_body["reason_code"] == "approval_denied"
+    assert mcp_body["http_status"] == 403
+    assert mcp_body["approval_id"] == approval_id
+    assert mcp_body["target_path"] == target_path
+    assert mcp_body["error"] == "approval_denied"
+    assert mcp_body["reason_code"] != "execution_failed"
+
+
 def test_rest_refuses_unknown_origin_for_mutation(api, signing):
     response = api.post("/v1/external/invoke",
                         json={"tool": "niblit_system_status", "arguments": {}},
