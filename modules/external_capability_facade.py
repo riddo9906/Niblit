@@ -64,7 +64,7 @@ BUFFY_HANDLER_APPROVAL_TOOLS = frozenset({
 #: one-time operator approval. Any principal permitted by the tool's role and
 #: scope gate may request approval; no edit runs before the human operator
 #: approves the exact request.
-HANDLER_APPROVAL_TOOLS = frozenset({"niblit_shared_edit"})
+HANDLER_APPROVAL_TOOLS = frozenset({"niblit_shared_edit", "niblit_memory_remember"})
 
 #: Human-readable text for the two policy refusals a record can produce.
 _DENIAL_MESSAGES = {
@@ -200,6 +200,7 @@ def load_exposure(path: Path | None = None) -> list[dict[str, Any]]:
             "approval": str(entry.get("approval") or "none"),
             "scopes": [str(scope) for scope in (entry.get("scopes") or [])],
             "roles": [str(role) for role in (entry.get("roles") or [])],
+            "denied_principals": [str(item) for item in (entry.get("denied_principals") or []) if item],
             "workspaces": [str(item) for item in (entry.get("workspaces") or [])],
             "timeout_seconds": int(entry.get("timeout_seconds") or 30),
             # What one call costs against a principal's daily quota. Expensive
@@ -682,6 +683,11 @@ class CapabilityFacade:
     @staticmethod
     def _authorization_reason(principal: Any, record: Mapping[str, Any],
                               *, workspace_id: str) -> str | None:
+        denied_principals = record.get("denied_principals") or []
+        if (principal.principal_id in denied_principals
+                or any(principal.principal_id == str(item)
+                       for item in denied_principals if item)):
+            return "role_not_permitted"
         if record.get("roles") and principal.role not in record["roles"]:
             return "role_not_permitted"
         if not principal.has_scope(*record.get("scopes") or []):
@@ -703,6 +709,8 @@ class CapabilityFacade:
 
         request_id = (request_id or uuid.uuid4().hex).strip()[:128]
         arguments = dict(arguments or {})
+        argument_approval_id = arguments.get("approval_id")
+        effective_approval_id = str(approval_id or argument_approval_id or "").strip() or None
         started = time.perf_counter()
 
         def envelope(**fields: Any) -> dict[str, Any]:
@@ -742,7 +750,7 @@ class CapabilityFacade:
                 workspace_id=workspace_id or (record.get("workspaces") or [""])[0],
                 capability_id=capability_id, tool_name=tool_name,
                 authorization="denied", execution=status,
-                reason_code=reason, approval_id=approval_id)
+                reason_code=reason, approval_id=effective_approval_id)
             return envelope(status=status, reason_code=reason, error=message,
                             trace_id=trace_id, audit_recorded=audit_recorded)
 
@@ -796,7 +804,7 @@ class CapabilityFacade:
                 request_id=request_id, trace_id=trace_id, principal=principal,
                 workspace_id=workspace_id, capability_id=capability_id,
                 tool_name=tool_name, authorization="denied", execution="unavailable",
-                reason_code=code, approval_id=approval_id)
+                reason_code=code, approval_id=effective_approval_id)
             return envelope(status="unavailable", reason_code=code,
                             error=f"{tool_name} is still warming up; retry shortly",
                             trace_id=trace_id, audit_recorded=audit_recorded)
@@ -840,7 +848,7 @@ class CapabilityFacade:
                 request_id=request_id, trace_id=trace_id, principal=principal,
                 workspace_id=workspace_id, capability_id=capability_id,
                 tool_name=tool_name, authorization="denied", execution="unavailable",
-                reason_code=code, approval_id=approval_id)
+                reason_code=code, approval_id=effective_approval_id)
             return envelope(status="unavailable", reason_code=code,
                             error=f"{tool_name} is not executable right now",
                             trace_id=trace_id, audit_recorded=audit_recorded)
@@ -887,7 +895,7 @@ class CapabilityFacade:
             trace_id = telemetry.current_trace_id()
             try:
                 outcome = self._execute(record, arguments, workspace_id, principal,
-                                        request_id, approval_id)
+                                        request_id, effective_approval_id)
             except Exception as exc:  # never a fabricated success
                 duration = round((time.perf_counter() - started) * 1000, 1)
                 if claim is not None:
@@ -898,7 +906,7 @@ class CapabilityFacade:
                             workspace_id=workspace_id, capability_id=capability_id,
                             tool_name=tool_name, authorization="allowed",
                             execution="error", reason_code=type(exc).__name__,
-                            duration_ms=duration, approval_id=approval_id)
+                            duration_ms=duration, approval_id=effective_approval_id)
                 # Exception messages can contain request fragments or credentials;
                 # expose only the class name and keep the detailed exception local.
                 return envelope(status="error", error=type(exc).__name__,
@@ -933,7 +941,7 @@ class CapabilityFacade:
             if denied_id is None and isinstance(arguments, dict):
                 denied_id = arguments.get("approval_id")
             if denied_id is None:
-                denied_id = approval_id
+                denied_id = effective_approval_id
             if denied_id is not None:
                 approval_request["approval_id"] = denied_id
             if result.get("target_path") is not None:
@@ -952,7 +960,7 @@ class CapabilityFacade:
             workspace_id=workspace_id, capability_id=capability_id, tool_name=tool_name,
             authorization="allowed", execution=mapped, reason_code=reason_code,
             duration_ms=outcome.get("duration_ms") or duration,
-            approval_id=approval_id or approval_request.get("approval_id"))
+            approval_id=effective_approval_id or approval_request.get("approval_id"))
         payload = envelope(
             ok=ok, status=mapped,
             version=record["version"], authority=("evidence_only"
@@ -999,6 +1007,23 @@ class CapabilityFacade:
             return self._task_executor(record["tool_name"], arguments, principal,
                                        approval_id=approval_id,
                                        workspace_id=workspace_id)
+        if executor == "tool_runs":
+            from modules.environment_navigator import tool_runs
+            run_id = str(arguments.get("run_id") or "").strip()
+            if run_id:
+                try:
+                    return {"status": "success", "result": tool_runs.get(run_id), "error": None}
+                except KeyError:
+                    return {"status": "error", "result": None, "error": "run_not_found"}
+            try:
+                limit = max(1, min(int(arguments.get("limit") or 20), 40))
+            except (TypeError, ValueError):
+                limit = 20
+            runs = tool_runs.get()
+            return {"status": "success",
+                    "result": {"runs": runs[:limit],
+                               "retention": "Last 40 runs, process memory only"},
+                    "error": None}
         return {"status": "error", "result": None,
                 "error": f"executor {executor!r} is not implemented"}
 
@@ -1220,6 +1245,13 @@ class CapabilityFacade:
         if tool_name == "niblit_request_engineering_change":
             return self._create_task(engine, principal, arguments, engineering=True,
                                      default_workspace_id=workspace_id)
+        if tool_name == "niblit_list_tasks":
+            try:
+                limit = max(1, min(int(arguments.get("limit") or 25), 100))
+            except (TypeError, ValueError):
+                limit = 25
+            return {"status": "success", "result": {"tasks": self.list_tasks(principal, limit)},
+                    "error": None}
         if tool_name == "niblit_get_task":
             task_id = str(arguments.get("task_id") or "").strip()
             if not task_id:

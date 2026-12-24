@@ -343,3 +343,33 @@ See `docs/CODEX_HARNESS.md` for the full record. Summary:
   the file stayed unchanged. Approve button was visible but not clicked; the
   approve flow remains covered by tests and the earlier live single-use consume
   proof.
+
+## Phase 8 — harness parity for Codex, Antigravity and Freebuff (done 2026-12-23)
+
+Detail and live proof: `docs/CODEX_HARNESS.md` ("Harness parity slice").
+
+- Before: `chatgpt.user` had 30 read tools; only Codex had an adapter/model
+  entry. Wanted: governed operator scope for Codex plus Antigravity and
+  Freebuff harnesses in the same shape.
+- Method: three principals on `niblit.engineering_operator`, seven workspaces;
+  71 exposure tools; three 36-tool MCP profiles; new governed
+  `niblit_shared_list`, `niblit_memory_remember` (approval-gated),
+  `niblit_market_desk_read`, `niblit_list_tasks`, `niblit_list_runs`;
+  `modules/antigravity_harness.py` and `modules/freebuff_harness.py`; gateway
+  top-level workspace fix; Codex harness retry-context saving. Ports and
+  `~/.codex/config.toml` unchanged.
+- Proof: `/api/models` lists Codex and eight `antigravity/<model>` entries with
+  `harness_backed: true`, identity `antigravity.user`; Freebuff reports
+  `freebuff_cli_not_installed` with Desktop running. Codex
+  `niblit_shared_edit` requested approval
+  `niblit-apr-YKzidxqntAbRVLzvrM7m6xF0agM9TkMbPekc6q8lGzg`; operator
+  `approve_once` and retry succeeded, changed `D:/NiblitAIOS/workspace/docs/shared-edit-live-proof.md` to `status: after harness parity 2026-12-23`,
+  consumed the approval as `human.local_operator`, and audit rows 1016/1017
+  recorded principal `chatgpt.user` plus that approval ID. Codex
+  `niblit_memory_remember` requested a pending approval, then denied.
+  Antigravity refused in 0.01s with `antigravity_mcp_unavailable`; Freebuff
+  refused in 0.23s with `freebuff_cli_not_installed`. 111 focused tests passed.
+- Open: Antigravity needs interactive `agy` `/mcp`; Freebuff needs an official
+  CLI headless path; dedicated gateway routing for the new identities is
+  configuration-only until those paths exist.
+

@@ -430,9 +430,13 @@ def _availability_status() -> dict[str, Any] | None:
         return None
 
 
-@router.get("/overview")
-def overview(request: Request) -> dict[str, Any]:
-    control.guard(request)
+def overview_snapshot() -> dict[str, Any]:
+    """Build the read-only Market Desk overview without an HTTP guard.
+
+    Called by the guarded HTTP route and by Core's governed read-only
+    ``market_desk_read`` capability. It never places, sizes, approves or
+    changes an order.
+    """
     policy_doc = _policy_store().get()
     policy = policy_doc["policy"]
     strategies = _strategy_registry().records()
@@ -478,6 +482,12 @@ def overview(request: Request) -> dict[str, Any]:
         "strategies": strategies,
         "data_status": "available",
     }
+
+
+@router.get("/overview")
+def overview(request: Request) -> dict[str, Any]:
+    control.guard(request)
+    return overview_snapshot()
 
 
 def _broker_positions(status: Mapping[str, Any]) -> dict[str, Any]:

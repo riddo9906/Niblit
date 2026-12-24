@@ -59,7 +59,8 @@ def _database_path() -> Path:
 def _record_core_audit(action: str, outcome: str, principal_id: str,
                         tool_name: str, workspace_root: str,
                         action_digest: str, *, approved_by: str = "",
-                        approver_role: str = "", channel: str = "") -> bool:
+                        approver_role: str = "", channel: str = "",
+                        approval_id: str = "") -> bool:
     """Write a redacted approval lifecycle receipt to Core's canonical audit."""
     from modules import telemetry
     from modules.capability_registry import get_capability_registry
@@ -77,6 +78,7 @@ def _record_core_audit(action: str, outcome: str, principal_id: str,
         "core.approval.lifecycle", action, outcome,
         canonical_json({
             "principal_id": principal_id,
+            "approval_id": str(approval_id or "")[:256],
             "tool_name": tool_name,
             "workspace_root": workspace_root,
             "action_digest": action_digest,
@@ -149,7 +151,8 @@ def issue_approval(*, principal_id: str, tool_name: str,
     approval_hash = hashlib.sha256(approval_id.encode("utf-8")).hexdigest()
     now = time.time()
     try:
-        _record_core_audit("approval.issue", "admission", principal, tool, root, digest)
+        _record_core_audit("approval.issue", "admission", principal, tool, root, digest,
+                           approval_id=approval_id)
     except Exception as exc:
         raise ApprovalAuthorityError("audit_unavailable") from exc
     db = _connect()
@@ -163,7 +166,8 @@ def issue_approval(*, principal_id: str, tool_name: str,
              canonical_json(dict(action)), preview_json),
         )
         try:
-            _record_core_audit("approval.issue", "issued", principal, tool, root, digest)
+            _record_core_audit("approval.issue", "issued", principal, tool, root, digest,
+                               approval_id=approval_id)
         except Exception as exc:
             raise ApprovalAuthorityError("audit_unavailable") from exc
         db.execute("COMMIT")
@@ -216,7 +220,8 @@ def approve_approval(*, approval_id: str, principal_id: str, tool_name: str,
     current = time.time() if now is None else float(now)
     try:
         _record_core_audit("approval.decide", "admission", principal, tool, root, digest,
-                           approved_by=approver, approver_role=role, channel=source)
+                           approved_by=approver, approver_role=role, channel=source,
+                           approval_id=supplied)
     except Exception as exc:
         raise ApprovalAuthorityError("audit_unavailable") from exc
     db = _connect()
@@ -259,7 +264,8 @@ def approve_approval(*, approval_id: str, principal_id: str, tool_name: str,
             raise ApprovalAuthorityError("approval_already_decided")
         try:
             _record_core_audit("approval.decide", "approved", principal, tool, root, digest,
-                               approved_by=approver, approver_role=role, channel=source)
+                               approved_by=approver, approver_role=role, channel=source,
+                               approval_id=supplied)
         except Exception as exc:
             raise ApprovalAuthorityError("audit_unavailable") from exc
         db.execute("COMMIT")
@@ -308,7 +314,8 @@ def deny_approval(*, approval_id: str, principal_id: str, tool_name: str,
     current = time.time() if now is None else float(now)
     try:
         _record_core_audit("approval.decide", "admission", principal, tool, root, digest,
-                           approved_by=approver, approver_role=role, channel=source)
+                           approved_by=approver, approver_role=role, channel=source,
+                           approval_id=supplied)
     except Exception as exc:
         raise ApprovalAuthorityError("audit_unavailable") from exc
     db = _connect()
@@ -351,7 +358,8 @@ def deny_approval(*, approval_id: str, principal_id: str, tool_name: str,
             raise ApprovalAuthorityError("approval_already_decided")
         try:
             _record_core_audit("approval.decide", "denied", principal, tool, root, digest,
-                               approved_by=approver, approver_role=role, channel=source)
+                               approved_by=approver, approver_role=role, channel=source,
+                               approval_id=supplied)
         except Exception as exc:
             raise ApprovalAuthorityError("audit_unavailable") from exc
         db.execute("COMMIT")
@@ -387,7 +395,8 @@ def consume_approval(*, approval_id: str, principal_id: str, tool_name: str,
     approval_hash = hashlib.sha256(supplied.encode("utf-8")).hexdigest()
     current = time.time() if now is None else float(now)
     try:
-        _record_core_audit("approval.consume", "admission", principal, tool, root, digest)
+        _record_core_audit("approval.consume", "admission", principal, tool, root, digest,
+                           approval_id=supplied)
     except Exception as exc:
         raise ApprovalAuthorityError("audit_unavailable") from exc
     db = _connect()
@@ -440,7 +449,8 @@ def consume_approval(*, approval_id: str, principal_id: str, tool_name: str,
             _record_core_audit("approval.consume", "consumed", principal, tool, root, digest,
                                approved_by=str(row["approved_by"] or ""),
                                approver_role=str(row["approver_role"] or ""),
-                               channel=str(row["channel"] or ""))
+                               channel=str(row["channel"] or ""),
+                               approval_id=supplied)
         except Exception as exc:
             raise ApprovalAuthorityError("audit_unavailable") from exc
         db.execute("COMMIT")

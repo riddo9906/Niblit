@@ -149,6 +149,7 @@ def test_run_codex_uses_read_only_sandbox_and_parses_approval(monkeypatch, tmp_p
     assert "--model" in args and args[args.index("--model") + 1] == "gpt-5.6-luna"
     assert 'approval_policy="never"' in args
     assert 'mcp_servers.niblit_mcp.tools.niblit_shared_edit.approval_mode="approve"' in args
+    assert 'mcp_servers.niblit_mcp.tools.niblit_memory_remember.approval_mode="approve"' in args
     assert 'mcp_servers.niblit_mcp.url="https://example.invalid/mcp"' in args
     assert not any("danger-full-access" in arg or "workspace-write" in arg for arg in args)
     assert captured["kwargs"]["stdin"] is subprocess.DEVNULL

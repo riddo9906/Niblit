@@ -23,9 +23,11 @@ from modules.core_tool_runtime import command_scope
 NAMED = {
     "buffy.agent": ("niblit.engineering_operator", "buffy"),
     "gemini.collaborator": ("niblit.engineering_operator", "gemini"),
-    "chatgpt.user": ("niblit.external_agent", "chatgpt"),
+    "chatgpt.user": ("niblit.engineering_operator", "chatgpt"),
     "gordon.collaborator": ("niblit.engineering_operator", "gordon"),
     "freebuff.agent": ("niblit.external_agent", "freebuff"),
+    "freebuff.user": ("niblit.engineering_operator", "freebuff"),
+    "antigravity.user": ("niblit.engineering_operator", "antigravity"),
     "claude-svc-01": ("niblit.engineering_operator", "claude"),
     "unity.agent": ("niblit.engineering_operator", "unity"),
     "copilot.agent": ("niblit.external_agent", "copilot"),
@@ -101,8 +103,11 @@ def test_collab_scope_is_held_only_by_the_named_principals():
     holders = {pid for pid, record in principals.items()
                if "niblit.collab" in record.get("scopes", [])}
     assert holders == set(NAMED)
-    # chatgpt.user stays read-only for everything except the narrow room scope.
-    assert set(principals["chatgpt.user"]["scopes"]) == {"niblit.read", "niblit.collab"}
+    # chatgpt.user is a governed engineering operator with collab scope and no approve scope.
+    assert set(principals["chatgpt.user"]["scopes"]) == {
+        "niblit.read", "niblit.tasks.write", "niblit.engineering",
+        "niblit.research.write", "niblit.collab"}
+    assert "niblit.approve" not in principals["chatgpt.user"]["scopes"]
     for pid in READ_ONLY:
         assert "niblit.collab" not in principals[pid]["scopes"], pid
 

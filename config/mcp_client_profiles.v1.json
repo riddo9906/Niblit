@@ -58,7 +58,7 @@
     },
     "chatgpt.user": {
       "enabled": true,
-      "display_name": "GPT / ChatGPT Read-only",
+      "display_name": "GPT / ChatGPT Governed Operator",
       "client_family": "gpt",
       "expected_principal_ids": [
         "chatgpt.user"
@@ -73,23 +73,28 @@
         "streamable-http"
       ],
       "include_desktop_tools": false,
-      "expected_tool_count": 31,
+      "expected_tool_count": 36,
       "tool_allowlist": [
         "niblit_system_status",
         "niblit_list_capabilities",
         "niblit_list_workspaces",
         "niblit_search_memory",
+        "niblit_memory_remember",
         "niblit_memory_map",
+        "niblit_shared_list",
         "niblit_shared_read",
         "niblit_shared_edit",
         "niblit_search_skills",
         "niblit_search_research",
+        "niblit_market_desk_read",
         "niblit_analyse_market",
         "niblit_inspect_repository",
         "niblit_list_repositories",
         "niblit_read_repository_file",
         "niblit_search_repository",
         "niblit_security_status",
+        "niblit_list_tasks",
+        "niblit_list_runs",
         "niblit_get_task",
         "niblit_create_task",
         "niblit_request_engineering_change",
@@ -107,7 +112,7 @@
         "niblit_collab_join_room",
         "niblit_collab_leave_room"
       ],
-      "notes": "Discovery surface includes read-only BountyForge diagnostics, niblit_read_repository_file for bounded source reads, and niblit_search_repository to list or search permitted source paths in registered repositories while niblit_list_repositories stays denied by role. chatgpt.user remains niblit.read only; Core controls visibility and denies writes. chatgpt.user keeps niblit.read for the existing read surface; the only added scope is the narrow niblit.collab scope for the agent collaboration room tools."
+      "notes": "Governed operator surface for Codex/chatgpt.user: bounded repository read/search/list (niblit_list_repositories stays denied by explicit principal policy), shared workspace list/read/approval-gated edit, memory read and approval-gated write, market desk read, collab read/post, task status/list and run status reads. Every write or mutation stays Core-approval gated with one change per approval, exact-argument binding, single use and principal+approval audit. No niblit.approve scope."
     },
     "freebuff.agent": {
       "enabled": true,
@@ -621,6 +626,123 @@
         "niblit_collab_leave_room"
       ],
       "notes": "GitHub Copilot local connector: read-only platform inspection, task proposals and the shared agent collaboration room. No approvals, desktop execution, file mutation or trading authority. Core remains the sole authority."
+    },
+    "antigravity.user": {
+      "enabled": true,
+      "display_name": "Antigravity Harness",
+      "client_family": "antigravity",
+      "expected_principal_ids": [
+        "antigravity.user"
+      ],
+      "default_workspace": "code",
+      "allowed_root_ids": [
+        "niblit-core",
+        "niblit-cloud",
+        "niblit-lean"
+      ],
+      "transports": [
+        "streamable-http"
+      ],
+      "include_desktop_tools": false,
+      "expected_tool_count": 36,
+      "tool_allowlist": [
+        "niblit_system_status",
+        "niblit_list_capabilities",
+        "niblit_list_workspaces",
+        "niblit_search_memory",
+        "niblit_memory_remember",
+        "niblit_memory_map",
+        "niblit_shared_list",
+        "niblit_shared_read",
+        "niblit_shared_edit",
+        "niblit_search_skills",
+        "niblit_search_research",
+        "niblit_market_desk_read",
+        "niblit_analyse_market",
+        "niblit_inspect_repository",
+        "niblit_list_repositories",
+        "niblit_read_repository_file",
+        "niblit_search_repository",
+        "niblit_security_status",
+        "niblit_list_tasks",
+        "niblit_list_runs",
+        "niblit_get_task",
+        "niblit_create_task",
+        "niblit_request_engineering_change",
+        "niblit_pause_task",
+        "niblit_cancel_task",
+        "niblit_security_audit_saml_static_scan",
+        "niblit_security_audit_repo_health_scan",
+        "niblit_security_audit_list_targets",
+        "bountyforge_doctor",
+        "bountyforge_ledger_status",
+        "niblit_collab_list_rooms",
+        "niblit_collab_read_messages",
+        "niblit_collab_wait_messages",
+        "niblit_collab_post_message",
+        "niblit_collab_join_room",
+        "niblit_collab_leave_room"
+      ],
+      "notes": "Same governed Niblit MCP tool surface and approval gate as chatgpt.user after Part 1. Antigravity CLI runs in the shared workspace with shell/write built-ins denied; all Niblit actions go through the MCP gateway. Identity: antigravity.user."
+    },
+    "freebuff.user": {
+      "enabled": true,
+      "display_name": "Freebuff Harness",
+      "client_family": "freebuff",
+      "expected_principal_ids": [
+        "freebuff.user"
+      ],
+      "default_workspace": "code",
+      "allowed_root_ids": [
+        "niblit-core",
+        "niblit-cloud",
+        "niblit-lean"
+      ],
+      "transports": [
+        "stdio",
+        "streamable-http"
+      ],
+      "include_desktop_tools": false,
+      "expected_tool_count": 36,
+      "tool_allowlist": [
+        "niblit_system_status",
+        "niblit_list_capabilities",
+        "niblit_list_workspaces",
+        "niblit_search_memory",
+        "niblit_memory_remember",
+        "niblit_memory_map",
+        "niblit_shared_list",
+        "niblit_shared_read",
+        "niblit_shared_edit",
+        "niblit_search_skills",
+        "niblit_search_research",
+        "niblit_market_desk_read",
+        "niblit_analyse_market",
+        "niblit_inspect_repository",
+        "niblit_list_repositories",
+        "niblit_read_repository_file",
+        "niblit_search_repository",
+        "niblit_security_status",
+        "niblit_list_tasks",
+        "niblit_list_runs",
+        "niblit_get_task",
+        "niblit_create_task",
+        "niblit_request_engineering_change",
+        "niblit_pause_task",
+        "niblit_cancel_task",
+        "niblit_security_audit_saml_static_scan",
+        "niblit_security_audit_repo_health_scan",
+        "niblit_security_audit_list_targets",
+        "bountyforge_doctor",
+        "bountyforge_ledger_status",
+        "niblit_collab_list_rooms",
+        "niblit_collab_read_messages",
+        "niblit_collab_wait_messages",
+        "niblit_collab_post_message",
+        "niblit_collab_join_room",
+        "niblit_collab_leave_room"
+      ],
+      "notes": "Same governed Niblit MCP tool surface and approval gate as chatgpt.user after Part 1. The Freebuff harness runs only while Freebuff Desktop is open and refuses clearly when the official CLI/headless path is unavailable. Identity: freebuff.user."
     }
   }
 }

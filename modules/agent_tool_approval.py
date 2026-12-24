@@ -94,7 +94,7 @@ def register_pending_approvals(
     if not isinstance(principal_context, dict) or not principal_context.get("principal_id"):
         return
     from pathlib import Path
-    from modules.approval_authority import issue_approval
+    from modules.approval_authority import approval_record, issue_approval
     from modules.core_tool_runtime import layer8_workspace_for_tool
     from modules.workspace_selection import (
         load_workspace_settings, resolve_workspace_selection,
@@ -109,8 +109,12 @@ def register_pending_approvals(
         for item in trace:
             if item.get("status") != "authorization_required":
                 continue
+            handler_approval_id = (
+                str(item.get("approval_id") or "").strip()
+                if item.get("approval_source") == "handler" else ""
+            )
             error = str(item.get("error") or item.get("message") or "")
-            if "approval_required" not in error:
+            if not handler_approval_id and "approval_required" not in error:
                 continue
             tool = str(item.get("tool") or "").strip()
             tool_metadata = metadata.get(tool, {})
@@ -125,6 +129,43 @@ def register_pending_approvals(
             ):
                 continue
             args = dict(item.get("arguments") or {})
+            if handler_approval_id:
+                # A handler-owned mutation already minted a Core approval bound
+                # to its exact action. Reuse that pending approval and replay
+                # the same call with its approval id after the human decision.
+                record = approval_record(handler_approval_id)
+                record_action = record.get("action") if isinstance(record, dict) else None
+                if (not isinstance(record, dict)
+                        or record.get("status") != "pending"
+                        or float(record.get("expires_at") or 0) <= now
+                        or str(record.get("principal_id") or "")
+                        != str(principal_context["principal_id"])
+                        or not isinstance(record_action, dict)):
+                    continue
+                approval_tool = str(record.get("tool_name") or "").strip()
+                workspace_root = str(record.get("workspace_root") or "").strip()
+                if not approval_tool or not workspace_root:
+                    continue
+                binding = dict(record_action)
+                args["approval_id"] = handler_approval_id
+                target = str(binding.get("target_path") or item.get("approval_target") or workspace_root)
+                pending[handler_approval_id] = {
+                    "request_id": request_id,
+                    "tool": tool,
+                    "approval_tool_name": approval_tool,
+                    "arguments": args,
+                    "action_binding": binding,
+                    "principal_id": str(record.get("principal_id") or ""),
+                    "principal_context": dict(principal_context),
+                    "workspace_id": str(item.get("workspace_id") or default_workspace_id),
+                    "workspace_root": workspace_root,
+                    "core_approval_id": handler_approval_id,
+                    "expires_at": float(record.get("expires_at") or 0),
+                }
+                item["approval_id"] = handler_approval_id
+                item["approval_target"] = target
+                item["approval_expires_at"] = float(record.get("expires_at") or 0)
+                continue
             requested_workspace = str(item.get("workspace_id") or default_workspace_id)
             workspace_id = layer8_workspace_for_tool(tool, requested_workspace)
             selection = resolve_workspace_selection(

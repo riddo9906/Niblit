@@ -64,11 +64,6 @@ SHARED_EDIT_SCHEMA: Dict[str, Any] = {
                     "maxLength": 256,
                     "description": "One-time Core operator approval id; omit to request approval.",
                 },
-                "workspace_id": {
-                    "type": "string",
-                    "maxLength": 64,
-                    "description": "Shared workspace id (chat); fixed by this tool.",
-                },
             },
             "required": ["path", "old_text", "new_text"],
             "additionalProperties": False,
@@ -147,14 +142,17 @@ def _safe_target(root: Path, relative: str) -> Path:
 
 
 
-def _audit(tool: str, outcome: str, path: str = "", detail: str = "") -> bool:
+def _audit(tool: str, outcome: str, path: str = "", detail: str = "", *,
+           approval_id: str = "") -> bool:
     try:
         from modules import telemetry
         from modules.capability_registry import get_capability_registry
         from modules.core_tool_runtime import current_command_scope
 
         scope = current_command_scope()
-        actor_id = str(scope.get("actor_id") or "core")
+        principal = scope.get("principal_context") or {}
+        actor_id = str(scope.get("actor_id") or principal.get("principal_id") or "core")
+        principal_id = str(principal.get("principal_id") or actor_id)
         trace_id = telemetry.current_trace_id()
         trace_carrier: Dict[str, str] = {}
         telemetry.inject(trace_carrier)
@@ -165,7 +163,8 @@ def _audit(tool: str, outcome: str, path: str = "", detail: str = "") -> bool:
             error=(detail or "")[:400] or None)
         registry.record_audit(
             "shared.workspace.invoke", tool, outcome,
-            json.dumps({"actor_id": actor_id, "path": path[:400],
+            json.dumps({"actor_id": actor_id, "principal_id": principal_id,
+                        "approval_id": approval_id, "path": path[:400],
                         "detail": detail[:400], "trace_id": trace_id,
                         "traceparent": trace_carrier.get("traceparent"),
                         "tracestate": trace_carrier.get("tracestate")},
@@ -225,6 +224,7 @@ def shared_edit(path: str, old_text: str, new_text: str, *,
     """Request or apply one approval-gated shared-workspace markdown edit."""
     tool = TOOL_NAME
     audit_admitted = False
+    supplied = str(approval_id or "").strip()
     try:
         if not isinstance(old_text, str) or not old_text:
             raise SharedEditError("edit_string_required", "old_text must not be empty")
@@ -267,7 +267,6 @@ def shared_edit(path: str, old_text: str, new_text: str, *,
                                   f"result exceeds {MAX_EDIT_STRING_BYTES} bytes")
         actor_id = _actor_id()
         binding = _binding(root, target, relative, old_bytes, new_bytes, updated_bytes)
-        supplied = str(approval_id or "").strip()
         if not supplied:
             from modules.approval_authority import ApprovalAuthorityError, issue_approval
 
@@ -285,7 +284,8 @@ def shared_edit(path: str, old_text: str, new_text: str, *,
                 raise SharedEditError("approval_authority_unavailable",
                                       type(exc).__name__) from exc
             recorded = _audit(tool, "approval_requested", str(target),
-                              f"action_digest={issued.get('action_digest', '')}")
+                              f"action_digest={issued.get('action_digest', '')}",
+                              approval_id=str(issued.get("approval_id") or ""))
             return {
                 "ok": False, "status": "approval_required",
                 "reason_code": "approval_required",
@@ -308,7 +308,7 @@ def shared_edit(path: str, old_text: str, new_text: str, *,
                 action=binding["action"])
         except ApprovalAuthorityError as exc:
             recorded = _audit(tool, "refused", str(target),
-                              f"{exc.code}: {exc.detail}")
+                              f"{exc.code}: {exc.detail}", approval_id=supplied)
             return {
                 "ok": False, "status": "denied", "reason_code": exc.code,
                 "error": exc.detail, "target_path": str(target),
@@ -319,7 +319,8 @@ def shared_edit(path: str, old_text: str, new_text: str, *,
 
         if not _audit(tool, "admission", str(target),
                       f"old_sha256={binding['action']['old_text_sha256']}; "
-                      f"new_sha256={binding['action']['new_text_sha256']}"):
+                      f"new_sha256={binding['action']['new_text_sha256']}",
+                      approval_id=supplied):
             raise SharedEditError("audit_unavailable",
                                   "Core audit is unavailable; the requested edit was not dispatched")
         audit_admitted = True
@@ -330,7 +331,8 @@ def shared_edit(path: str, old_text: str, new_text: str, *,
                                       "the chat workspace root is not the shared workspace root")
             result = wt.edit_workspace(relative, old_text, new_text)
         if result.get("error"):
-            recorded = _audit(tool, "error", str(target), str(result["error"])) or audit_admitted
+            recorded = _audit(tool, "error", str(target), str(result["error"]),
+                              approval_id=supplied) or audit_admitted
             return {
                 "ok": False, "status": "error", "reason_code": "edit_failed",
                 "error": str(result["error"]), "target_path": str(target),
@@ -339,7 +341,8 @@ def shared_edit(path: str, old_text: str, new_text: str, *,
             }
         recorded = _audit(tool, "allowed", str(target),
                           f"result_sha256={binding['action']['result_sha256']}; "
-                          f"backup_path={result.get('backup_path', '')}") or audit_admitted
+                          f"backup_path={result.get('backup_path', '')}",
+                          approval_id=supplied) or audit_admitted
         return {
             "ok": True, "status": "ok", "contract": CONTRACT,
             **_policy(audit_recorded=recorded),
@@ -350,14 +353,16 @@ def shared_edit(path: str, old_text: str, new_text: str, *,
             "workspace_root": str(root),
         }
     except SharedEditError as exc:
-        recorded = _audit(tool, "refused", str(path), exc.code) or audit_admitted
+        recorded = _audit(tool, "refused", str(path), exc.code,
+                          approval_id=supplied) or audit_admitted
         return {
             "ok": False, "status": "denied", "reason_code": exc.code,
             "error": exc.detail, "contract": CONTRACT,
             **_policy(audit_recorded=recorded),
         }
     except OSError as exc:
-        recorded = _audit(tool, "error", str(path), str(exc)) or audit_admitted
+        recorded = _audit(tool, "error", str(path), str(exc),
+                          approval_id=supplied) or audit_admitted
         return {
             "ok": False, "status": "error", "reason_code": "edit_failed",
             "error": f"{type(exc).__name__}: {exc}"[:300],

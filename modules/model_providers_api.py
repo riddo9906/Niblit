@@ -16,6 +16,8 @@ from fastapi import APIRouter, Request
 
 from modules import control_api as control
 from modules.codex_harness import probe_codex
+from modules.antigravity_harness import probe_antigravity
+from modules.freebuff_harness import probe_freebuff
 
 router = APIRouter(prefix="/api/models", tags=["models"])
 
@@ -110,6 +112,55 @@ def _codex() -> dict[str, Any]:
     }
 
 
+def _antigravity() -> dict[str, Any]:
+    probe = probe_antigravity()
+    cli_ready = bool(probe.get("available"))
+    runnable = bool(cli_ready and probe.get("mcp_tools_cached"))
+    models = [str(m) for m in (probe.get("models") or []) if str(m).strip()] if cli_ready else []
+    if not cli_ready:
+        reason = probe.get("reason") or "unavailable"
+    elif not runnable:
+        reason = "antigravity_mcp_unavailable"
+    else:
+        reason = None
+    return {
+        "available": cli_ready,
+        "runnable": runnable,
+        "reason": reason,
+        "kind": "external_subscription_harness",
+        "identity": "antigravity.user",
+        "models": ["antigravity/" + model for model in models],
+        "raw_models": models,
+        "chat_model_id": probe.get("chat_model_id"),
+        "version": probe.get("version"),
+        "login_status": probe.get("login_status"),
+        "mcp_configured": probe.get("mcp_configured"),
+        "mcp_tools_cached": bool(probe.get("mcp_tools_cached")),
+        "harness_backed": True,
+        "raw_model_api": False,
+        "note": "Runs through the official Antigravity CLI harness in the shared workspace; requires the niblit MCP server to be connected in agy.",
+    }
+
+
+def _freebuff() -> dict[str, Any]:
+    probe = probe_freebuff()
+    return {
+        "available": bool(probe.get("available")),
+        "runnable": bool(probe.get("available") and probe.get("runnable")),
+        "reason": None if probe.get("available") else (probe.get("reason") or "unavailable"),
+        "kind": "external_subscription_harness",
+        "identity": "freebuff.user",
+        "models": [],
+        "raw_models": [],
+        "chat_model_id": probe.get("chat_model_id"),
+        "desktop_running": bool(probe.get("desktop_running")),
+        "cli_found": bool(probe.get("cli_found")),
+        "harness_backed": True,
+        "raw_model_api": False,
+        "note": "Freebuff runs only while Freebuff Desktop is open and an official non-interactive CLI path is available; Core reports a clear refusal otherwise.",
+    }
+
+
 @router.get("/providers")
 def model_providers(request: Request) -> dict[str, Any]:
     control.guard(request)
@@ -127,6 +178,9 @@ def model_providers(request: Request) -> dict[str, Any]:
             "ollama": ollama,
             "cloud": _cloud(),
             "codex": _codex(),
+            "antigravity": _antigravity(),
+            "freebuff": _freebuff(),
         },
-        "precedence": ["niblit", "local_gguf", "ollama_a", "ollama_b", "cloud", "codex"],
+        "precedence": ["niblit", "local_gguf", "ollama_a", "ollama_b", "cloud", "codex",
+                       "antigravity", "freebuff"],
     }

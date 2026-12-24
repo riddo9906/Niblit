@@ -72,9 +72,13 @@ _TRACEPARENT_PATTERN = re.compile(r"^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$")
 INSTRUCTIONS = (
     "Niblit exposes governed capabilities. Every call is authenticated, resolved to a "
     "canonical Niblit capability, checked against workspace and role policy, audited and "
-    "traced. Market analysis is evidence only: Niblit never places, sizes or approves an "
-    "order through this connector. State-changing tools create durable tasks; a task's "
-    "mutating steps wait for the human operator's approval."
+    "traced. Read tools such as shared list/read, memory search, market desk read, task and "
+    "run status run directly; niblit_list_repositories stays denied for chatgpt.user, "
+    "antigravity.user and freebuff.user. Every write or mutation (shared edit, memory write) "
+    "needs one Core operator approval bound to the exact arguments, is single use and is "
+    "audited with the principal and approval id. Market analysis is evidence only: Niblit "
+    "never places, sizes or approves an order through this connector. State-changing tools "
+    "create durable tasks; a task's mutating steps wait for the human operator's approval."
 )
 
 
@@ -160,7 +164,8 @@ def _forward_token(principal, token: str) -> str:
 
 
 def _call(tool: str, arguments: dict[str, Any], *,
-          client_profile_id: str | None = None) -> dict[str, Any]:
+          client_profile_id: str | None = None,
+          workspace_id: str | None = None) -> dict[str, Any]:
     """Forward one governed call to Core and translate refusals faithfully."""
     import httpx
     from mcp.server.mcpserver.exceptions import ToolError
@@ -182,9 +187,10 @@ def _call(tool: str, arguments: dict[str, Any], *,
         invoke_payload = {"tool": tool, "arguments": arguments}
         if client_profile_id:
             invoke_payload["client_profile_id"] = client_profile_id
-        workspace_id = arguments.get("workspace_id")
-        if isinstance(workspace_id, str) and workspace_id.strip():
-            invoke_payload["workspace_id"] = workspace_id.strip()
+        argument_workspace = arguments.get("workspace_id")
+        selected_workspace = workspace_id or (argument_workspace if isinstance(argument_workspace, str) else "")
+        if isinstance(selected_workspace, str) and selected_workspace.strip():
+            invoke_payload["workspace_id"] = selected_workspace.strip()
         with httpx.Client(timeout=httpx.Timeout(300.0, connect=5.0),
                           follow_redirects=False, trust_env=False) as client:
             response = client.post(f"{core_url()}/v1/external/invoke",
@@ -259,8 +265,10 @@ def build_server(*, require_http_auth: bool = True,
 
     _invoke_core = globals()["_call"]
 
-    def _call(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        return _invoke_core(tool, arguments, client_profile_id=selected_profile)
+    def _call(tool: str, arguments: dict[str, Any], *,
+              workspace_id: str | None = None) -> dict[str, Any]:
+        return _invoke_core(tool, arguments, client_profile_id=selected_profile,
+                            workspace_id=workspace_id)
 
     def _desktop_workspace_arguments(workspace_id: str, root_id: str) -> dict[str, str]:
         values: dict[str, str] = {}
@@ -393,6 +401,23 @@ def build_server(*, require_http_auth: bool = True,
 
     @server.tool(
         description=(
+            "List one directory level of the one shared Niblit workspace with bounded "
+            "file metadata. Read-only and confined to the shared workspace root."
+        ),
+        title="List shared workspace files",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_shared_list(
+        path: Annotated[str, Field(max_length=400, description="Directory path relative to the shared workspace root; empty for the root.")] = "",
+        max_entries: Annotated[int | None, Field(ge=1, le=200, description="Maximum directory entries to return; Core bounds the value.")] = None,
+    ) -> dict:
+        arguments: dict[str, Any] = {"path": path}
+        if max_entries is not None:
+            arguments["max_entries"] = max_entries
+        return _call("niblit_shared_list", arguments)
+
+    @server.tool(
+        description=(
             "Read a file inside the one shared Niblit workspace (for example ROADMAP.md) "
             "through Core's governed workspace read. Read-only and confined to the shared workspace root."
         ),
@@ -428,8 +453,8 @@ def build_server(*, require_http_auth: bool = True,
     ) -> dict:
         return _call("niblit_shared_edit", {"path": path, "old_text": old_text,
                                            "new_text": new_text,
-                                           "approval_id": approval_id,
-                                           "workspace_id": "chat"})
+                                           "approval_id": approval_id},
+                     workspace_id="chat")
 
     @server.tool(
         description=(
@@ -444,6 +469,30 @@ def build_server(*, require_http_auth: bool = True,
         limit: Annotated[int, Field(ge=1, le=25, description="Maximum cited memory records to return.")] = 5,
     ) -> dict:
         return _call("niblit_memory_map", {"query": query, "limit": limit})
+
+    @server.tool(
+        description=(
+            "Request or apply an approval-gated write of one task summary or workspace "
+            "note to the canonical memory ledger. Omit approval_id to request a one-time "
+            "Core operator approval bound to the exact subject, content, kind and "
+            "sources; retry the same call with approval_id after approval."
+        ),
+        title="Write a shared memory note (approval required)",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                    idempotentHint=False, openWorldHint=False),
+    )
+    def niblit_memory_remember(
+        subject: Annotated[str, Field(min_length=1, max_length=200, description="Short memory subject.")],
+        content: Annotated[str, Field(min_length=1, max_length=16000, description="Memory note content.")],
+        kind: Annotated[str, Field(description="task_summary or workspace_note.")] = "task_summary",
+        sources: Annotated[list[str] | None, Field(description="Optional source references.")] = None,
+        approval_id: Annotated[str, Field(max_length=256, description="One-time Core operator approval id; omit to request approval.")] = "",
+    ) -> dict:
+        arguments: dict[str, Any] = {"subject": subject, "content": content,
+                                     "kind": kind, "approval_id": approval_id}
+        if sources is not None:
+            arguments["sources"] = sources
+        return _call("niblit_memory_remember", arguments)
 
     @server.tool(description="Find Niblit SKILL.md instruction packs by task or topic.", title="Search Niblit skills", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     def niblit_search_skills(query: Annotated[str, Field(description="Natural-language topic or task to match against approved SKILL.md instruction packs.")]) -> dict:
@@ -466,6 +515,18 @@ def build_server(*, require_http_auth: bool = True,
             if value is not None:
                 arguments[key] = value
         return _call("niblit_search_research", arguments)
+
+    @server.tool(
+        description=(
+            "Read the governed Market Desk overview snapshot: redacted account projection, "
+            "policy, exposure, session, performance and strategy registry. Read-only; "
+            "never places, sizes, approves or changes an order."
+        ),
+        title="Read Market Desk overview",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_market_desk_read() -> dict:
+        return _call("niblit_market_desk_read", {})
 
     @server.tool(
         description=(
@@ -633,6 +694,17 @@ def build_server(*, require_http_auth: bool = True,
     @server.tool(description="Redacted security health: identity, telemetry and service posture.", title="Read security posture", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     def niblit_security_status() -> dict:
         return _call("niblit_security_status", {})
+
+    @server.tool(description="List durable Niblit tasks and their statuses visible to the caller.", title="List task statuses", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+    def niblit_list_tasks(limit: Annotated[int, Field(ge=1, le=100, description="Maximum tasks to return.")] = 25) -> dict:
+        return _call("niblit_list_tasks", {"limit": limit})
+
+    @server.tool(description="List recent bounded tool observation runs and their statuses from Core's process-local run ledger.", title="List tool runs", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+    def niblit_list_runs(run_id: Annotated[str, Field(max_length=64, description="Optional run id to read one run.")] = "", limit: Annotated[int, Field(ge=1, le=40, description="Maximum runs to return.")] = 20) -> dict:
+        arguments: dict[str, Any] = {"limit": limit}
+        if run_id:
+            arguments["run_id"] = run_id
+        return _call("niblit_list_runs", arguments)
 
     @server.tool(description="Retrieve a durable Niblit task and its step states.", title="Get task status", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     def niblit_get_task(task_id: Annotated[str, Field(description="Durable Niblit task identifier returned by a task proposal or task listing.")]) -> dict:

@@ -227,8 +227,8 @@ def test_chatgpt_profile_and_gateway_publish_the_repository_read_tool():
     from modules.mcp_servers.niblit_gateway_server import build_server, tool_names
 
     profile = get_profile("chatgpt.user")
-    assert profile["expected_tool_count"] == 31
-    assert len(profile["tool_allowlist"]) == 31
+    assert profile["expected_tool_count"] == 36
+    assert len(profile["tool_allowlist"]) == 36
     assert "niblit_read_repository_file" in profile["tool_allowlist"]
     assert "niblit_search_repository" in profile["tool_allowlist"]
     for other in ("gemini.collaborator", "freebuff.agent", "localmodel.agent"):
@@ -240,8 +240,10 @@ def test_chatgpt_profile_and_gateway_publish_the_repository_read_tool():
     names = set(tool_names(gpt))
     assert "niblit_read_repository_file" in names
     assert "niblit_search_repository" in names
-    assert len(names) == 31
+    assert len(names) == 36
     assert "niblit_shared_read" in names
+    assert {"niblit_shared_list", "niblit_memory_remember", "niblit_market_desk_read",
+            "niblit_list_tasks", "niblit_list_runs"} <= names
 
 
 def test_governed_loop_publishes_repository_read_policy():

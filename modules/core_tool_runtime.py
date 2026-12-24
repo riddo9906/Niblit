@@ -678,6 +678,43 @@ WORKSPACE_FUNCTION_SCHEMAS: Dict[str, Dict[str, Any]] = {
             },
         },
     },
+    "memory_remember_approved": {
+        "type": "function",
+        "function": {
+            "name": "memory_remember_approved",
+            "description": (
+                "Request or apply an approval-gated write of one task summary or "
+                "workspace note to the canonical memory ledger. Omit approval_id "
+                "to request a one-time Core operator approval bound to the exact "
+                "arguments; retry the same call with approval_id after approval."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "subject": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "content": {"type": "string", "minLength": 1, "maxLength": 16000},
+                    "kind": {"type": "string", "enum": ["task_summary", "workspace_note"]},
+                    "sources": {"type": "array", "items": {"type": "string"}},
+                    "approval_id": {"type": "string", "maxLength": 256},
+                },
+                "required": ["subject", "content"], "additionalProperties": False,
+            },
+        },
+    },
+    "market_desk_read": {
+        "type": "function",
+        "function": {
+            "name": "market_desk_read",
+            "description": (
+                "Read the governed Market Desk overview snapshot. Read-only; never "
+                "places, sizes, approves or changes an order."
+            ),
+            "parameters": {
+                "type": "object", "properties": {},
+                "required": [], "additionalProperties": False,
+            },
+        },
+    },
     "memory_remember": {
         "type": "function",
         "function": {
@@ -1650,6 +1687,24 @@ def build_governed_tool_loop(core_getter: Callable) -> LlmToolLoop:
         ),
         _shared_edit_module.SHARED_EDIT_SCHEMA,
     )
+    from modules import memory_write as _memory_write_module
+    loop.register_capability(
+        "memory_remember_approved",
+        lambda **arguments: _memory_write_module.memory_remember(
+            subject=str(arguments.get("subject", "")),
+            content=str(arguments.get("content", "")),
+            kind=str(arguments.get("kind", "task_summary") or "task_summary"),
+            sources=list(arguments.get("sources") or []),
+            approval_id=str(arguments.get("approval_id", "") or ""),
+        ),
+        _memory_write_module.MEMORY_REMEMBER_SCHEMA,
+    )
+    from modules.market_api import overview_snapshot as _market_overview_snapshot
+    loop.register_capability(
+        "market_desk_read",
+        lambda **arguments: _market_overview_snapshot(),
+        WORKSPACE_FUNCTION_SCHEMAS["market_desk_read"],
+    )
     # Browser workspace: read the active tab and request approved page actions
     # on the SAME loop (one executor, one policy, one audit trail).
     register_browser_tools(loop)
@@ -1874,6 +1929,8 @@ COMMAND_PERMISSION_ACTIONS: Dict[str, str] = {
     "workspace_write_pdf": "command.workspace_write",
     "workspace_edit": "command.workspace_edit",
     "shared_edit": "command.shared_edit",
+    "memory_remember_approved": "command.memory_remember_approved",
+    "market_desk_read": "command.market_desk_read",
     "run_tests": "command.run_tests",
     "desktop_write_file": "command.desktop_write",
     "desktop_edit_file": "command.desktop_write",
@@ -2254,6 +2311,16 @@ GOVERNED_COMMAND_METADATA: Dict[str, Dict[str, Any]] = {
         "side_effect_level": "mutation", "requires_authorization": True,
         "availability": lambda core: True,
     },
+    "memory_remember_approved": {
+        "category": "Memory", "risk_class": "medium",
+        "side_effect_level": "mutation", "requires_authorization": True,
+        "availability": lambda core: True,
+    },
+    "market_desk_read": {
+        "category": "Market", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
     "run_tests": {
         "category": "Workspace", "risk_class": "high",
         # Fixed bounded pytest command, but it does execute workspace code;
@@ -2630,7 +2697,7 @@ HANDLER_APPROVAL_DESKTOP_TOOLS = frozenset({
 #: operator approval bound to the exact path and old/new text. The handler owns
 #: the allowlist, exact-match guard, approval and admission audit, so the
 #: governed loop reaches it to surface approval_required.
-HANDLER_APPROVAL_SHARED_TOOLS = frozenset({"shared_edit"})
+HANDLER_APPROVAL_SHARED_TOOLS = frozenset({"shared_edit", "memory_remember_approved"})
 
 
 def evaluate_layer8_tool(

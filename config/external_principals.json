@@ -80,9 +80,9 @@
       ]
     },
     "chatgpt.user": {
-      "role": "niblit.external_agent",
+      "role": "niblit.engineering_operator",
       "client_id": "chatgpt",
-      "description": "ChatGPT connector identity. Independent scopes; never inherits Freebuff privileges.",
+      "description": "ChatGPT / Codex connector identity. Governed engineering-operator read and proposal scope with one-time operator approval for every write; never inherits Freebuff privileges and never self-approves.",
       "enabled": true,
       "limits": {
         "requests_per_minute": 60,
@@ -90,10 +90,17 @@
       },
       "scopes": [
         "niblit.read",
+        "niblit.tasks.write",
+        "niblit.engineering",
+        "niblit.research.write",
         "niblit.collab"
       ],
       "workspaces": [
         "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
         "research",
         "market"
       ]
@@ -269,6 +276,58 @@
         "research",
         "planning",
         "code"
+      ]
+    },
+    "antigravity.user": {
+      "role": "niblit.engineering_operator",
+      "client_id": "antigravity",
+      "description": "Antigravity CLI harness identity. Governed engineering-operator scope through the Niblit MCP profile; every write requires a one-time Core operator approval, never self-approves.",
+      "enabled": true,
+      "limits": {
+        "requests_per_minute": 90,
+        "requests_per_day": 2500
+      },
+      "scopes": [
+        "niblit.read",
+        "niblit.tasks.write",
+        "niblit.engineering",
+        "niblit.research.write",
+        "niblit.collab"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ]
+    },
+    "freebuff.user": {
+      "role": "niblit.engineering_operator",
+      "client_id": "freebuff",
+      "description": "Freebuff harness identity. Governed engineering-operator scope through the Niblit MCP profile; every write requires a one-time Core operator approval, never self-approves.",
+      "enabled": true,
+      "limits": {
+        "requests_per_minute": 90,
+        "requests_per_day": 2500
+      },
+      "scopes": [
+        "niblit.read",
+        "niblit.tasks.write",
+        "niblit.engineering",
+        "niblit.research.write",
+        "niblit.collab"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
       ]
     }
   }

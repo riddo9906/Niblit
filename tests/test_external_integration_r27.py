@@ -375,10 +375,13 @@ def test_tool_not_declared_in_workspace_is_refused(facade):
 
 
 def test_scope_is_required_for_engineering_tools(facade):
-    # chatgpt.user holds only niblit.read; the security projection needs a role.
-    envelope = facade.invoke(principal("chatgpt.user"), tool_name="niblit_security_status")
+    # A chatgpt.user token narrowed to niblit.read lacks the engineering scope.
+    caller = principal("chatgpt.user", scopes=["niblit.read"])
+    envelope = facade.invoke(caller, tool_name="niblit_inspect_repository",
+                             arguments={"repository_id": "niblit-core"},
+                             workspace_id="code")
     assert envelope["ok"] is False
-    assert envelope["reason_code"] == "role_not_permitted"
+    assert envelope["reason_code"] == "scope_not_granted"
 
 
 def test_consequential_tool_requires_operator_approval(tmp_path, fake_commands):
@@ -573,8 +576,32 @@ def test_catalog_hides_tools_the_principal_cannot_use(facade):
     approved = {item["tool_name"] for item in catalog["approved"]}
     denied = {item["tool_name"]: item["reason"] for item in catalog["denied"]}
     assert "niblit_analyse_market" in approved
-    assert "niblit_inspect_repository" not in approved
-    assert denied["niblit_inspect_repository"] == "role_not_permitted"
+    assert "niblit_inspect_repository" in approved
+    assert "niblit_list_repositories" not in approved
+    assert denied["niblit_list_repositories"] == "role_not_permitted"
+    for tool_name in ("niblit_shared_list", "niblit_memory_remember",
+                      "niblit_market_desk_read", "niblit_list_tasks", "niblit_list_runs"):
+        assert tool_name in approved
+
+
+def test_governed_identities_cannot_list_repositories(facade):
+    for principal_id in ("chatgpt.user", "antigravity.user", "freebuff.user"):
+        envelope = facade.invoke(principal(principal_id), tool_name="niblit_list_repositories")
+        assert envelope["ok"] is False
+        assert envelope["reason_code"] == "role_not_permitted"
+        assert facade.recorder.calls == []
+
+
+def test_task_and_run_status_are_read_only_projections(facade):
+    caller = principal("chatgpt.user")
+    tasks = facade.invoke(caller, tool_name="niblit_list_tasks", workspace_id="planning")
+    assert tasks["ok"] is True and tasks["status"] == "success"
+    assert isinstance(tasks["result"]["tasks"], list)
+    runs = facade.invoke(caller, tool_name="niblit_list_runs", workspace_id="chat")
+    assert runs["ok"] is True and runs["status"] == "success"
+    assert isinstance(runs["result"]["runs"], list)
+    assert facade.recorder.calls == []
+    assert tasks["audit_recorded"] is True and runs["audit_recorded"] is True
 
 
 def test_task_engine_rejects_unknown_step_capability(facade):
@@ -760,6 +787,8 @@ def test_denied_external_approval_is_structured_not_execution_failed(api, facade
     audit = facade.recent_calls(1)[0]
     assert audit["execution_outcome"] == "denied"
     assert audit["reason_code"] == "approval_denied"
+    assert audit["approval_id"] == approval_id
+    assert audit["principal_id"] == "chatgpt.user"
 
     # The MCP gateway adapter receives that exact REST problem and raises a
     # clean structured ToolError instead of a generic execution failure.

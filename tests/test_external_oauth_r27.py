@@ -158,8 +158,9 @@ def test_access_token_resolves_to_the_configured_subject(oauth):
     principal = oauth.resolve(issued.access_token)
     assert principal is not None
     assert principal.principal_id == "chatgpt.user"
-    assert principal.role == "niblit.external_agent"
+    assert principal.role == "niblit.engineering_operator"
     assert principal.has_scope("niblit.read")
+    assert principal.has_scope("niblit.engineering")
     assert not principal.has_scope("niblit.approve")
     assert principal.may_use_workspace("research")
     assert not principal.may_use_workspace("control")

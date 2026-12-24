@@ -87,24 +87,24 @@
       "notes": "Model tier is derived from the parameter count in the model id. chat <= 4B, hard <= 8B, larger is refused as above the local ceiling. The local inference layer's own contract is niblit.inference-harness/1."
     },
     "freebuff": {
-      "display_name": "Freebuff Desktop",
+      "display_name": "Freebuff Desktop (Core harness)",
       "kind": "external_agent",
       "enabled": true,
-      "execution": "desktop_client_via_niblit_mcp",
-      "description": "Freebuff Desktop runs on this PC and reaches Niblit through the Niblit MCP gateway profiles. Its model, tools and approval behaviour stay in Freebuff; every Niblit capability it calls is authenticated and governed by Core.",
+      "execution": "core_freebuff_cli",
+      "description": "Freebuff runs only while the Freebuff Desktop app is open on this PC. Core resolves the official Freebuff CLI at call time and refuses clearly when the desktop app is not running, the CLI is not installed, or the CLI has no documented non-interactive prompt/JSON mode. Core never launches or drives the desktop app, edits its config or reads its auth files.",
       "account": "Freebuff Desktop account on this PC",
       "credentials_file": null,
       "config_file": "~/.freebuff/mcp.json",
       "detect": "freebuff_mcp_json",
-      "recommended_profile": "freebuff.engineering_operator",
+      "recommended_profile": "freebuff.user",
       "readonly_profile": "freebuff.agent",
       "launch": {
-        "mode": "desktop_app",
+        "mode": "core_freebuff_cli",
         "command": null,
-        "note": "The desktop app is launched by Riyaad, not by Core. Core does not spawn or drive it."
+        "note": "Riyaad opens Freebuff Desktop; Core does not spawn or drive it. A Core run requires the official non-interactive CLI path, which is reported as missing or unsupported instead of hanging."
       },
       "models": {
-        "mode": "provider_managed",
+        "mode": "freebuff_cli",
         "available_models": [
           "efficient",
           "balanced",
@@ -113,7 +113,8 @@
           "DeepSeek V4.1 Flash Slow"
         ],
         "default_model": "efficient",
-        "note": "Models and presets offered by Freebuff Desktop. Niblit records the choice and hands the work to Freebuff; Freebuff runs it. Ask has its usual Freebuff hours limits."
+        "chat_model_id": "freebuff/efficient",
+        "note": "Providers and presets offered by Freebuff. Niblit exposes freebuff/<model> only when the official CLI/headless path is runnable; otherwise it reports the exact refusal."
       },
       "tool_surface": "niblit_mcp_profile",
       "shared": {
@@ -122,27 +123,40 @@
         "memory_api": true,
         "collab_room": "agent-collab"
       },
-      "notes": "The local MCP config already contains an enabled server whose configKey is 'niblit mcp'. The engineering_operator profile exposes jailed desktop tools and the shared guff tools; every mutation needs a Core one-time operator approval. The readonly freebuff.agent profile exposes niblit.read tools only."
+      "notes": "Same governed Niblit MCP tool surface and approval gate as chatgpt.user through the freebuff.user profile. Port 8794 remains the Freebuff MCP port. No live run is claimed without an installed official CLI and a documented non-interactive mode."
     },
     "antigravity": {
-      "display_name": "Antigravity (Google)",
+      "display_name": "Antigravity CLI (Google)",
       "kind": "external_agent",
       "enabled": true,
-      "execution": "desktop_client_via_niblit_mcp",
-      "description": "Antigravity runs on this PC. To share Niblit's architecture it connects to the Niblit MCP gateway with an approved client profile, and reads the shared workspace roadmap.",
-      "account": "Google account on this PC",
-      "credentials_file": "~/.gemini/google_accounts.json",
-      "config_file": "~/.gemini/antigravity-cli",
+      "execution": "core_antigravity_cli",
+      "description": "Antigravity runs from Core through the official headless Antigravity CLI (agy -p --output-format stream-json) in the shared Niblit workspace. Core resolves the CLI at call time, uses the terminal sandbox and session-only permissions that deny shell, file and URL tools and allow only the niblit MCP server, and never edits Antigravity config or reads its auth files.",
+      "account": "Google OAuth sign-in through the official agy login on this PC",
+      "credentials_file": null,
+      "config_file": "~/.gemini/config",
       "detect": "antigravity_mcp_dir",
-      "recommended_profile": "gemini.collaborator",
+      "recommended_profile": "antigravity.user",
       "launch": {
-        "mode": "desktop_app",
+        "mode": "core_antigravity_cli",
         "command": null,
-        "note": "The Antigravity app is launched by Riyaad, not by Core. Core does not spawn or drive it."
+        "note": "Core runs the official agy CLI directly; it does not spawn or drive the Antigravity app."
       },
       "models": {
-        "mode": "provider_managed",
-        "note": "Antigravity chooses its own models; Niblit does not route them."
+        "mode": "antigravity_cli",
+        "available_models": [
+          "gemini-helium-high",
+          "gemini-helium-xhigh",
+          "gemini-helium-medium",
+          "gemini-helium-low",
+          "gemini-4-hydrogen-high",
+          "gemini-4-hydrogen-xhigh",
+          "gemini-4-hydrogen-medium",
+          "gemini-4-hydrogen-low"
+        ],
+        "default_model": "gemini-helium-low",
+        "chat_model_id": "antigravity/gemini-helium-low",
+        "sandbox": true,
+        "note": "Models come from the official agy models command when available. Runs require the niblit MCP server to be connected in agy (/mcp authentication if needed) and the documented MCP tool schema cache to exist."
       },
       "tool_surface": "niblit_mcp_profile",
       "shared": {
@@ -151,7 +165,7 @@
         "memory_api": true,
         "collab_room": "agent-collab"
       },
-      "notes": "The Antigravity CLI directory exists on this PC, but no Niblit MCP server entry was found in its config, so the registry reports mcp_not_configured until Riyaad adds the Niblit MCP entry."
+      "notes": "Same governed Niblit MCP tool surface and approval gate as chatgpt.user through the antigravity.user profile. Session permissions allow only mcp(niblit/*) and deny command, write_file, URL and unsandboxed tools. Auth is owned by the official agy CLI and is never read or printed by Core."
     },
     "codex": {
       "display_name": "Codex / OpenAI",

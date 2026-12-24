@@ -204,6 +204,31 @@ Detail: `docs/CODEX_HARNESS.md`.
 - [ ] Open: live self-approved write was not performed; approve branch remains
       covered by unit tests and the earlier live single-use consume proof.
 
+### Phase 8 - harness parity for Codex, Antigravity and Freebuff (done 2026-12-23)
+
+Detail: `docs/CODEX_HARNESS.md` ("Harness parity slice").
+
+- [x] Raised `chatgpt.user` to a 36-tool governed operator scope; exposure 71
+      tools; profiles `chatgpt.user`, `antigravity.user`, `freebuff.user` at 36
+      tools each; `niblit_list_repositories` stays denied.
+- [x] Approval-gated memory write and shared edit remain single-use, bound to
+      exact arguments, with principal and approval ID in audit.
+- [x] Added `antigravity` and `freebuff` harness entries/adapters in Codex shape,
+      `/api/models` entries with identity, workspace `D:/NiblitAIOS/workspace`,
+      no config edits, no auth reads, no shell takeover.
+- [x] Live: Codex shared-edit approval
+      `niblit-apr-YKzidxqntAbRVLzvrM7m6xF0agM9TkMbPekc6q8lGzg` approved once and
+      retried; file changed to `status: after harness parity 2026-12-23`;
+      approval consumed; `external_audit` rows 1016/1017 carry `chatgpt.user`
+      and the approval ID. Codex memory write requested a pending approval,
+      then denied.
+- [x] Live refusals: Antigravity HTTP 503 `antigravity_mcp_unavailable` in
+      0.01s; Freebuff HTTP 503 `freebuff_cli_not_installed` in 0.23s. 111
+      focused tests passed.
+- [ ] Open: connect Antigravity `agy` `/mcp` interactively; install an official
+      Freebuff CLI headless path; dedicated gateway identity routing for the two
+      new identities is configured but not live-proven.
+
 ## Standing rules
 
 1. One governed executor, one approval store, one safety spine in Core/L8, one

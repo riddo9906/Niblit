@@ -2494,6 +2494,49 @@ def _configured_codex_models():
     }]
 
 
+def _configured_antigravity_models():
+    from modules.antigravity_harness import probe_antigravity
+    probe = probe_antigravity()
+    if not probe.get("available"):
+        return []
+    availability = "available" if probe.get("mcp_tools_cached") else "cli_ready_mcp_unavailable"
+    entries = []
+    for model in [str(m) for m in (probe.get("models") or []) if str(m).strip()]:
+        entries.append({
+            "id": "antigravity/" + model,
+            "object": "model",
+            "owned_by": "antigravity",
+            "availability": availability,
+            "source": "antigravity_cli",
+            "harness_backed": True,
+            "raw_model_api": False,
+            "identity": "antigravity.user",
+            "chat_model_id": "antigravity/" + model,
+        })
+    return entries
+
+
+def _configured_freebuff_models():
+    from modules.freebuff_harness import probe_freebuff
+    probe = probe_freebuff()
+    if not (probe.get("available") and probe.get("runnable")):
+        return []
+    entries = []
+    for model in [str(m) for m in (probe.get("models") or []) if str(m).strip()]:
+        entries.append({
+            "id": "freebuff/" + model,
+            "object": "model",
+            "owned_by": "freebuff",
+            "availability": "available",
+            "source": "freebuff_cli",
+            "harness_backed": True,
+            "raw_model_api": False,
+            "identity": "freebuff.user",
+            "chat_model_id": "freebuff/" + model,
+        })
+    return entries
+
+
 def _codex_chat_run(text, model, *, workspace_id=None, request_id=None):
     from modules.harness_runtime import run_task
     result = run_task(
@@ -2517,9 +2560,11 @@ def _codex_chat_run(text, model, *, workspace_id=None, request_id=None):
     return result
 
 
-def _codex_chat_payload(result, *, request_id=None):
+def _harness_chat_payload(result, *, request_id=None, harness="codex",
+                          source="codex_cli", sandbox="read-only",
+                          model_prefix="codex/"):
     pending = [dict(item) for item in (result.get("pending_approvals") or []) if isinstance(item, dict)]
-    chat_model = str(result.get("chat_model_id") or ("codex/" + str(result.get("model") or "")))
+    chat_model = str(result.get("chat_model_id") or (model_prefix + str(result.get("model") or "")))
     reply = str(result.get("reply") or "")
     if pending and "approval" not in reply.lower():
         names = ", ".join(sorted({str(item.get("tool")) for item in pending if item.get("tool")}))
@@ -2530,8 +2575,9 @@ def _codex_chat_payload(result, *, request_id=None):
         "reply": reply,
         "text": reply,
         "model": chat_model,
-        "source": "codex_cli",
-        "harness": "codex",
+        "source": source,
+        "harness": harness,
+        "identity": result.get("identity"),
         "tool_trace": result.get("tool_trace") or [],
         "pending_approvals": pending,
         "approvals_required": bool(pending),
@@ -2547,11 +2593,51 @@ def _codex_chat_payload(result, *, request_id=None):
         "governance": {
             "governed": True,
             "executor": result.get("executor"),
-            "sandbox": "read-only",
+            "sandbox": sandbox,
             "approval_store": "modules.approval_authority",
         },
         "shared": result.get("shared"),
     }
+
+
+def _codex_chat_payload(result, *, request_id=None):
+    return _harness_chat_payload(result, request_id=request_id, harness="codex",
+                                 source="codex_cli", sandbox="read-only",
+                                 model_prefix="codex/")
+
+
+def _antigravity_chat_run(text, model, *, workspace_id=None, request_id=None):
+    from modules.harness_runtime import run_task
+    return run_task(
+        task=text,
+        harness_id="antigravity",
+        model=str(model or "").removeprefix("antigravity/"),
+        workspace_id=workspace_id,
+        request_id=request_id,
+    )
+
+
+def _antigravity_chat_payload(result, *, request_id=None):
+    return _harness_chat_payload(result, request_id=request_id, harness="antigravity",
+                                 source="antigravity_cli", sandbox="terminal_sandbox_mcp_only",
+                                 model_prefix="antigravity/")
+
+
+def _freebuff_chat_run(text, model, *, workspace_id=None, request_id=None):
+    from modules.harness_runtime import run_task
+    return run_task(
+        task=text,
+        harness_id="freebuff",
+        model=str(model or "").removeprefix("freebuff/"),
+        workspace_id=workspace_id,
+        request_id=request_id,
+    )
+
+
+def _freebuff_chat_payload(result, *, request_id=None):
+    return _harness_chat_payload(result, request_id=request_id, harness="freebuff",
+                                 source="freebuff_cli", sandbox="desktop_app_required",
+                                 model_prefix="freebuff/")
 
 
 def _openai_chat_completion(payload):
@@ -2901,7 +2987,8 @@ async def _harness_run(harness_id: str | None, body: HarnessRunBody, request: Re
             status_code=502)
     trace = result.get("tool_trace") or []
     workspace_id = result["workspace"]["workspace_id"]
-    if str(result.get("execution") or "") != "core_codex_cli":
+    if str(result.get("execution") or "") not in {
+            "core_codex_cli", "core_antigravity_cli", "core_freebuff_cli"}:
         _register_agent_tool_approvals(
             resolved_request_id, trace, principal_context=agent_context,
             workspace_id=workspace_id)
@@ -4002,11 +4089,18 @@ def _chat_sync(body: ChatBody, principal_context: dict | None = None):
         return JSONResponse({"error": "no text provided"}, status_code=400)
     if not n:
         return JSONResponse({"error": "core unavailable"}, status_code=500)
-    if (body.model or "").strip().lower().startswith("codex/"):
+    selected_model_lower = (body.model or "").strip().lower()
+    for prefix, runner, payload_fn in (
+        ("codex/", _codex_chat_run, _codex_chat_payload),
+        ("antigravity/", _antigravity_chat_run, _antigravity_chat_payload),
+        ("freebuff/", _freebuff_chat_run, _freebuff_chat_payload),
+    ):
+        if not selected_model_lower.startswith(prefix):
+            continue
         from modules.harness_registry import HarnessRegistryError
         from modules.harness_runtime import HarnessRunError
         try:
-            result = _codex_chat_run(
+            result = runner(
                 text, body.model, workspace_id=body.workspace_id,
                 request_id=body.request_id,
             )
@@ -4016,7 +4110,7 @@ def _chat_sync(body: ChatBody, principal_context: dict | None = None):
                  "error_code": exc.code},
                 status_code=exc.status,
             )
-        return _codex_chat_payload(result, request_id=body.request_id)
+        return payload_fn(result, request_id=body.request_id)
     # A plain "search the web / research ..." request is the chat web_search
     # tool (internet manager authority), not the shell `search` command.
     if (not body.attachment_ids
@@ -4187,7 +4281,9 @@ async def _build_model_list_payload() -> dict:
             "data": [*inventory.get("data", []),
                      *(m for m in extra if m['id'] not in known),
                      *_configured_openai_models(),
-                     *_configured_codex_models()],
+                     *_configured_codex_models(),
+                     *_configured_antigravity_models(),
+                     *_configured_freebuff_models()],
             "schema": MODEL_LIST_SCHEMA,
         }
     except RuntimeError:
@@ -4257,7 +4353,13 @@ async def inference_chat(body: InferenceChatBody, request: Request = None):
             return StreamingResponse(iter(["data: " + _json.dumps(event) + "\n\n", "data: [DONE]\n\n"]),
                                      media_type="text/event-stream", headers={"X-Niblit-Stream-Mode": "buffered", "Cache-Control": "no-cache"})
         return JSONResponse(result)
-    if body.model.startswith("codex/"):
+    for prefix, runner, payload_fn, source_name in (
+        ("codex/", _codex_chat_run, _codex_chat_payload, "codex_cli"),
+        ("antigravity/", _antigravity_chat_run, _antigravity_chat_payload, "antigravity_cli"),
+        ("freebuff/", _freebuff_chat_run, _freebuff_chat_payload, "freebuff_cli"),
+    ):
+        if not body.model.startswith(prefix):
+            continue
         from modules.harness_registry import HarnessRegistryError
         from modules.harness_runtime import HarnessRunError
         incoming = [message.model_dump() for message in body.messages]
@@ -4269,15 +4371,15 @@ async def inference_chat(body: InferenceChatBody, request: Request = None):
                                 status_code=400)
         try:
             result = await asyncio.to_thread(
-                _codex_chat_run, user_text, body.model,
+                runner, user_text, body.model,
                 workspace_id=body.workspace_id, request_id=request_id,
             )
         except (HarnessRegistryError, HarnessRunError) as exc:
             return JSONResponse({"error": {"code": exc.code, "message": str(exc)}},
                                 status_code=exc.status)
-        response_body = _codex_chat_payload(result, request_id=request_id)
+        response_body = payload_fn(result, request_id=request_id)
         response_body["tools_enabled"] = True
-        _record_chat_memory_turn(user_text, response_body, request_id, source="codex_cli")
+        _record_chat_memory_turn(user_text, response_body, request_id, source=source_name)
         if body.stream:
             event = {"model": response_body["model"], "niblit_model": response_body["niblit_model"],
                      "choices": [{"delta": {"content": response_body["text"]}}],

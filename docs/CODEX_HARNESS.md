@@ -297,3 +297,86 @@ required actions live without changing the default `qwen3-4b`, Gordon's
   separate picker and can change if another client selects a harness.
 - Remaining documented gap from the Codex review: separate chat/harness
   selection surfaces. It is a follow-up, not hidden behavior.
+
+## Harness parity slice (2026-12-23)
+
+### Before
+- `chatgpt.user` had 30 read-only MCP tools. Workspace edits were the only
+  approval-gated write; memory writes, market desk reads, task/run status and
+  the shared-list alias were absent.
+- Only `codex/gpt-5.6-luna` appeared in `/api/models`. Antigravity and Freebuff
+  had no harness adapters, identities or model entries.
+
+### Wanted
+- Governed operator scope for `chatgpt.user`: repository read/search/list,
+  workspace read/list/edit, memory read/write, collab post/read, market desk
+  read, runs and task status read; `niblit_list_repositories` stays denied.
+- One change per approval, exact arguments, single use, audit with principal
+  and approval ID.
+- Antigravity and Freebuff harnesses in Codex shape, with `/api/models`
+  entries, identities and the same 36-tool profile; absent/unconnected tools
+  refuse clearly, never hang.
+- No port changes, no change to `qwen3-4b` default, Gordon `qwen3-8b` or
+  `~/.codex/config.toml`; port 8794 remains the Freebuff MCP port.
+
+### Method
+- `external_principals.json`: `chatgpt.user`, `antigravity.user`,
+  `freebuff.user` use role `niblit.engineering_operator`, seven workspaces,
+  scopes read/tasks.write/engineering/research.write/collab.
+- `external_exposure.json`: 71 tools; `niblit_list_repositories` denied for
+  these principals. `mcp_client_profiles.v1.json`: three 36-tool profiles.
+- New governed tools: `niblit_shared_list`, `niblit_memory_remember`
+  (approval-gated; `modules/memory_write.py`), `niblit_market_desk_read`,
+  `niblit_list_tasks`, `niblit_list_runs`.
+- `modules/antigravity_harness.py` and `modules/freebuff_harness.py` follow the
+  Codex adapter shape: resolve CLI at call time, workspace
+  `D:/NiblitAIOS/workspace`, no config edits, no auth reads, no shell takeover.
+- Gateway fix: `niblit_shared_edit` sends `workspace_id="chat"` top-level, not
+  inside arguments. Codex harness runs save retry context for pending approvals.
+### Proof (live)
+- `/api/models`: `codex/gpt-5.6-luna` available; eight `antigravity/<model>`
+  entries with `harness_backed: true`, identity `antigravity.user`,
+  `availability: cli_ready_mcp_unavailable`; Freebuff exposes no models while
+  not runnable.
+- Providers: Codex available (CLI `0.180.0-alpha.5`, logged in); Antigravity
+  `available=true`, `runnable=false`, reason `antigravity_mcp_unavailable`;
+  Freebuff `available=false`, `runnable=false`, reason
+  `freebuff_cli_not_installed`, `desktop_running=true`, `cli_found=false`.
+- `/api/harnesses`: Codex `available`; Antigravity `antigravity_mcp_unavailable`;
+  Freebuff `freebuff_cli_not_installed`.
+- Codex approval write: `POST /api/harnesses/codex/run` returned pending approval
+  `niblit-apr-YKzidxqntAbRVLzvrM7m6xF0agM9TkMbPekc6q8lGzg` for
+  `niblit_shared_edit` on `docs/shared-edit-live-proof.md` in 25.4s.
+  `POST /api/operator/approvals/{id}/decision` (`approve_once`) returned 200.
+  `POST /api/operator/approvals/{id}/retry` returned 200 in 19.9s. The file now
+  has `status: after harness parity 2026-12-23`; the approval row is `consumed`
+  by `human.local_operator`; `external_audit` rows 1016 (`approval_required`)
+  and 1017 (`allowed`/`success`) carry principal `chatgpt.user`, role
+  `niblit.engineering_operator`, and that approval ID.
+- Codex memory write: `niblit_memory_remember` returned pending approval
+  `niblit-apr--SUuL18r-n52oQlFxG-1jlOLzrhryAEM3PiLLgVoC70` in 27.6s; denied,
+  so no memory was written.
+- Antigravity run refused in 0.01s with HTTP 503 `antigravity_mcp_unavailable`:
+  `agy` has no cached niblit MCP schemas; open `agy`, run `/mcp` and
+  authenticate/connect niblit. No config edits.
+- Freebuff run refused in 0.23s with HTTP 503 `freebuff_cli_not_installed`:
+  Desktop is open, no official CLI on PATH or `%APPDATA%
+pm`. Desktop alone
+  has no documented Core-driven headless path.
+- 111 focused tests passed across `test_codex_harness.py`,
+  `test_external_integration_r27.py`, `test_harness_parity.py`,
+  `test_agent_harness.py`, `test_model_list_contract.py`,
+  `test_codex_approval_retry.py` and `test_memory_write.py`.
+- Restarts: Core/runtime gateways via normal runtime script; VPS-primary
+  chatgpt gateway 8802 restarted by its watchdog after stopping the old PID.
+  Ports 8801/8794/8802 unchanged.
+
+### Limits and open items
+- Antigravity live run needs interactive `agy` `/mcp` connection.
+- Freebuff live run needs an official CLI with a documented headless mode.
+- No live tool call through Antigravity or Freebuff; identities and 36-tool
+  profiles are configured and covered by tests.
+- Dedicated gateway identity routing for `antigravity.user`/`freebuff.user` is
+  configured but not live-proven; 8794 remains the Freebuff MCP port and
+  Antigravity's MCP URL points at the shared funnel.
+

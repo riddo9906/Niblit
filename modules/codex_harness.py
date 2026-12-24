@@ -333,6 +333,7 @@ def run_codex(
         # This per-tool override only lets the call reach Niblit, where the
         # existing approval store still returns approval_required for writes.
         "-c", 'mcp_servers.niblit_mcp.tools.niblit_shared_edit.approval_mode="approve"',
+        "-c", 'mcp_servers.niblit_mcp.tools.niblit_memory_remember.approval_mode="approve"',
         "-c", f'mcp_servers.niblit_mcp.url="{mcp_url}"',
         "-c", "mcp_servers.niblit_mcp.startup_timeout_sec=60",
         "-c", f"mcp_servers.niblit_mcp.tool_timeout_sec={max(30, int(timeout_seconds))}",

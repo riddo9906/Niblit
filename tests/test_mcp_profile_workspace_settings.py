@@ -141,7 +141,7 @@ def test_gateway_builds_gemini_18_gpt_20_and_freebuff_engineering_27():
     engineering = build_server(require_http_auth=False, include_desktop_tools=True,
                                 client_profile_id="freebuff.engineering_operator")
     assert len(tool_names(gemini)) == 30
-    assert len(tool_names(gpt)) == 31
+    assert len(tool_names(gpt)) == 36
     assert len(tool_names(engineering)) == 29
     assert "desktop_write_file" not in tool_names(gemini)
     assert "desktop_write_file" in tool_names(engineering)

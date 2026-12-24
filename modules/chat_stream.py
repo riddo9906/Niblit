@@ -39,7 +39,7 @@ MAX_TEXT_BYTES = 4000
 # governed cognitive pipeline (tools, validation, memory) and only yields a
 # finished answer; ``niblit-native`` is a first-party decoder served by Core;
 # ``openai/`` adapters keep their existing conversation-only path.
-_NON_STREAMING_PREFIXES = ("niblit-native", "openai/", "codex/")
+_NON_STREAMING_PREFIXES = ("niblit-native", "openai/", "codex/", "antigravity/", "freebuff/")
 _NON_STREAMING_IDS = {"", "local", "niblit"}
 
 _SYSTEM_PROMPT = (

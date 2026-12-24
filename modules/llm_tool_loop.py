@@ -1092,6 +1092,7 @@ class LlmToolLoop:
                 name, args = "?", {}
                 call_started_at = time.perf_counter()
                 dispatched_name, dispatched_args = "", {}
+                handler_approval = False
                 try:
                     active_allowed = {} if tools_disabled else _offered(allowed)
                     name, args = self._validate_call(call, active_allowed)
@@ -1119,7 +1120,16 @@ class LlmToolLoop:
                     else:
                         result = handler(**args)
                         mcp_error = _mcp_result_error(name, result)
-                        if isinstance(result, dict) and result.get("error"):
+                        handler_approval = (
+                            isinstance(result, dict)
+                            and result.get("status") == "approval_required"
+                            and result.get("reason_code") == "approval_required"
+                            and bool(str(result.get("approval_id") or "").strip())
+                        )
+                        if handler_approval:
+                            status = "authorization_required"
+                            call_error = str(result.get("error") or "approval_required")
+                        elif isinstance(result, dict) and result.get("error"):
                             status = "error"
                             call_error = str(result["error"])
                         elif mcp_error:
@@ -1165,7 +1175,7 @@ class LlmToolLoop:
                     event_type, request_id, name, tc_id, status,
                     duration_ms=duration_ms, argument_keys=sorted(args.keys()),
                 )
-                trace.append({
+                trace_entry = {
                     "tool_call_id": tc_id,
                     "tool": name,
                     "arguments": args,
@@ -1173,7 +1183,16 @@ class LlmToolLoop:
                     "call_form": call_form,
                     "duration_ms": round(duration_ms, 1),
                     **({"error": call_error} if call_error else {}),
-                })
+                }
+                if handler_approval:
+                    trace_entry.update({
+                        "approval_id": str(result.get("approval_id") or ""),
+                        "approval_source": "handler",
+                        "approval_target": str(result.get("target_path") or ""),
+                        "action_digest": str(result.get("action_digest") or ""),
+                        "approval_expires_at": result.get("approval_expires_at"),
+                    })
+                trace.append(trace_entry)
                 if status == "success" and name not in delegation_handlers:
                     receipts.append({
                         "tool": name,

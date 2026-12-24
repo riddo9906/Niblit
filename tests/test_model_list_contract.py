@@ -53,6 +53,14 @@ def test_model_list_alias_and_canonical_paths_share_status_schema_ids_and_builde
         "availability": "available", "source": "codex_cli", "harness_backed": True,
         "raw_model_api": False, "chat_model_id": "codex/gpt-5.6-luna",
     }])
+    monkeypatch.setattr(server, "_configured_antigravity_models", lambda: [{
+        "id": "antigravity/gemini-helium-low", "object": "model",
+        "owned_by": "antigravity", "availability": "cli_ready_mcp_unavailable",
+        "source": "antigravity_cli", "harness_backed": True, "raw_model_api": False,
+        "identity": "antigravity.user",
+        "chat_model_id": "antigravity/gemini-helium-low",
+    }])
+    monkeypatch.setattr(server, "_configured_freebuff_models", lambda: [])
     client = _client(monkeypatch, FourModelCloud())
     calls = []
     original = server._build_model_list_payload
@@ -71,7 +79,8 @@ def test_model_list_alias_and_canonical_paths_share_status_schema_ids_and_builde
         payload = response.json()
         assert payload["schema"] == "niblit.model-list/1"
         jsonschema.validate(payload, schema)
-        assert [item["id"] for item in payload["data"]] == CLOUD_MODELS + ["codex/gpt-5.6-luna"]
+        assert [item["id"] for item in payload["data"]] == CLOUD_MODELS + [
+            "codex/gpt-5.6-luna", "antigravity/gemini-helium-low"]
     assert canonical.json() == alias.json()
 
 

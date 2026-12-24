@@ -207,6 +207,40 @@
       ]
     },
     {
+      "tool_name": "niblit_market_desk_read",
+      "capability_id": "niblit.market.desk.read",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "market_desk_read",
+      "description": "Read the governed Market Desk overview snapshot: redacted account projection, policy, exposure, session, performance and strategy registry. Never places, sizes, approves or changes an order.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "market",
+        "research",
+        "chat"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "market",
+        "desk",
+        "overview",
+        "account",
+        "exposure",
+        "read"
+      ]
+    },
+    {
       "tool_name": "niblit_analyse_market",
       "capability_id": "niblit.market.analyse",
       "version": "1.0.0",
@@ -302,6 +336,11 @@
       "keywords": [
         "repositories",
         "registered"
+      ],
+      "denied_principals": [
+        "chatgpt.user",
+        "antigravity.user",
+        "freebuff.user"
       ]
     },
     {
@@ -408,6 +447,74 @@
         "security",
         "telemetry",
         "posture"
+      ]
+    },
+    {
+      "tool_name": "niblit_list_tasks",
+      "capability_id": "niblit.tasks.list",
+      "version": "1.0.0",
+      "executor": "task_engine",
+      "description": "List durable Niblit tasks and their statuses visible to the caller (owned tasks, or all tasks for the operator). Read-only.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "planning",
+        "code",
+        "research"
+      ],
+      "timeout_seconds": 20,
+      "keywords": [
+        "tasks",
+        "list",
+        "status",
+        "runs"
+      ]
+    },
+    {
+      "tool_name": "niblit_list_runs",
+      "capability_id": "niblit.runs.list",
+      "version": "1.0.0",
+      "executor": "tool_runs",
+      "description": "List recent bounded tool observation runs and their statuses from Core's process-local run ledger. Read-only.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 20,
+      "keywords": [
+        "runs",
+        "tools",
+        "observations",
+        "status"
       ]
     },
     {
@@ -2282,6 +2389,43 @@
       "read_only": false
     },
     {
+      "tool_name": "niblit_shared_list",
+      "capability_id": "niblit.shared.list",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "workspace_list",
+      "description": "List one directory level of the one shared Niblit workspace with bounded file metadata. Read-only.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "shared",
+        "workspace",
+        "list",
+        "files",
+        "directory"
+      ]
+    },
+    {
       "tool_name": "niblit_shared_read",
       "capability_id": "niblit.shared.read",
       "version": "1.0.0",
@@ -2351,6 +2495,45 @@
         "docs",
         "approval"
       ]
+    },
+    {
+      "tool_name": "niblit_memory_remember",
+      "capability_id": "niblit.memory.remember",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "memory_remember_approved",
+      "description": "Request or apply an approval-gated write of one task summary or workspace note to the canonical memory ledger. Omit approval_id to request a one-time Core operator approval bound to the exact arguments; retry with approval_id after approval.",
+      "risk_class": "medium",
+      "side_effect_level": "mutation",
+      "requires_authorization": true,
+      "approval": "operator",
+      "scopes": [
+        "niblit.read",
+        "niblit.collab"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 60,
+      "keywords": [
+        "memory",
+        "remember",
+        "note",
+        "write",
+        "approval"
+      ],
+      "quota_weight": 5
     },
     {
       "tool_name": "niblit_memory_map",

@@ -94,6 +94,16 @@ def validate_config(document: Any) -> None:
             if models.get("mode") != "codex_cli":
                 raise HarnessRegistryError("harness_registry_invalid",
                                            f"codex_cli models mode required for {harness_id}")
+        elif harness["execution"] == "core_antigravity_cli":
+            models = harness.get("models") or {}
+            if models.get("mode") != "antigravity_cli":
+                raise HarnessRegistryError("harness_registry_invalid",
+                                           f"antigravity_cli models mode required for {harness_id}")
+        elif harness["execution"] == "core_freebuff_cli":
+            models = harness.get("models") or {}
+            if models.get("mode") != "freebuff_cli":
+                raise HarnessRegistryError("harness_registry_invalid",
+                                           f"freebuff_cli models mode required for {harness_id}")
         elif harness["execution"] != "desktop_client_via_niblit_mcp":
             raise HarnessRegistryError("harness_registry_invalid",
                                        f"unknown execution mode for {harness_id}")
@@ -318,24 +328,36 @@ def _detect_claude(path: Path) -> dict[str, Any]:
 
 
 def _detect_antigravity(path: Path) -> dict[str, Any]:
+    """Inspect only the MCP config, never Antigravity auth files."""
+    if path.is_file():
+        try:
+            configured = "niblit" in path.read_text(encoding="utf-8", errors="replace").lower()
+        except OSError:
+            configured = False
+        return {"found": True, "niblit_mcp_configured": configured,
+                "detail": (f"niblit referenced in {path.name}" if configured
+                           else "config file present; no Niblit MCP entry found")}
     if not path.is_dir():
         return {"found": False, "niblit_mcp_configured": False, "detail": "config directory not found"}
-    marker = None
+    candidates: list[Path] = []
+    for name in ("mcp_config.json",):
+        candidate = path / name
+        if candidate.is_file():
+            candidates.append(candidate)
     for subdir in ("mcp", "config"):
         folder = path / subdir
-        if not folder.is_dir():
-            continue
-        for candidate in sorted(folder.glob("*.json")):
-            try:
-                if candidate.stat().st_size > 131072:
-                    continue
-                if "niblit" in candidate.read_text(encoding="utf-8", errors="replace").lower():
-                    marker = str(candidate.name)
-                    break
-            except OSError:
+        if folder.is_dir():
+            candidates.extend(sorted(folder.glob("*.json")))
+    marker = None
+    for candidate in candidates:
+        try:
+            if candidate.stat().st_size > 131072:
                 continue
-        if marker:
-            break
+            if "niblit" in candidate.read_text(encoding="utf-8", errors="replace").lower():
+                marker = str(candidate.name)
+                break
+        except OSError:
+            continue
     return {"found": True, "niblit_mcp_configured": bool(marker),
             "detail": (f"niblit referenced in {marker}" if marker
                        else "config directory present; no Niblit MCP entry found")}
@@ -402,6 +424,12 @@ async def list_harnesses(*, probe: bool = True, selection: dict[str, Any] | None
     current = selection if isinstance(selection, dict) else current_selection()
     local_probe = await probe_local_models(path=path) if probe else None
     codex_probe = await asyncio.to_thread(__import__("modules.codex_harness", fromlist=["probe_codex"]).probe_codex) if probe else None
+    antigravity_probe = await asyncio.to_thread(
+        __import__("modules.antigravity_harness", fromlist=["probe_antigravity"]).probe_antigravity
+    ) if probe else None
+    freebuff_probe = await asyncio.to_thread(
+        __import__("modules.freebuff_harness", fromlist=["probe_freebuff"]).probe_freebuff
+    ) if probe else None
     items: list[dict[str, Any]] = []
     for harness_id, harness in config["harnesses"].items():
         entry = {"id": harness_id, **harness}
@@ -453,6 +481,65 @@ async def list_harnesses(*, probe: bool = True, selection: dict[str, Any] | None
             detection["codex_cli"] = codex_probe or {"available": False, "reason": "not_probed"}
             entry["detection"] = detection
             entry["status"] = "available" if runnable else str((codex_probe or {}).get("reason") or "unavailable")
+        elif harness.get("execution") == "core_antigravity_cli":
+            probe_data = antigravity_probe or {}
+            cli_available = bool(probe_data.get("available"))
+            runnable = bool(cli_available and probe_data.get("mcp_tools_cached"))
+            entry["runnable_from_core"] = runnable
+            entry["identity"] = "antigravity.user"
+            entry["tool_exposure"] = {
+                "mode": "niblit_mcp_profile",
+                "recommended_profile": harness.get("recommended_profile"),
+                "sandbox": "terminal_sandbox_mcp_only",
+                "note": ("Core runs agy headless in the shared workspace with shell, file and "
+                         "URL tools denied and only mcp(niblit/*) allowed; Core authorizes every MCP call."),
+            }
+            offered = ([str(m) for m in (probe_data.get("models") or []) if str(m).strip()]
+                       if cli_available else [])
+            default_model = str((harness.get("models") or {}).get("default_model") or "")
+            entry["model_count"] = len(offered)
+            entry["available_models"] = offered
+            entry["models"] = [
+                {"id": m, "available": cli_available, "provider_managed": False,
+                 "harness_backed": True, "chat_model_id": "antigravity/" + m,
+                 "selected": m == default_model}
+                for m in offered
+            ]
+            detection = detect_external(harness)
+            detection["antigravity_cli"] = probe_data or {"available": False, "reason": "not_probed"}
+            entry["detection"] = detection
+            if runnable:
+                entry["status"] = "available"
+            elif not cli_available:
+                entry["status"] = str(probe_data.get("reason") or "unavailable")
+            else:
+                entry["status"] = "antigravity_mcp_unavailable"
+        elif harness.get("execution") == "core_freebuff_cli":
+            probe_data = freebuff_probe or {}
+            runnable = bool(probe_data.get("available") and probe_data.get("runnable"))
+            entry["runnable_from_core"] = runnable
+            entry["identity"] = "freebuff.user"
+            entry["tool_exposure"] = {
+                "mode": "niblit_mcp_profile",
+                "recommended_profile": harness.get("recommended_profile"),
+                "readonly_profile": harness.get("readonly_profile"),
+                "note": "Freebuff Desktop reaches Niblit through the 8794 MCP gateway profile; Core still authorizes every call.",
+            }
+            offered = ([str(m) for m in (probe_data.get("models") or []) if str(m).strip()]
+                       if runnable else [])
+            default_model = str((harness.get("models") or {}).get("default_model") or "")
+            entry["model_count"] = len(offered)
+            entry["available_models"] = offered
+            entry["models"] = [
+                {"id": m, "available": runnable, "provider_managed": True,
+                 "harness_backed": True, "chat_model_id": "freebuff/" + m,
+                 "selected": m == default_model}
+                for m in offered
+            ]
+            detection = detect_external(harness)
+            detection["freebuff_cli"] = probe_data or {"available": False, "reason": "not_probed"}
+            entry["detection"] = detection
+            entry["status"] = "available" if runnable else str(probe_data.get("reason") or "unavailable")
         else:
             entry["runnable_from_core"] = False
             entry["tool_exposure"] = {
@@ -600,6 +687,76 @@ async def select_harness(harness_id: str, model: str | None = None, *,
             "sandbox": "read-only",
             "routes": [{"backend": "codex_cli", "transport": "core_codex_cli",
                         "model": wanted, "chat_model_id": "codex/" + wanted,
+                        "available": True}],
+        }
+    elif harness["execution"] == "core_antigravity_cli":
+        from modules.antigravity_harness import probe_antigravity
+
+        probe = await asyncio.to_thread(probe_antigravity)
+        offered = [str(m) for m in (probe.get("models") or []) if str(m).strip()]
+        if not offered:
+            offered = [str(m) for m in ((harness.get("models") or {}).get("available_models") or [])
+                       if str(m).strip()]
+        default_model = str((harness.get("models") or {}).get("default_model") or "")
+        wanted = str(model or default_model or "").strip()
+        if wanted.startswith("antigravity/"):
+            wanted = wanted[len("antigravity/"):]
+        if wanted not in offered:
+            raise HarnessRegistryError("model_not_found",
+                                       f"model is not offered by {harness_id}: {model!r}", 404)
+        if not probe.get("available"):
+            raise HarnessRegistryError(
+                "antigravity_harness_unavailable",
+                f"Antigravity CLI is not runnable: {probe.get('reason') or 'unavailable'}", 503)
+        if not probe.get("mcp_tools_cached"):
+            raise HarnessRegistryError(
+                "antigravity_mcp_unavailable",
+                "Antigravity CLI has no cached niblit MCP tool schemas; connect/authenticate niblit in agy via /mcp",
+                503)
+        selected = {
+            "harness": harness_id,
+            "model": wanted,
+            "chat_model_id": "antigravity/" + wanted,
+            "runnable_from_core": True,
+            "execution": harness["execution"],
+            "tier": "external_subscription",
+            "sandbox": "terminal_sandbox_mcp_only",
+            "identity": "antigravity.user",
+            "routes": [{"backend": "antigravity_cli", "transport": "core_antigravity_cli",
+                        "model": wanted, "chat_model_id": "antigravity/" + wanted,
+                        "available": True}],
+        }
+    elif harness["execution"] == "core_freebuff_cli":
+        from modules.freebuff_harness import probe_freebuff
+
+        probe = await asyncio.to_thread(probe_freebuff)
+        offered = [str(m) for m in (probe.get("models") or []) if str(m).strip()]
+        if not offered:
+            offered = [str(m) for m in ((harness.get("models") or {}).get("available_models") or [])
+                       if str(m).strip()]
+        default_model = str((harness.get("models") or {}).get("default_model") or "")
+        wanted = str(model or default_model or "").strip()
+        if wanted.startswith("freebuff/"):
+            wanted = wanted[len("freebuff/"):]
+        if wanted not in offered:
+            raise HarnessRegistryError("model_not_found",
+                                       f"model is not offered by {harness_id}: {model!r}", 404)
+        if not probe.get("available"):
+            reason = str(probe.get("reason") or "freebuff_unavailable")
+            status = 409 if reason == "freebuff_headless_unsupported" else 503
+            raise HarnessRegistryError(
+                reason,
+                f"Freebuff harness is not runnable: {reason}", status)
+        selected = {
+            "harness": harness_id,
+            "model": wanted,
+            "chat_model_id": "freebuff/" + wanted,
+            "runnable_from_core": True,
+            "execution": harness["execution"],
+            "tier": "external_subscription",
+            "identity": "freebuff.user",
+            "routes": [{"backend": "freebuff_cli", "transport": "core_freebuff_cli",
+                        "model": wanted, "chat_model_id": "freebuff/" + wanted,
                         "available": True}],
         }
     else:

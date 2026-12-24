@@ -75,12 +75,15 @@ def test_registry_contract_lists_five_harnesses_without_inline_secrets():
     assert set(config["harnesses"]) == {"local", "freebuff", "antigravity", "codex", "claude-code"}
     for harness_id, harness in config["harnesses"].items():
         assert harness["enabled"] is True
-        assert harness["execution"] in {"core_governed_loop", "core_codex_cli", "desktop_client_via_niblit_mcp"}
+        assert harness["execution"] in {"core_governed_loop", "core_codex_cli",
+                                        "core_antigravity_cli", "core_freebuff_cli",
+                                        "desktop_client_via_niblit_mcp"}
         assert harness["shared"]["workspace"] is True
         assert harness["shared"]["collab_room"] == "agent-collab"
         assert harness["shared"]["roadmap"] == "ROADMAP.md"
         if harness["kind"] == "external_agent":
-            assert harness["execution"] in {"desktop_client_via_niblit_mcp", "core_codex_cli"}
+            assert harness["execution"] in {"desktop_client_via_niblit_mcp", "core_codex_cli",
+                                            "core_antigravity_cli", "core_freebuff_cli"}
             assert harness.get("credentials_file") in (None, *[harness["credentials_file"]])
             assert "recommended_profile" in harness
         text = json.dumps(harness).lower()
@@ -222,9 +225,16 @@ def test_list_harnesses_exposes_tools_and_shared_definition(tmp_path, monkeypatc
         return _fake_probe()
 
     monkeypatch.setattr(hr, "probe_local_models", fake_probe)
-    from modules import codex_harness
+    from modules import codex_harness, antigravity_harness, freebuff_harness
     monkeypatch.setattr(codex_harness, "probe_codex", lambda **kwargs: {
         "available": True, "reason": None, "model": "gpt-5.6-luna", "version": "codex-cli test"})
+    monkeypatch.setattr(antigravity_harness, "probe_antigravity", lambda **kwargs: {
+        "available": False, "reason": "binary_not_found", "models": [], "mcp_tools_cached": False,
+        "chat_model_id": "antigravity/gemini-helium-low"})
+    monkeypatch.setattr(freebuff_harness, "probe_freebuff", lambda **kwargs: {
+        "available": False, "runnable": False, "reason": "freebuff_desktop_not_running",
+        "desktop_running": False, "cli_found": False, "models": ["efficient"],
+        "chat_model_id": "freebuff/efficient"})
     listing = asyncio.run(hr.list_harnesses(probe=True))
     assert listing["contract"] == "niblit.agent-harness/1"
     by_id = {item["id"]: item for item in listing["harnesses"]}
@@ -236,8 +246,15 @@ def test_list_harnesses_exposes_tools_and_shared_definition(tmp_path, monkeypatc
         entry = by_id[harness_id]
         assert entry["runnable_from_core"] is False
         assert entry["tool_exposure"]["mode"] == "niblit_mcp_profile"
-        assert entry["status"] in {"configured", "client_found_mcp_not_configured",
-                                   "client_not_found", "config_unreadable"}
+        if harness_id == "claude-code":
+            assert entry["status"] in {"configured", "client_found_mcp_not_configured",
+                                       "client_not_found", "config_unreadable"}
+        elif harness_id == "antigravity":
+            assert entry["status"] == "binary_not_found"
+            assert entry["recommended_profile"] == "antigravity.user"
+        else:
+            assert entry["status"] == "freebuff_desktop_not_running"
+            assert entry["recommended_profile"] == "freebuff.user"
         assert entry["shared"]["contract"] == "niblit.shared-workspace/1"
     codex = by_id["codex"]
     assert codex["runnable_from_core"] is True
@@ -385,6 +402,86 @@ def test_single_approval_store_gates_then_runs_command_once(shared_jail, approva
     assert not (shared_jail / "ROADMAP.md").exists()
 
 
+def test_loop_chat_surfaces_handler_issued_shared_edit_approval(shared_jail, approvals, monkeypatch):
+    import threading
+    from modules import agent_tool_approval as ata
+    from modules import shared_workspace_edit as swe
+
+    monkeypatch.setattr(swe, "_audit", lambda *a, **k: True)
+    docs = shared_jail / "docs"
+    docs.mkdir()
+    target = docs / "guide.md"
+    target.write_text("before\n", encoding="utf-8")
+    loop = build_governed_tool_loop(lambda: None)
+    calls = []
+
+    def fake_inference(payload):
+        calls.append(payload)
+        if len(calls) == 1:
+            return {"choices": [{"message": {
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "call_edit", "type": "function", "function": {
+                    "name": "shared_edit",
+                    "arguments": json.dumps({
+                        "path": "docs/guide.md", "old_text": "before",
+                        "new_text": "after", "approval_id": "",
+                    }),
+                }}],
+            }, "finish_reason": "tool_calls"}]}
+        return {"choices": [{"message": {"role": "assistant",
+                                         "content": "Waiting for approval."},
+                             "finish_reason": "stop"}]}
+
+    with workspace_context("chat"):
+        with command_scope(workspace_id="chat", actor_id=AGENT["principal_id"],
+                           request_id="rid-handler-approval", principal_context=AGENT):
+            outcome = loop.chat(
+                messages=[{"role": "user", "content": "Edit docs/guide.md"}],
+                model="qwen2.5-coder-3b",
+                prebuilt_messages=[
+                    {"role": "system", "content": "system"},
+                    {"role": "user", "content": "Edit docs/guide.md"},
+                ],
+                tools=[swe.SHARED_EDIT_SCHEMA],
+                request_id="rid-handler-approval",
+                single_pass_native=True,
+                inference=fake_inference,
+            )
+    entry = next(item for item in outcome["trace"] if item["tool"] == "shared_edit")
+    assert entry["status"] == "authorization_required"
+    assert entry["approval_source"] == "handler"
+    approval_id = entry["approval_id"]
+    assert approval_id.startswith("niblit-apr-")
+    assert target.read_text(encoding="utf-8") == "before\n"
+
+    pending = {}
+    ata.register_pending_approvals(
+        "rid-handler-approval", [entry], pending, threading.RLock(),
+        ctr.GOVERNED_COMMAND_METADATA, ctr.COMMAND_PERMISSION_ACTIONS,
+        principal_context=AGENT, default_workspace_id="chat",
+    )
+    assert list(pending) == [approval_id]
+    item = pending[approval_id]
+    assert item["arguments"]["approval_id"] == approval_id
+    assert approval_authority.pending_agent_tool_approvals(("niblit_shared_edit",))[0]["approval_id"] == approval_id
+    approval_authority.approve_approval(
+        approval_id=item["core_approval_id"],
+        principal_id=item["principal_id"],
+        tool_name=item["approval_tool_name"],
+        workspace_root=item["workspace_root"],
+        action=item["action_binding"],
+        approved_by="human.local_operator", approver_role="niblit.operator",
+        channel="operator_ui",
+    )
+    with workspace_context("chat"):
+        with command_scope(workspace_id="chat", actor_id=AGENT["principal_id"],
+                           request_id="rid-handler-approval", principal_context=AGENT,
+                           approval_id=item["core_approval_id"]):
+            applied = loop.invoke("shared_edit", item["arguments"])
+    assert applied["status"] == "success", applied
+    assert target.read_text(encoding="utf-8") == "after\n"
+
+
 def test_local_inference_transport_adapts_layer_chat(monkeypatch):
     captured = {}
 
@@ -480,10 +577,23 @@ def test_run_task_rejects_external_harness_honestly(tmp_path, monkeypatch, share
 
     monkeypatch.setattr(hr, "probe_local_models", fake_probe)
     monkeypatch.setattr(hrun, "probe_local_models", fake_probe)
+    from modules import freebuff_harness, antigravity_harness
+    monkeypatch.setattr(freebuff_harness, "desktop_running", lambda: False)
     with pytest.raises(hrun.HarnessRunError) as exc:
         hrun.run_task(task="hello", harness_id="freebuff", principal_context=AGENT)
-    assert exc.value.code == "harness_runs_on_desktop"
-    assert exc.value.status == 409
+    assert exc.value.code == "freebuff_desktop_not_running"
+    assert exc.value.status == 503
+    monkeypatch.setattr(freebuff_harness, "desktop_running", lambda: True)
+    monkeypatch.setattr(freebuff_harness, "find_freebuff_binary", lambda: None)
+    with pytest.raises(hrun.HarnessRunError) as exc:
+        hrun.run_task(task="hello", harness_id="freebuff", principal_context=AGENT)
+    assert exc.value.code == "freebuff_cli_not_installed"
+    assert exc.value.status == 503
+    monkeypatch.setattr(antigravity_harness, "find_antigravity_binary", lambda: None)
+    with pytest.raises(hrun.HarnessRunError) as exc:
+        hrun.run_task(task="hello", harness_id="antigravity", principal_context=AGENT)
+    assert exc.value.code == "antigravity_binary_not_found"
+    assert exc.value.status == 503
 
     with pytest.raises(hrun.HarnessRunError) as exc:
         hrun.run_task(task="   ", harness_id="local", principal_context=AGENT)
