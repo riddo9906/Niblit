@@ -1705,6 +1705,16 @@ def build_governed_tool_loop(core_getter: Callable) -> LlmToolLoop:
         lambda **arguments: _market_overview_snapshot(),
         WORKSPACE_FUNCTION_SCHEMAS["market_desk_read"],
     )
+    # Read-only MCS market cognition, MCS risk analysis and research state.
+    # These call existing local read routes only; no order or mutation path.
+    try:
+        from modules.read_surfaces import register_read_surfaces
+        registered_read_surfaces = register_read_surfaces(loop)
+        if registered_read_surfaces:
+            log.info("Registered %d read-only surface capabilities",
+                     len(registered_read_surfaces))
+    except Exception as exc:
+        log.warning("Read-only surface registration failed: %s", type(exc).__name__)
     # Browser workspace: read the active tab and request approved page actions
     # on the SAME loop (one executor, one policy, one audit trail).
     register_browser_tools(loop)
@@ -1871,9 +1881,8 @@ def build_governed_tool_loop(core_getter: Callable) -> LlmToolLoop:
         registry.sync_skills()
     except Exception as exc:
         log.warning("Capability registry initialisation failed: %s", type(exc).__name__)
-    # Activate the Core PDP at both LLM chat dispatch and direct invoke. Unit
-    # loops remain opt-in; the production singleton always enables this hook.
-    loop._layer8_policy_enforced = True
+    # Unit loops remain opt-in here (tests enable the hook explicitly); the
+    # production singleton activates it in get_governed_tool_loop.
     return loop
 
 
@@ -1885,6 +1894,9 @@ def get_governed_tool_loop(core_getter: Optional[Callable] = None) -> LlmToolLoo
             _singleton_core_getter = core_getter
         if _loop_singleton is None:
             _loop_singleton = build_governed_tool_loop(_get_singleton_core)
+            # Production singleton: activate the Core PDP at both LLM chat
+            # dispatch and direct invoke. Unit loops stay opt-in.
+            _loop_singleton._layer8_policy_enforced = True
         return _loop_singleton
 
 
@@ -2318,6 +2330,21 @@ GOVERNED_COMMAND_METADATA: Dict[str, Dict[str, Any]] = {
     },
     "market_desk_read": {
         "category": "Market", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "mcs_market_cognition_read": {
+        "category": "Market Cognition", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "mcs_risk_analysis_read": {
+        "category": "Market Risk", "risk_class": "none",
+        "side_effect_level": "read_only", "requires_authorization": False,
+        "availability": lambda core: True,
+    },
+    "research_state_read": {
+        "category": "Research", "risk_class": "none",
         "side_effect_level": "read_only", "requires_authorization": False,
         "availability": lambda core: True,
     },

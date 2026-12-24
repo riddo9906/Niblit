@@ -456,6 +456,7 @@
       "NIBLIT_EXTERNAL_RESOURCE_URL": "https://niblit.tail9bfde8.ts.net:10000",
       "NIBLIT_EXTERNAL_CORE_ISSUER": "https://niblit.tail9bfde8.ts.net:10004",
       "NIBLIT_MCP_CLIENT_PROFILE": "chatgpt.user",
+      "NIBLIT_MCP_CLIENT_PROFILES": "chatgpt.user,buffy.agent",
       "NIBLIT_EXTERNAL_CONSENT_CODE_FILE": "D:/NiblitAIOS/secrets/mcp-consent.secret"
     }
   },

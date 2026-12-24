@@ -64,13 +64,31 @@ async def _gateway_status(request: Request) -> JSONResponse:
     if _CLIENT_PROFILE:
         from modules.mcp_profile_policy import get_profile
         profile = get_profile(_CLIENT_PROFILE)
+    shared_profiles = [item.strip() for item in
+                       (os.environ.get("NIBLIT_MCP_CLIENT_PROFILES") or "").split(",")
+                       if item.strip()]
+    tool_count = profile.get("expected_tool_count") if profile else None
+    expected_principals = list(profile.get("expected_principal_ids", [])) if profile else []
+    if len(shared_profiles) > 1:
+        from modules.mcp_profile_policy import load_profiles
+        profiles = load_profiles()
+        union: set[str] = set()
+        expected_principals = []
+        for profile_id in shared_profiles:
+            entry = profiles.get(profile_id)
+            if not isinstance(entry, dict):
+                continue
+            union.update(entry.get("tool_allowlist") or [])
+            expected_principals.extend(entry.get("expected_principal_ids") or [])
+        tool_count = len(union)
     return JSONResponse({
         "status": "ok",
         "transport": "streamable-http",
         "stateless_http": True,
         "client_profile_id": _CLIENT_PROFILE,
-        "configured_tool_count": profile.get("expected_tool_count") if profile else None,
-        "expected_principal_ids": profile.get("expected_principal_ids", []) if profile else [],
+        "client_profile_ids": shared_profiles or ([_CLIENT_PROFILE] if _CLIENT_PROFILE else []),
+        "configured_tool_count": tool_count,
+        "expected_principal_ids": expected_principals,
         "resources": [
             "niblit://governance/client-profiles",
             "niblit://governance/workspace-policy",

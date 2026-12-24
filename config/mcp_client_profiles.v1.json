@@ -472,16 +472,29 @@
         "streamable-http"
       ],
       "include_desktop_tools": true,
-      "expected_tool_count": 48,
+      "expected_tool_count": 61,
       "tool_allowlist": [
         "niblit_system_status",
         "niblit_runtime_doctor",
         "niblit_list_capabilities",
         "niblit_list_workspaces",
+        "niblit_list_tasks",
+        "niblit_list_runs",
         "niblit_search_memory",
+        "niblit_memory_map",
+        "niblit_memory_remember",
         "niblit_search_skills",
         "niblit_search_research",
+        "niblit_research_state_read",
+        "niblit_ale_status_read",
         "niblit_analyse_market",
+        "niblit_market_desk_read",
+        "niblit_market_cognition_read",
+        "niblit_market_risk_analysis_read",
+        "niblit_shared_list",
+        "niblit_shared_read",
+        "niblit_read_repository_file",
+        "niblit_search_repository",
         "niblit_inspect_repository",
         "niblit_list_repositories",
         "niblit_security_status",
@@ -523,7 +536,7 @@
         "niblit_collab_leave_room",
         "niblit_shared_edit"
       ],
-      "notes": "Dedicated Buffy beta-testing profile. Read-only runtime status and discovery, BountyForge diagnostics, MT5 DEMO account snapshot, jailed desktop reads (list, read, bounded search, multi-file read, file metadata), the 10 read-only Desktop Commander tools, the bounded read-only live desktop view (state/frame/overlay), and eight governed jailed desktop mutations (desktop_write_file, desktop_edit_file, desktop_create_directory, desktop_delete_file, desktop_restore_backup, desktop_apply_changes, desktop_move_file, desktop_copy_file). Every mutation needs a Core one-time human operator approval bound to principal/tool/workspace/target path and content or edit digests; the /approvals page shows a diff preview before approval, and overwrites, edits and deletes are backed up under the Buffy backup folder. No approval, no mutation. Excludes desktop_run_bounded_command, Desktop Commander write/edit/create_directory/run_command, task mutations, and all approval scopes. Core remains the sole authority. Also includes the six governed agent collaboration room tools; posting requires the narrow niblit.collab scope."
+      "notes": "Dedicated Buffy beta-testing profile. Read-only runtime status and discovery, BountyForge diagnostics, MT5 DEMO account snapshot, jailed desktop reads (list, read, bounded search, multi-file read, file metadata), the 10 read-only Desktop Commander tools, the bounded read-only live desktop view (state/frame/overlay), and eight governed jailed desktop mutations (desktop_write_file, desktop_edit_file, desktop_create_directory, desktop_delete_file, desktop_restore_backup, desktop_apply_changes, desktop_move_file, desktop_copy_file). Every mutation needs a Core one-time human operator approval bound to principal/tool/workspace/target path and content or edit digests; the /approvals page shows a diff preview before approval, and overwrites, edits and deletes are backed up under the Buffy backup folder. No approval, no mutation. Excludes desktop_run_bounded_command, Desktop Commander write/edit/create_directory/run_command, task mutations, and all approval scopes. Core remains the sole authority. Also includes the six governed agent collaboration room tools; posting requires the narrow niblit.collab scope. Read scope covers MCS market cognition and risk, the market desk, research search and state, ALE status, shared workspace list/read, memory search/map, task and run lists, repository file read and search. Memory writes go only through the approval-gated niblit_memory_remember path; Buffy has no niblit.approve scope and no approval tool."
     },
     "unity.agent": {
       "enabled": true,

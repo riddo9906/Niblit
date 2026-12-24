@@ -33,9 +33,15 @@ BUFFY_TOOLS = {
     "niblit_collab_wait_messages", "niblit_collab_post_message",
     "niblit_collab_join_room", "niblit_collab_leave_room",
     "niblit_shared_edit",
+    "niblit_list_tasks", "niblit_list_runs",
+    "niblit_market_desk_read", "niblit_market_cognition_read",
+    "niblit_market_risk_analysis_read", "niblit_research_state_read",
+    "niblit_ale_status_read", "niblit_shared_list", "niblit_shared_read",
+    "niblit_memory_map", "niblit_memory_remember",
+    "niblit_read_repository_file", "niblit_search_repository",
 }
 SHARED_HANDLER_APPROVAL_TOOLS = {
-    "niblit_shared_edit",
+    "niblit_shared_edit", "niblit_memory_remember",
 }
 COLLAB_TOOLS = {
     "niblit_collab_list_rooms", "niblit_collab_read_messages",
@@ -126,7 +132,7 @@ def test_buffy_profile_allowlist_is_read_only_and_has_no_mutation_or_approval_to
     assert set(profile["transports"]) == {"stdio", "streamable-http"}
     assert profile["include_desktop_tools"] is True
     allowlist = set(profile["tool_allowlist"])
-    assert len(allowlist) == profile["expected_tool_count"] == 48
+    assert len(allowlist) == profile["expected_tool_count"] == 61
     assert allowlist == BUFFY_TOOLS
     assert not (allowlist & FORBIDDEN_FOR_BUFFY)
     assert "one-time human operator approval" in profile["notes"].lower()
@@ -185,6 +191,80 @@ def test_buffy_profile_allowlist_is_read_only_and_has_no_mutation_or_approval_to
     for tool_name in ("niblit_live_desktop_state", "niblit_live_desktop_frame",
                       "niblit_live_desktop_overlay"):
         assert declared[tool_name]["governed_command"] == "mcp_live_desktop_" + tool_name.rsplit("_", 1)[1]
+
+
+def test_buffy_read_scope_has_no_approval_scope_or_ungoverned_mutation_tool():
+    from modules.external_capability_facade import load_exposure
+    from modules.mcp_profile_policy import load_profiles
+
+    profile = load_profiles()["buffy.agent"]
+    allowlist = set(profile["tool_allowlist"])
+    declared = {item["tool_name"]: item for item in load_exposure()}
+    buffy_scope_names = {
+        "niblit.read", "niblit.tasks.write", "niblit.engineering",
+        "niblit.research.write", "niblit.collab",
+    }
+    governed_write_tools = BUFFY_DESKTOP_MUTATIONS | SHARED_HANDLER_APPROVAL_TOOLS | COLLAB_MUTATIONS
+    for name in sorted(allowlist):
+        record = declared[name]
+        assert "niblit.approve" not in record["scopes"], name
+        assert set(record["scopes"]) <= buffy_scope_names, name
+        assert "approve" not in name.lower(), name
+        if name == "niblit_search_research":
+            # Pre-existing exposure: discovery is allowed, but run_research stays
+            # operator-approval gated and Buffy has no niblit.approve scope.
+            assert record["approval"] == "operator", name
+            continue
+        if record["side_effect_level"] != "read_only" or record["requires_authorization"]:
+            assert name in governed_write_tools, name
+            assert record["approval"] == "operator" or name in COLLAB_MUTATIONS, name
+    # The only memory write path is the approval-gated handler gate.
+    memory = declared["niblit_memory_remember"]
+    assert memory["side_effect_level"] == "mutation"
+    assert memory["approval"] == "operator"
+    # Read tools required for Buffy's read-only coverage are present.
+    assert {
+        "niblit_market_desk_read", "niblit_market_cognition_read",
+        "niblit_market_risk_analysis_read", "niblit_research_state_read",
+        "niblit_ale_status_read", "niblit_list_tasks", "niblit_list_runs",
+        "niblit_shared_list", "niblit_shared_read", "niblit_memory_map",
+        "niblit_read_repository_file", "niblit_search_repository",
+        "niblit_search_research", "niblit_search_memory",
+    } <= allowlist
+    assert "niblit_approve" not in allowlist
+    assert not any("approve" in name.lower() for name in allowlist)
+
+
+def test_shared_gateway_union_profiles_and_core_enforces_profile_allowlist(tmp_path, monkeypatch):
+    from modules.external_capability_facade import CapabilityFacade
+    from modules.external_identity import Principal
+    from modules.mcp_servers.niblit_gateway_server import build_server, tool_names
+
+    monkeypatch.setenv("NIBLIT_MCP_CLIENT_PROFILES", "chatgpt.user,buffy.agent")
+    server = build_server(require_http_auth=False, include_desktop_tools=True,
+                          client_profile_id="chatgpt.user")
+    names = set(tool_names(server))
+    assert BUFFY_TOOLS <= names
+    assert "niblit_create_task" in names
+
+    facade = CapabilityFacade(db_path=tmp_path / "profile-allow.sqlite3",
+                              dispatch=lambda **kwargs: {"ok": True, "status": "ok"},
+                              commands=lambda: {}, core_getter=lambda: object())
+    facade._audit = lambda **kwargs: True
+    gpt = Principal(principal_id="chatgpt.user", role="niblit.engineering_operator",
+                    client_id="chatgpt", scopes=frozenset({"niblit.read"}),
+                    workspaces=("chat", "market", "research"))
+    denied = facade.invoke(gpt, tool_name="niblit_ale_status_read", arguments={},
+                           workspace_id="chat", client_profile_id="chatgpt.user")
+    assert denied["status"] == "denied"
+    assert denied["reason_code"] == "role_not_permitted"
+
+    buffy = Principal(principal_id="buffy.agent", role="niblit.engineering_operator",
+                      client_id="buffy", scopes=frozenset({"niblit.read"}),
+                      workspaces=("architecture", "research", "market"))
+    allowed = facade.invoke(buffy, tool_name="niblit_ale_status_read", arguments={},
+                            workspace_id="research", client_profile_id="buffy.agent")
+    assert allowed.get("reason_code") != "role_not_permitted"
 
 
 def test_buffy_gateway_surface_exact_and_read_only_annotations():

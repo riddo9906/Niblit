@@ -251,6 +251,13 @@ def build_server(*, require_http_auth: bool = True,
 
     selected_profile = (client_profile_id or
                         os.environ.get("NIBLIT_MCP_CLIENT_PROFILE") or "").strip() or None
+    shared_profiles = [item.strip() for item in
+                       (os.environ.get("NIBLIT_MCP_CLIENT_PROFILES") or "").split(",")
+                       if item.strip()]
+    if shared_profiles and not selected_profile:
+        selected_profile = shared_profiles[0]
+    if selected_profile and selected_profile not in shared_profiles:
+        shared_profiles = [selected_profile]
     profile_defaults = None
     if selected_profile:
         from modules.mcp_profile_policy import get_profile
@@ -265,9 +272,21 @@ def build_server(*, require_http_auth: bool = True,
 
     _invoke_core = globals()["_call"]
 
+    def _profile_for_call() -> str | None:
+        """Resolve the caller's own curated profile on a shared gateway."""
+        if len(shared_profiles) <= 1:
+            return selected_profile
+        from modules.mcp_profile_policy import profile_for_principal
+        try:
+            principal = _principal()
+        except Exception:
+            return selected_profile
+        return profile_for_principal(getattr(principal, "principal_id", ""),
+                                     shared_profiles) or selected_profile
+
     def _call(tool: str, arguments: dict[str, Any], *,
               workspace_id: str | None = None) -> dict[str, Any]:
-        return _invoke_core(tool, arguments, client_profile_id=selected_profile,
+        return _invoke_core(tool, arguments, client_profile_id=_profile_for_call(),
                             workspace_id=workspace_id)
 
     def _desktop_workspace_arguments(workspace_id: str, root_id: str) -> dict[str, str]:
@@ -303,7 +322,7 @@ def build_server(*, require_http_auth: bool = True,
             }, default=str)) from exc
         try:
             payload = mldt.gateway_live_call(tool_name, arguments, principal,
-                                              selected_profile)
+                                              _profile_for_call())
         except Exception as exc:
             raise ToolError(json.dumps({
                 "ok": False, "status": "error", "reason_code": "live_tool_error",
@@ -527,6 +546,62 @@ def build_server(*, require_http_auth: bool = True,
     )
     def niblit_market_desk_read() -> dict:
         return _call("niblit_market_desk_read", {})
+
+    @server.tool(
+        description=(
+            "Read one bounded MCS market-cognition view for a symbol and timeframe. "
+            "Read-only market cognition; never places, sizes, approves or dispatches an order."
+        ),
+        title="Read MCS market cognition",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_market_cognition_read(
+        symbol: Annotated[str, Field(max_length=40, description="Market symbol for the MCS view.")] = "BTCUSDm",
+        timeframe: Annotated[str, Field(max_length=8, description="Candle timeframe such as 5m or 15m.")] = "5m",
+        summarize: Annotated[bool, Field(description="Request the bounded summary form of the view.")] = False,
+    ) -> dict:
+        return _call("niblit_market_cognition_read", {
+            "symbol": symbol, "timeframe": timeframe, "summarize": summarize,
+        })
+
+    @server.tool(
+        description=(
+            "Read the MCS risk-engine status and portfolio risk view. Read-only; "
+            "never places, sizes, approves or dispatches an order."
+        ),
+        title="Read MCS risk analysis",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_market_risk_analysis_read() -> dict:
+        return _call("niblit_market_risk_analysis_read", {})
+
+    @server.tool(
+        description=(
+            "Read Core's stored research state: recent research records and status, "
+            "or one research record by id. Read-only; never starts or cancels research."
+        ),
+        title="Read research state",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_research_state_read(
+        research_id: Annotated[str, Field(max_length=120, description="Optional research id to read one record.")] = "",
+        limit: Annotated[int, Field(ge=1, le=25, description="Maximum research records to return.")] = 10,
+    ) -> dict:
+        arguments: dict[str, Any] = {"limit": limit}
+        if research_id:
+            arguments["research_id"] = research_id
+        return _call("niblit_research_state_read", arguments)
+
+    @server.tool(
+        description=(
+            "Read the Autonomous Learning Engine status and learning statistics. "
+            "Read-only; never starts, stops or changes a learning cycle."
+        ),
+        title="Read ALE status",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    )
+    def niblit_ale_status_read() -> dict:
+        return _call("niblit_ale_status_read", {})
 
     @server.tool(
         description=(
@@ -1604,7 +1679,13 @@ def build_server(*, require_http_auth: bool = True,
 
     # Optional per-process discovery profile. This narrows the transport surface
     # only; Core still authenticates and authorizes every invocation.
-    if selected_profile:
+    if len(shared_profiles) > 1:
+        from modules.mcp_profile_policy import ClientProfileError, apply_client_profiles
+        try:
+            apply_client_profiles(server, shared_profiles)
+        except ClientProfileError as exc:
+            raise RuntimeError(f"MCP client profile refused: {exc}") from exc
+    elif selected_profile:
         from modules.mcp_profile_policy import ClientProfileError, apply_client_profile
         try:
             apply_client_profile(server, selected_profile)

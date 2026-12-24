@@ -53,6 +53,64 @@ def get_profile(profile_id: str, path: str | Path | None = None) -> dict[str, An
     return profile
 
 
+def profile_for_principal(principal_id: str,
+                          profile_ids: list[str] | tuple[str, ...] | None = None,
+                          path: str | Path | None = None) -> str | None:
+    """Return the configured profile assigned to one verified principal.
+
+    A gateway that serves several curated clients resolves the caller's own
+    profile from this list. Ambiguous or unassigned principals return None so
+    the caller falls back to the process default and Core refuses it.
+    """
+    wanted = str(principal_id or "").strip()
+    if not wanted:
+        return None
+    profiles = load_profiles(path)
+    candidates = [pid for pid in (profile_ids or []) if pid in profiles]
+    for profile_id in candidates:
+        expected = set(profiles[profile_id].get("expected_principal_ids") or [])
+        if wanted in expected:
+            return profile_id
+    return None
+
+
+def apply_client_profiles(server: Any, profile_ids: list[str] | tuple[str, ...],
+                          path: str | Path | None = None) -> dict[str, Any]:
+    """Publish the union of several curated profiles on one shared gateway.
+
+    Core still resolves the caller's own profile by principal and enforces that
+    profile's exact allowlist, so the union is a discovery surface only.
+    """
+    profiles = load_profiles(path)
+    if not profile_ids:
+        raise ClientProfileError("client_profile_id_required")
+    allowed: set[str] = set()
+    tool_counts: dict[str, int] = {}
+    for profile_id in profile_ids:
+        profile = profiles.get(profile_id)
+        if profile is None or not profile.get("enabled"):
+            raise ClientProfileError("unknown_client_profile")
+        names = set(profile["tool_allowlist"])
+        allowed |= names
+        tool_counts[profile_id] = len(names)
+    manager = getattr(server, "_tool_manager", None)
+    tools = getattr(manager, "_tools", None)
+    if not isinstance(tools, dict):
+        raise ClientProfileError("mcp_sdk_tool_registry_unavailable")
+    missing = sorted(allowed - set(tools))
+    if missing:
+        raise ClientProfileError("profile_tools_unavailable:" + ",".join(missing))
+    for name in tuple(tools):
+        if name not in allowed:
+            tools.pop(name, None)
+    return {
+        "profile_ids": list(profile_ids),
+        "tool_count": len(tools),
+        "profile_tool_counts": tool_counts,
+        "authority": "core_facade",
+    }
+
+
 def apply_client_profile(server: Any, profile_id: str,
                          path: str | Path | None = None) -> dict[str, Any]:
     """Restrict the SDK server's discoverable tools to one curated allowlist.

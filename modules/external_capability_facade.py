@@ -762,6 +762,10 @@ class CapabilityFacade:
                 if expected_principals and principal.principal_id not in expected_principals:
                     return deny("role_not_permitted",
                                 "authenticated principal is not assigned to this MCP client profile")
+                allowed_tools = set(profile.get("tool_allowlist") or [])
+                if allowed_tools and record["tool_name"] not in allowed_tools:
+                    return deny("role_not_permitted",
+                                "tool is not published by the assigned MCP client profile")
             except Exception:
                 return deny("client_profile_invalid",
                             "the MCP client profile is unknown, disabled or invalid")

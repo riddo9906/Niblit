@@ -241,6 +241,148 @@
       ]
     },
     {
+      "tool_name": "niblit_market_cognition_read",
+      "capability_id": "niblit.market.cognition.read",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcs_market_cognition_read",
+      "description": "Read one bounded MCS market-cognition view for a symbol and timeframe through Core's governed read path. Read-only; never places, sizes, approves or dispatches an order.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "market",
+        "research",
+        "chat"
+      ],
+      "timeout_seconds": 40,
+      "keywords": [
+        "market",
+        "cognition",
+        "mcs",
+        "signal",
+        "view",
+        "read"
+      ]
+    },
+    {
+      "tool_name": "niblit_market_risk_analysis_read",
+      "capability_id": "niblit.market.risk.read",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "mcs_risk_analysis_read",
+      "description": "Read the MCS risk-engine status and portfolio risk view through Core's governed read path. Read-only; never places, sizes, approves or dispatches an order.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "market",
+        "research",
+        "chat"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "market",
+        "risk",
+        "mcs",
+        "portfolio",
+        "status",
+        "read"
+      ]
+    },
+    {
+      "tool_name": "niblit_research_state_read",
+      "capability_id": "niblit.research.state.read",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "research_state_read",
+      "description": "Read Core's stored research state: recent research records and status, or one research record by id. Read-only; never starts or cancels research.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "research",
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "market"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "research",
+        "state",
+        "records",
+        "status",
+        "read"
+      ]
+    },
+    {
+      "tool_name": "niblit_ale_status_read",
+      "capability_id": "niblit.ale.status.read",
+      "version": "1.0.0",
+      "executor": "governed",
+      "governed_command": "ale_status",
+      "description": "Read the Autonomous Learning Engine status and learning statistics. Read-only; never starts, stops or changes a learning cycle.",
+      "risk_class": "none",
+      "side_effect_level": "read_only",
+      "requires_authorization": false,
+      "approval": "none",
+      "scopes": [
+        "niblit.read"
+      ],
+      "roles": [
+        "niblit.operator",
+        "niblit.external_agent",
+        "niblit.engineering_operator"
+      ],
+      "workspaces": [
+        "chat",
+        "command",
+        "code",
+        "architecture",
+        "planning",
+        "research",
+        "market"
+      ],
+      "timeout_seconds": 30,
+      "keywords": [
+        "ale",
+        "autonomous",
+        "learning",
+        "status",
+        "read"
+      ]
+    },
+    {
       "tool_name": "niblit_analyse_market",
       "capability_id": "niblit.market.analyse",
       "version": "1.0.0",
